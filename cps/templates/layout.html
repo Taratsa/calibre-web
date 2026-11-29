@@ -193,7 +193,7 @@
                 <li id="nav_duplicates" {% if page == 'duplicates' %}class="active"{% endif %}><a href="{{url_for('duplicates.show_duplicates')}}"><span class="glyphicon glyphicon-duplicate"></span> {{_('Duplicates')}}</a></li>
                 {% endif %}
                 {% if current_user.role_admin() %}
-                <li id="nav_clippings" {% if page == 'clippings' %}class="active"{% endif %}><a href="{{url_for('clippings.list_clippings')}}"><span class="glyphicon glyphicon-paperclip"></span> {{_('Clippings')}}</a></li>
+                <li id="nav_clippings" {% if page == 'clippings' %}class="active"{% endif %}><a href="/admin/clippings"><span class="glyphicon glyphicon-paperclip"></span> {{_('Clippings')}}</a></li>
                 {% endif %}
                 <li id="nav_about" {% if page == 'stat' %}class="active"{% endif %}><a href="{{url_for('about.stats')}}"><span class="glyphicon glyphicon-info-sign"></span> {{_('About')}}</a></li>
               {% endif %}
