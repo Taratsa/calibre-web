@@ -1,0 +1,8 @@
+[package]
+name = "text_html"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+html-escape = "0.3.1"
+regex = "1.13.2"

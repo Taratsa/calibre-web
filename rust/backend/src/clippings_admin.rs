@@ -8,10 +8,11 @@
 //! The Markdown PREVIEW (`POST /admin/clippings/preview`) is not rendered here: it is proxied to Flask, whose
 //! `markdown2` + `nh3` output is what the editor has always shown.
 
+use crate::admin::{Admin, csrf_value, require_admin};
 use crate::clippings::{self, Clipping, Error as StoreError, Meta, STATUSES, Store, Summary};
 use crate::download::escape_html as e;
-use crate::twofa::{client_ip, csrf_ok, locale, now, page, parse_form, redirect};
-use crate::{AppState, auth_page, authdb, session};
+use crate::twofa::{client_ip, csrf_ok, now, page, parse_form, redirect};
+use crate::{AppState, auth_page, authdb};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -22,7 +23,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
-const ROLE_ADMIN: i64 = 1;
 const PER_PAGE: usize = 50;
 /// A Markdown file is at most 1 MiB; the form around it adds a little.
 const MAX_IMPORT_BODY: usize = 16 * 1024 * 1024;
@@ -41,73 +41,15 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/admin/clippings/{id}/raw", get(raw))
 }
 
+/// What a signed-in account without `ROLE_ADMIN` is told.
+const FORBIDDEN: (&str, &str) = (
+    "Only administrators can manage clippings.",
+    "Hanya administrator yang dapat mengelola kliping.",
+);
+
 /// `en` or `id` text for one label.
 fn t(locale: &str, en: &'static str, id: &'static str) -> &'static str {
     if locale.starts_with("en") { en } else { id }
-}
-
-struct Admin {
-    settings: crate::settings::Settings,
-    id: i64,
-    name: String,
-    secret: Vec<u8>,
-    locale: &'static str,
-}
-
-/// The signed-in administrator, or the response to send instead (login redirect, or 403 for anyone else).
-async fn admin(
-    state: &Arc<AppState>,
-    headers: &HeaderMap,
-    next: &str,
-) -> Result<Admin, Box<Response>> {
-    let target: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
-    let to_login = || Box::new(redirect(&format!("/login?next={target}"), None));
-    let settings = state.settings().await.map_err(|_| to_login())?;
-    let secret = state.secret(&settings);
-    let locale = locale(headers);
-    let access = match session::identify(state, &settings, headers).await {
-        Ok(session::Who::User(access)) => access,
-        _ => return Err(to_login()),
-    };
-    let (app_db, user_id) = (state.app_db.clone(), access.id);
-    let name = tokio::task::spawn_blocking(move || authdb::user_name(&app_db, user_id))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .ok_or_else(to_login)?;
-    if access.role & ROLE_ADMIN == 0 {
-        return Err(Box::new(page(
-            auth_page::notice_page(
-                &settings.title,
-                locale,
-                "403",
-                t(
-                    locale,
-                    "Only administrators can manage clippings.",
-                    "Hanya administrator yang dapat mengelola kliping.",
-                ),
-                Some(("/", t(locale, "Home", "Beranda"))),
-            ),
-            StatusCode::FORBIDDEN,
-        )));
-    }
-    Ok(Admin {
-        settings: (*settings).clone(),
-        id: access.id,
-        name,
-        secret,
-        locale,
-    })
-}
-
-fn csrf_value(admin: &Admin, headers: &HeaderMap) -> String {
-    let at = now();
-    session::session_csrf(headers, &admin.secret, at)
-        .ok()
-        .flatten()
-        .map(|value| session::csrf_token(&admin.secret, &value, at))
-        .unwrap_or_default()
 }
 
 fn render(admin: &Admin, title: &str, body: &str) -> String {
@@ -266,7 +208,7 @@ async fn list(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let admin = match admin(&state, &headers, "/admin/clippings").await {
+    let admin = match require_admin(&state, &headers, "/admin/clippings", FORBIDDEN).await {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -707,7 +649,7 @@ fn form_meta(form: &[(String, String)]) -> Result<(Meta, String), StoreError> {
 }
 
 async fn new_form(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let admin = match admin(&state, &headers, "/admin/clippings/new").await {
+    let admin = match require_admin(&state, &headers, "/admin/clippings/new", FORBIDDEN).await {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -766,7 +708,7 @@ fn audit(
 }
 
 async fn new_save(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let admin = match admin(&state, &headers, "/admin/clippings/new").await {
+    let admin = match require_admin(&state, &headers, "/admin/clippings/new", FORBIDDEN).await {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -817,7 +759,14 @@ async fn edit_form(
     Path(id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}")).await {
+    let admin = match require_admin(
+        &state,
+        &headers,
+        &format!("/admin/clippings/{id}"),
+        FORBIDDEN,
+    )
+    .await
+    {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -859,7 +808,14 @@ async fn edit_save(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}")).await {
+    let admin = match require_admin(
+        &state,
+        &headers,
+        &format!("/admin/clippings/{id}"),
+        FORBIDDEN,
+    )
+    .await
+    {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -929,7 +885,14 @@ async fn delete(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}")).await {
+    let admin = match require_admin(
+        &state,
+        &headers,
+        &format!("/admin/clippings/{id}"),
+        FORBIDDEN,
+    )
+    .await
+    {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -959,7 +922,14 @@ async fn raw(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}/raw")).await {
+    let admin = match require_admin(
+        &state,
+        &headers,
+        &format!("/admin/clippings/{id}/raw"),
+        FORBIDDEN,
+    )
+    .await
+    {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -993,7 +963,7 @@ async fn import(
     headers: HeaderMap,
     mut form: Multipart,
 ) -> Response {
-    let admin = match admin(&state, &headers, "/admin/clippings").await {
+    let admin = match require_admin(&state, &headers, "/admin/clippings", FORBIDDEN).await {
         Ok(admin) => admin,
         Err(response) => return *response,
     };
@@ -1086,7 +1056,7 @@ async fn preview(
     uri: axum::http::Uri,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = admin(&state, &headers, "/admin/clippings").await {
+    if let Err(response) = require_admin(&state, &headers, "/admin/clippings", FORBIDDEN).await {
         return *response;
     }
     let path = uri

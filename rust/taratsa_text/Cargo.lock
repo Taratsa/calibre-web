@@ -831,13 +831,13 @@ name = "taratsa_text"
 version = "0.1.0"
 dependencies = [
  "caseless",
- "html-escape",
  "ort",
  "pyo3",
  "rayon",
  "regex",
  "rustc-hash",
  "serde_json",
+ "text_html",
  "tokenizers",
 ]
 
@@ -846,6 +846,14 @@ name = "target-lexicon"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
+
+[[package]]
+name = "text_html"
+version = "0.1.0"
+dependencies = [
+ "html-escape",
+ "regex",
+]
 
 [[package]]
 name = "thiserror"

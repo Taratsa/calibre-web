@@ -60,9 +60,12 @@ async fn main() {
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    if let Err(error) = axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown)
-        .await
+    if let Err(error) = axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
     {
         eprintln!("server error: {error}");
         std::process::exit(1);

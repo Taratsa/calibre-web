@@ -51,7 +51,7 @@ from .clean_html import clean_string
 from .cw_login import current_user
 from .duplicate_index import notify_book_changed as notify_duplicate_books_changed
 from .file_helper import validate_mime_type
-from .fulltext_store import FORMATS, delete_book_later, delete_format_later
+from .fulltext_client import FORMATS, delete_book_later, delete_format_later
 from .kobo_sync_status import change_archived_books
 from .redirect import get_redirect_location
 from .render_template import render_title_template

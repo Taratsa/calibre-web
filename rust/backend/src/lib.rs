@@ -3,6 +3,7 @@
 //! (downloads, authentication, book-manager delete/merge and webhook upload). Caddy sends every other route to Flask.
 
 pub mod accept;
+pub mod admin;
 pub mod auth_page;
 pub mod authdb;
 pub mod authors;
@@ -20,11 +21,14 @@ pub mod epub_page;
 pub mod export;
 pub mod filename;
 pub mod files;
+pub mod fulltext;
+pub mod fulltext_index;
 pub mod health;
 pub mod legacy;
 pub mod library;
 pub mod locale;
 pub mod login;
+pub mod manticore;
 pub mod meta;
 pub mod mime;
 pub mod ocr_status;
@@ -178,6 +182,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())
         .merge(crate::clippings_admin::routes())
+        .merge(crate::fulltext_index::routes())
         .merge(crate::books_admin::routes())
         .merge(crate::whoami::routes())
         .merge(crate::webhook_check::routes())

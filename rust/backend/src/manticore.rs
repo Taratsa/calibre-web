@@ -1,0 +1,244 @@
+//! Manticore Search writer for the full-text index: create the table, replace or delete one book format, list books.
+//!
+//! A port of `cps/fulltext_store.py` (deleted 2026-11-30). The index is derived data (rebuilt from the OCR/EPUB cache
+//! by the admin button), so nothing here is a source of truth and every failure is a [`FulltextError`] rather than a
+//! panic. Manticore has no authentication; it is only reachable on the internal `search_net` network.
+//!
+//! Timeouts follow Flask's: a hung socket must never hold a request, so connecting is capped at 2 s, a query at 8 s and
+//! a write at 120 s (a bulk of 1,000 chunks is the slow case).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::fulltext::{self, TABLE};
+
+pub const BULK_DOCUMENTS: usize = 1000;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone)]
+pub struct FulltextError(pub String);
+
+impl std::fmt::Display for FulltextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FulltextError {}
+
+fn unavailable<T>(message: impl Into<String>) -> Result<T, FulltextError> {
+    Err(FulltextError(message.into()))
+}
+
+pub struct Manticore {
+    base: String,
+    client: reqwest::Client,
+    table_ready: AtomicBool,
+    /// One lock per book: two writers replacing the same book must not interleave their delete and insert, while
+    /// different books are written in parallel (the full reindex does exactly that).
+    book_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Manticore {
+    /// `None` when `MANTICORE_URL` is unset or empty: full-text search is then not configured.
+    pub fn from_env() -> Option<Arc<Self>> {
+        let base = std::env::var("MANTICORE_URL")
+            .ok()?
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        if base.is_empty() {
+            return None;
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .ok()?;
+        Some(Arc::new(Self {
+            base,
+            client,
+            table_ready: AtomicBool::new(false),
+            book_locks: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    fn book_lock(&self, book_id: i64) -> Arc<tokio::sync::Mutex<()>> {
+        self.book_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(book_id)
+            .or_default()
+            .clone()
+    }
+
+    /// One SQL statement; returns its rows. `total` is unused here (the reindex counts locally).
+    async fn sql(
+        &self,
+        query: &str,
+        timeout: Duration,
+    ) -> Result<Vec<serde_json::Value>, FulltextError> {
+        let response = self
+            .client
+            .post(format!("{}/sql?mode=raw", self.base))
+            .form(&[("query", query)])
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|error| FulltextError(error.to_string()))?;
+        let payload: serde_json::Value = match response.json().await {
+            Ok(value) => value,
+            Err(error) => {
+                self.table_ready.store(false, Ordering::Relaxed);
+                return unavailable(error.to_string());
+            }
+        };
+        let result = match payload {
+            serde_json::Value::Array(mut answers) if !answers.is_empty() => answers.remove(0),
+            other => other,
+        };
+        if !result.is_object() {
+            return unavailable(format!("unexpected answer: {result}"));
+        }
+        // Manticore answers `"error": ""` on success; only a non-empty string is a failure (Python's `if result.get("error")`).
+        if let Some(error) = result
+            .get("error")
+            .and_then(|value| value.as_str())
+            .filter(|text| !text.is_empty())
+        {
+            self.table_ready.store(false, Ordering::Relaxed);
+            return unavailable(error.chars().take(200).collect::<String>());
+        }
+        Ok(result
+            .get("data")
+            .and_then(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn bulk(&self, lines: &[String]) -> Result<(), FulltextError> {
+        let mut body = lines.join("\n");
+        body.push('\n');
+        let response = self
+            .client
+            .post(format!("{}/bulk", self.base))
+            .header(reqwest::header::CONTENT_TYPE, "application/x-ndjson")
+            .body(body)
+            .timeout(WRITE_TIMEOUT)
+            .send()
+            .await
+            .map_err(|error| FulltextError(error.to_string()))?;
+        let payload: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|error| FulltextError(error.to_string()))?;
+        // `errors` is a list of per-document errors; an empty list is success.
+        let failed = payload
+            .get("errors")
+            .and_then(|value| value.as_array())
+            .is_some_and(|errors| !errors.is_empty());
+        if failed {
+            return unavailable(payload.to_string().chars().take(300).collect::<String>());
+        }
+        Ok(())
+    }
+
+    pub async fn ensure_table(&self) -> Result<(), FulltextError> {
+        if self.table_ready.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.sql(&fulltext::create_table_sql(), QUERY_TIMEOUT)
+            .await?;
+        self.table_ready.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn delete_range(&self, low: i64, high: i64) -> Result<(), FulltextError> {
+        self.ensure_table().await?;
+        self.sql(
+            &format!("delete from {TABLE} where id >= {low} and id <= {high}"),
+            WRITE_TIMEOUT,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Remove every chunk of a book (an id range, so no scan).
+    pub async fn delete_book(&self, book_id: i64) -> Result<(), FulltextError> {
+        let lock = self.book_lock(book_id);
+        let _guard = lock.lock().await;
+        let (low, high) = fulltext::id_range(book_id, None)
+            .ok_or_else(|| FulltextError("unknown book range".to_owned()))?;
+        self.delete_range(low, high).await
+    }
+
+    pub async fn delete_format(
+        &self,
+        book_id: i64,
+        book_format: &str,
+    ) -> Result<(), FulltextError> {
+        let lock = self.book_lock(book_id);
+        let _guard = lock.lock().await;
+        let (low, high) = fulltext::id_range(book_id, Some(book_format))
+            .ok_or_else(|| FulltextError(format!("unknown format {book_format}")))?;
+        self.delete_range(low, high).await
+    }
+
+    /// Replace the chunks of one format of a book; returns the number of chunks written.
+    pub async fn replace_format(
+        &self,
+        book_id: i64,
+        book_format: &str,
+        markup: &str,
+    ) -> Result<usize, FulltextError> {
+        let index = fulltext::format_index(book_format)
+            .ok_or_else(|| FulltextError(format!("unknown format {book_format}")))?;
+        let chunks = fulltext::chunk_text(markup, fulltext::CHUNK_CHARS);
+        let lines: Vec<String> = chunks
+            .iter()
+            .enumerate()
+            .map(|(sequence, body)| {
+                let id =
+                    fulltext::chunk_id(book_id, book_format, sequence as i64).unwrap_or_default();
+                serde_json::json!({"insert": {"index": TABLE, "id": id,
+                    "doc": {"body": body, "book": book_id, "fmt": index, "seq": sequence}}})
+                .to_string()
+            })
+            .collect();
+        let lock = self.book_lock(book_id);
+        let _guard = lock.lock().await;
+        let (low, high) = fulltext::id_range(book_id, Some(book_format))
+            .ok_or_else(|| FulltextError(format!("unknown format {book_format}")))?;
+        self.delete_range(low, high).await?;
+        for batch in lines.chunks(BULK_DOCUMENTS) {
+            self.bulk(batch).await?;
+        }
+        Ok(lines.len())
+    }
+
+    /// Every book id that has chunks in the index (empty when the table does not exist yet).
+    pub async fn indexed_book_ids(&self) -> std::collections::HashSet<i64> {
+        if self.ensure_table().await.is_err() {
+            return std::collections::HashSet::new();
+        }
+        let query = format!(
+            "select book from {TABLE} group by book limit 100000 option max_matches=100000"
+        );
+        match self.sql(&query, QUERY_TIMEOUT).await {
+            Ok(rows) => rows
+                .iter()
+                .filter_map(|row| {
+                    row.get("book").and_then(|value| {
+                        value
+                            .as_i64()
+                            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                    })
+                })
+                .collect(),
+            Err(_) => std::collections::HashSet::new(),
+        }
+    }
+}

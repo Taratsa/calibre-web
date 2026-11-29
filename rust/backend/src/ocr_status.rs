@@ -277,22 +277,22 @@ async fn answer(
     response
 }
 
-struct Ready {
-    markdown_html: String,
+pub(crate) struct Ready {
+    pub(crate) markdown_html: String,
     page_count: i64,
     pages_routed_to_ocr: i64,
     processing_time_ms: i64,
 }
 
-struct CacheKey<'a> {
-    book_id: i64,
-    format: &'a str,
-    name: &'a str,
-    size: u64,
-    mtime_ns: u128,
+pub(crate) struct CacheKey<'a> {
+    pub(crate) book_id: i64,
+    pub(crate) format: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) size: u64,
+    pub(crate) mtime_ns: u128,
 }
 
-fn mtime_ns(meta: &std::fs::Metadata) -> Option<u128> {
+pub(crate) fn mtime_ns(meta: &std::fs::Metadata) -> Option<u128> {
     let modified = meta.modified().ok()?;
     modified
         .duration_since(std::time::UNIX_EPOCH)
@@ -302,7 +302,7 @@ fn mtime_ns(meta: &std::fs::Metadata) -> Option<u128> {
 
 /// The cache file name `_cache_details` produces: `json.dumps(request, sort_keys=True, separators=(",", ":"))`, so
 /// the keys are in alphabetical order and strings are Python-escaped.
-fn cache_file_name(key: &CacheKey<'_>) -> String {
+pub(crate) fn cache_file_name(key: &CacheKey<'_>) -> String {
     let version_key = if key.format == "EPUB" {
         format!(
             "\"extract_version\":{EPUB_EXTRACT_VERSION},\"format\":{},",
@@ -327,7 +327,7 @@ fn cache_file_name(key: &CacheKey<'_>) -> String {
 }
 
 /// The `ready` result `_load_cache` accepts, with the four fields both bodies read, or `None` (a miss).
-fn load_ready(directory: &FsPath, key: &CacheKey<'_>) -> Option<Ready> {
+pub(crate) fn load_ready(directory: &FsPath, key: &CacheKey<'_>) -> Option<Ready> {
     let path: PathBuf = directory.join(cache_file_name(key));
     let bytes = std::fs::read(path).ok()?;
     let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;

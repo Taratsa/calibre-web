@@ -307,19 +307,33 @@ Two live search systems (plus the legacy advanced-search form):
   (Meilisearch 803 s), replacing one book in ~80 ms (Meilisearch 66 s), 237 q/s with 8 clients. Rejected: SQLite FTS5
   (23 q/s and p95 1.9 s at 2x size, one gevent worker would block), Meilisearch (index size, 10-word query cap, 65,535
   positions per field, slow updates)
-- Layout is defined in `cps/fulltext.py` (pure): table `text_chunks(body, book, fmt, seq)`, one document per ~900
-  characters cut on paragraph boundaries, id = `book*1_000_000 + format*500_000 + seq` (EPUB=0, PDF=1), so one format
-  or one book is a contiguous id range and is deleted without a scan. Table options: `min_infix_len=2` (needed for
-  `fuzzy=1`), `index_exact_words=1`. Writer: `cps/fulltext_store.py` (requests, short timeouts, `FulltextUnavailable`).
-  Reader: `frontend/src/utils/fulltext.ts` (server-side only, `MANTICORE_URL`). Import-linter contracts
-  `fulltext-is-pure` and `fulltext-store-is-a-client`
-- Index upkeep (derived data; the OCR cache stays the source): `extract_book_ocr()` indexes a format right after it
-  caches fresh text (`replace_format_later`, background thread, never fails the OCR job); `delete_whole_book()` and a
-  deleted format remove their chunks; the admin button "Rebuild Full-Text Index Now" (`POST /admin/fulltext/run`,
-  `tasks/fulltext_index.py`) reindexes everything, indexes BOTH formats of a book, skips PDFs without cached text and
-  drops books that left the library. ~250 s for 8,386 formats. After a bulk reindex run
-  `optimize index text_chunks option cutoff=1, sync=1` (~140 s) to merge to one disk chunk (1.19 GB). A write that
-  happens while Manticore is down is lost until the next full rebuild
+- **Layout and writer are Rust since 2026-11-30**: `rust/backend/src/fulltext.rs` (pure: table `text_chunks(body, book,
+  fmt, seq)`, one document per ~900 characters cut on paragraph boundaries, id = `book*1_000_000 + format*500_000 +
+  seq` (EPUB=0, PDF=1), so one format or one book is a contiguous id range deleted without a scan; table options
+  `min_infix_len=2` (needed for `fuzzy=1`), `index_exact_words=1`), `src/manticore.rs` (reqwest: 2 s connect, 8 s
+  query, 120 s write, bulk 1000, one lock per book) and `src/fulltext_index.rs` (the rebuild). `tests/data/fulltext.json`
+  holds Flask's own chunker output for nine documents (`cps/fulltext.py` is deleted); the splitter itself lives in the
+  shared `rust/text_html` crate, also used by the corpus statistics, so both cut a document the same way. Reader:
+  `frontend/src/utils/fulltext.ts` (server-side only, `MANTICORE_URL`)
+- **Parity, checked on the real corpus**: book 19235 (PDF, 3.97 MB text) indexed by Rust through its internal endpoint
+  produced 2,961 chunks whose ids, `book`/`fmt`/`seq` attributes and bodies are identical to `cps/fulltext.chunk_text`
+  of the same cached text (hash equal). A second replace of the same book left the same rows; `delete-format` cleared
+  the range. On a three-row synthetic library the admin button's job reported 2 indexed, 1 without text, 1 removed and
+  Manticore ended with exactly the two live books
+- Index upkeep (derived data; the OCR cache stays the source): `extract_book_ocr()` calls
+  `cps/fulltext_client.replace_format_later()` right after it caches fresh text (a daemon thread, never fails the OCR
+  job); `delete_whole_book()` and a deleted format call `delete_*_later()`. Those are HTTP pushes to
+  `POST /internal/fulltext/{replace,delete-book,delete-format}` on the Rust process beside Flask (127.0.0.1:8084,
+  `RUST_BACKEND_URL` overrides). The endpoints are **loopback only** (Caddy reaches the process from another container,
+  so a 127.0.0.1 peer proves a local caller; anything else gets 403) and the writer reads the cache itself, so Flask
+  and Rust cannot disagree about what was indexed. A failed push is logged and healed by the next full rebuild
+- The rebuild: the dashboard button "Rebuild Full-Text Index Now" posts `/fulltext/run`, answered by Rust
+  (`src/fulltext_index.rs`: admin + CSRF `X-CSRFToken`, one job at a time, 409 while one runs, `GET
+  /admin/fulltext/status` returns `{running,total,done,progress,indexed,skipped,removed,message}`). It walks every
+  PDF/EPUB `data` row, indexes BOTH formats of a book, skips formats without cached text, then removes the books that
+  have left the library. 4 writers (`buffer_unordered`), the measured optimum. ~250 s for 8,386 formats. After a bulk
+  reindex run `optimize index text_chunks option cutoff=1, sync=1` (~140 s) to merge to one disk chunk (1.19 GB). A
+  write while Manticore is down is lost until the next full rebuild
 - OCR cache housekeeping: a cache file is `<book id>-<sha256 of the request>.json`, so a `CACHE_VERSION` bump, a layout
   version bump or a changed source file writes a NEW name. `extract_book_ocr()` calls `_prune_superseded()` right
   after a successful `_save_cache()` and deletes the other files of the same book and format (a file that does not
@@ -545,7 +559,7 @@ Two live search systems (plus the legacy advanced-search form):
   stopwords, constants, `CorpusBuilder`), `cps/text_analysis_store.py` (storage), `cps/tasks/text_analysis.py`
   (`rebuild_corpus`, `TaskTextAnalysis`)
 - The computation is the PyO3 extension in `rust/taratsa_text` (crate `taratsa_text`): `CorpusBuilder.add()/result()/
-  book_text()/author_text()` plus `html_to_blocks()`, which `cps/fulltext.py` also uses. `add()` and the similarity
+  book_text()/author_text()` plus `html_to_blocks()`, which the full-text index (`rust/backend/src/fulltext.rs`) also uses. `add()` and the similarity
   pass run with the GIL released, so the single gevent loop keeps serving during a rebuild. `cps/text_analysis.py`
   loads the stopword file (the crate never reads config) and re-exports the tuning constants from the crate's
   `settings()`; `src/constants.rs` is the only place they are defined. Change a rule there, then bump
@@ -616,15 +630,20 @@ Two live search systems (plus the legacy advanced-search form):
   `models` stage, SHA-256 pinned, into `cps/sentiment_model/` (git-ignored). Runs on ONNX Runtime through the `ort`
   crate (`2.0.0-rc.15`, `load-dynamic`: the crate loads `libonnxruntime.so` from `ORT_DYLIB_PATH`, copied out of the
   `onnxruntime` wheel in the `models` stage) and the `tokenizers` crate, from `rust/taratsa_text/src/onnx.rs`
-  (shared engine, batches sentences by length) and `classifier.rs`; the Python seam is `cps/sentiment_store.py` (I/O +
-  cache) and `cps/sentiment.py` (pure calibration). Replaced candle after measuring on 96 real book sentences: candle
+  (shared engine, batches sentences by length) and `classifier.rs`. The scoring pipeline itself (sampling, inference,
+  emotion routing and ranking, calibration, the store file) is `rust/taratsa_text/src/tone.rs` (`ToneScorer`, ported
+  from Python 2026-11-30); the Python seam `cps/sentiment_store.py` only reads the OCR cache, points the models at
+  their files and walks the books, and `cps/sentiment.py` is gone. Checked at port time: 35 books re-scored into a copy
+  of the live store came out record-identical (mean, share, sentences, emotions, score), and `score_books` ran end to end
+  on the new `ToneScorer` with the real models. Replaced candle after measuring on 96 real book sentences: candle
   fp32 3.9-6.0 sentences/s, ONNX Runtime int8 23.4/s on 4 threads (11.6/s on 1), 99.0% label agreement, mean
   probability difference 0.0026, per-sentence polarity correlation 0.9995. `SENTIMENT_THREADS` (default 4) sets the
   intra-op threads. Measured on 400 human-labelled NusaX sentences per language:
   81.8 macro-F1 Indonesian, 82.6 English (the lexicon: 57.6 / 14.1); on Indonesian rewritten to Van
   Ophuijsen spelling 76.2 (lexicon 43.7). NusaX is review text, so these are direction, not book-level accuracy;
   no human-labelled sentences from this library were scored yet
-- Old-spelling normalisation: `rust/taratsa_text/src/orthography.rs` (rules) and `cps/sentiment_sample` (apply).
+- Old-spelling normalisation: `rust/taratsa_text/src/orthography.rs` (rules), applied while sampling
+  (`classifier::sample_sentences`).
   Rules `dj->j tj->c nj->ny sj->sy ch->kh oe->u j->y`, order significant (`dj` before `j`). The system is detected per
   document (share of `dj`/`tj` tokens >= 0.4% -> Van Ophuijsen; else `oe` >= 0.2% -> Soewandi: `oe` only; else modern:
   nothing changes), so modern books are never rewritten. Derived and tested on DOIL (`doi:10.5334/johd.564`, CC BY
@@ -638,7 +657,10 @@ Two live search systems (plus the legacy advanced-search form):
   file incrementally every few batches, and the first full pass is run as a separate process so the worker queue (OCR,
   duplicates, full text) is not held for days. It writes `<OCR_CACHE_DIR>/../analysis/sentiment_sentences.json`
   (`{version, built_at, model, books: {id: {score, positive_share, sentences}}}`, version =
-  `SENTENCE_TONE_VERSION` in `cps/sentiment.py`, not `ANALYSIS_VERSION`). Sampling is deterministic per book (the 60
+  `SENTENCE_TONE_VERSION` in `rust/taratsa_text/src/constants.rs`, not `ANALYSIS_VERSION`; `seed.mjs` regex-reads it
+  there). The task sets `progress` per book and its message reads "Scoring sentence tone: N of M books", because the
+  store is only rewritten every 200 books; before 2026-11-30 it stayed at 0% for the whole multi-day pass. Sampling is
+  deterministic per book (the 60
   sentences with the smallest hash of book id and index), so a rerun scores the same sentences. `score` = mean
   (positive probability - negative probability) over the sample, calibrated across the library (shift so the median
   book is 0, scale so the middle half reaches about +-0.25, clip +-1, scale capped at 4). `positive_share` = share of

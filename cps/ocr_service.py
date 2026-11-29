@@ -24,7 +24,7 @@ import lxml.etree as etree
 from . import config, logger
 from .clean_html import clean_string
 from .file_helper import get_temp_dir
-from .fulltext_store import replace_format_later
+from .fulltext_client import replace_format_later
 from .gdriveutils import getFileFromEbooksFolder
 from .ocr_layout import build_document_html
 

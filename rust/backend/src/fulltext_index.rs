@@ -1,0 +1,582 @@
+//! The full-text index: rebuild it from the OCR/EPUB cache, and keep it current when Flask writes new text.
+//!
+//! A port of `cps/tasks/fulltext_index.py` and the queue route behind the admin button (both deleted 2026-11-30).
+//! Nothing here runs OCR: a format without cached text is skipped. Every (book, format) with cached text is indexed, so
+//! a book with both a PDF and an EPUB has both searchable; a book that has left the library is removed from the index.
+//!
+//! Two callers, one writer:
+//! - `POST /fulltext/run` (admin + CSRF, the dashboard button) starts a rebuild in this process and returns at once. It
+//!   is one job at a time; a second click says so. `GET /admin/fulltext/status` reports progress.
+//! - `POST /internal/fulltext/{replace,delete-book,delete-format}` are **loopback only** (Caddy reaches this process from
+//!   another container, so a peer address of 127.0.0.1 proves a local caller): Flask's OCR job and editor call them
+//!   after fresh text, a deleted book or a deleted format.
+//!
+//! Parallel writers: measured 2,087 chunks/s with one writer, 3,336 with four and 3,434 with eight (replacing existing
+//! rows on a populated table), so [`WRITERS`] is four.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use futures_util::stream::{self, StreamExt};
+
+use crate::AppState;
+use crate::admin::require_admin;
+use crate::manticore::Manticore;
+use crate::ocr_status::{CacheKey, load_ready, mtime_ns};
+use crate::twofa::now;
+
+/// Manticore writers: four is where the measured throughput stops improving.
+const WRITERS: usize = 4;
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/fulltext/run", post(run))
+        .route("/admin/fulltext/status", get(status))
+        .route("/internal/fulltext/replace", post(internal_replace))
+        .route("/internal/fulltext/delete-book", post(internal_delete_book))
+        .route(
+            "/internal/fulltext/delete-format",
+            post(internal_delete_format),
+        )
+}
+
+/// The one rebuild in flight (the process is a single service, as Flask's worker queue was).
+pub struct Progress {
+    running: AtomicBool,
+    done: AtomicUsize,
+    total: AtomicUsize,
+    indexed: AtomicUsize,
+    skipped: AtomicUsize,
+    removed: AtomicUsize,
+    message: Mutex<String>,
+}
+
+static PROGRESS: LazyLock<Arc<Progress>> = LazyLock::new(|| {
+    Arc::new(Progress {
+        running: AtomicBool::new(false),
+        done: AtomicUsize::new(0),
+        total: AtomicUsize::new(0),
+        indexed: AtomicUsize::new(0),
+        skipped: AtomicUsize::new(0),
+        removed: AtomicUsize::new(0),
+        message: Mutex::new(String::new()),
+    })
+});
+
+impl Progress {
+    fn set_message(&self, text: impl Into<String>) {
+        *self
+            .message
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = text.into();
+    }
+
+    fn message(&self) -> String {
+        self.message
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        let total = self.total.load(Ordering::Relaxed);
+        let done = self.done.load(Ordering::Relaxed);
+        serde_json::json!({
+            "running": self.running.load(Ordering::Relaxed),
+            "total": total,
+            "done": done,
+            "progress": if total == 0 { 0.0 } else { (done as f64 / total as f64).min(1.0) },
+            "indexed": self.indexed.load(Ordering::Relaxed),
+            "skipped": self.skipped.load(Ordering::Relaxed),
+            "removed": self.removed.load(Ordering::Relaxed),
+            "message": self.message(),
+        })
+    }
+}
+
+fn json(value: serde_json::Value, status: StatusCode) -> Response {
+    let mut response = (status, value.to_string()).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// One `books`×`data` row the rebuild considers.
+#[derive(Debug, Clone)]
+struct Row {
+    book: i64,
+    path: String,
+    format: String,
+    name: String,
+    title: String,
+}
+
+fn rows(metadata_db: &Path) -> rusqlite::Result<Vec<Row>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        metadata_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut statement = conn.prepare(
+        "SELECT b.id, b.path, upper(d.format), d.name, b.title
+         FROM books b JOIN data d ON d.book = b.id
+         WHERE upper(d.format) IN ('PDF', 'EPUB')
+         ORDER BY b.id, upper(d.format)",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(Row {
+            book: row.get(0)?,
+            path: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            format: row.get(2)?,
+            name: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            title: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        })
+    })?;
+    rows.collect()
+}
+
+/// The cached, ready text of one format, or `None` (no cache entry, a gone file, a body this build cannot read).
+fn cached_text(cache_directory: &Path, library: &Path, row: &Row) -> Option<String> {
+    let file = library
+        .join(&row.path)
+        .join(format!("{}.{}", row.name, row.format.to_lowercase()));
+    let meta = std::fs::metadata(&file)
+        .ok()
+        .filter(|meta| meta.is_file())?;
+    let key = CacheKey {
+        book_id: row.book,
+        format: &row.format,
+        name: &row.name,
+        size: meta.len(),
+        mtime_ns: mtime_ns(&meta)?,
+    };
+    load_ready(cache_directory, &key).map(|ready| ready.markdown_html)
+}
+
+/// Start the rebuild, or say that one is already running.
+async fn run(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    let admin = match require_admin(
+        &state,
+        &headers,
+        "/admin/view",
+        (
+            "Only administrators can rebuild the index.",
+            "Hanya administrator yang dapat membangun ulang indeks.",
+        ),
+    )
+    .await
+    {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    // The dashboard button sends the token as a header (`plain_admin.html`); a plain form posts it as a field.
+    let header_token = headers
+        .get("x-csrftoken")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let token = vec![("csrf_token".to_owned(), header_token)];
+    if !crate::twofa::csrf_ok(&state, &headers, &token, &admin.secret, now()).await {
+        return json(
+            serde_json::json!({"success": false, "message": "CSRF token missing"}),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let _ = uri;
+    let Some(manticore) = Manticore::from_env() else {
+        return json(
+            serde_json::json!({"success": false, "message": "Full-text search is not configured (MANTICORE_URL)"}),
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
+    };
+    if PROGRESS
+        .running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return json(
+            serde_json::json!({"success": false, "message": "A full-text rebuild is already running"}),
+            StatusCode::CONFLICT,
+        );
+    }
+    PROGRESS.done.store(0, Ordering::Relaxed);
+    PROGRESS.indexed.store(0, Ordering::Relaxed);
+    PROGRESS.skipped.store(0, Ordering::Relaxed);
+    PROGRESS.removed.store(0, Ordering::Relaxed);
+    PROGRESS.total.store(0, Ordering::Relaxed);
+    PROGRESS.set_message("Starting");
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let progress = PROGRESS.clone();
+    tokio::spawn(async move {
+        rebuild(state, manticore, progress.clone()).await;
+        progress.running.store(false, Ordering::Relaxed);
+    });
+    tracing::info!("full-text rebuild queued (task {task_id})");
+    json(
+        serde_json::json!({"success": true, "message": "Full-text index queued", "task_id": task_id}),
+        StatusCode::OK,
+    )
+}
+
+async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_admin(
+        &state,
+        &headers,
+        "/admin/view",
+        (
+            "Only administrators can see the index status.",
+            "Hanya administrator yang dapat melihat status indeks.",
+        ),
+    )
+    .await
+    {
+        return *response;
+    }
+    json(PROGRESS.json(), StatusCode::OK)
+}
+
+/// Index every cached format, then drop the books that have left the library.
+async fn rebuild(state: Arc<AppState>, manticore: Arc<Manticore>, progress: Arc<Progress>) {
+    let settings = match state.settings().await {
+        Ok(settings) => (*settings).clone(),
+        Err(error) => {
+            tracing::error!("full-text rebuild: settings unavailable: {error}");
+            progress.set_message(format!("Settings unavailable: {error}"));
+            return;
+        }
+    };
+    let metadata_db = settings.metadata_db();
+    let rows = tokio::task::spawn_blocking(move || rows(&metadata_db)).await;
+    let rows = match rows {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(error)) => {
+            tracing::error!("full-text rebuild: cannot read the catalogue: {error}");
+            progress.set_message(format!("Catalogue unavailable: {error}"));
+            return;
+        }
+        Err(error) => {
+            progress.set_message(format!("Catalogue task failed: {error}"));
+            return;
+        }
+    };
+    progress.total.store(rows.len(), Ordering::Relaxed);
+    if let Err(error) = manticore.ensure_table().await {
+        tracing::error!("full-text rebuild: {error}");
+        progress.set_message(format!("Manticore unavailable: {error}"));
+        return;
+    }
+    let library = settings.book_path().to_path_buf();
+    let cache = state.ocr_cache_directory.clone();
+    let mut pending: Vec<Row> = rows.clone();
+    pending.shrink_to_fit();
+    let writes = stream::iter(pending.into_iter().map(|row| {
+        let (manticore, progress, library, cache) = (
+            manticore.clone(),
+            progress.clone(),
+            library.clone(),
+            cache.clone(),
+        );
+        async move {
+            progress.set_message(format!("Indexing {}: {}", row.format, row.title));
+            let text = tokio::task::spawn_blocking({
+                let row = row.clone();
+                move || cached_text(&cache, &library, &row)
+            })
+            .await
+            .ok()
+            .flatten();
+            let outcome = match text {
+                Some(markup) => manticore
+                    .replace_format(row.book, &row.format, &markup)
+                    .await
+                    .map(|_| ()),
+                None => Err(crate::manticore::FulltextError("no cached text".to_owned())),
+            };
+            match outcome {
+                Ok(()) => progress.indexed.fetch_add(1, Ordering::Relaxed),
+                Err(_) => progress.skipped.fetch_add(1, Ordering::Relaxed),
+            };
+            progress.done.fetch_add(1, Ordering::Relaxed);
+        }
+    }))
+    .buffer_unordered(WRITERS)
+    .count()
+    .await;
+    let _ = writes;
+    // A book that has left the library keeps its chunks until a rebuild notices: remove it now.
+    let in_library: std::collections::HashSet<i64> = rows.iter().map(|row| row.book).collect();
+    let mut stale: Vec<i64> = manticore
+        .indexed_book_ids()
+        .await
+        .difference(&in_library)
+        .copied()
+        .collect();
+    stale.sort_unstable();
+    for book in stale {
+        if manticore.delete_book(book).await.is_ok() {
+            progress.removed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let message = format!(
+        "Full-text index complete: {} indexed, {} without text, {} removed",
+        progress.indexed.load(Ordering::Relaxed),
+        progress.skipped.load(Ordering::Relaxed),
+        progress.removed.load(Ordering::Relaxed)
+    );
+    tracing::info!("{message}");
+    progress.set_message(message);
+}
+
+// --------------------------------------------------------------------------- the Flask -> Rust push
+
+fn loopback(address: &SocketAddr) -> bool {
+    address.ip().is_loopback()
+}
+
+#[derive(serde::Deserialize)]
+struct Target {
+    book: i64,
+    format: String,
+}
+
+fn manticore_or_503() -> Result<Arc<Manticore>, Box<Response>> {
+    Manticore::from_env().ok_or_else(|| {
+        Box::new(json(
+            serde_json::json!({"error": "full-text search is not configured"}),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ))
+    })
+}
+
+async fn internal_replace(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    if !loopback(&address) {
+        return json(
+            serde_json::json!({"error": "loopback only"}),
+            StatusCode::FORBIDDEN,
+        );
+    }
+    let Ok(target) = serde_json::from_slice::<Target>(&body) else {
+        return json(
+            serde_json::json!({"error": "expected {book, format}"}),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    if !crate::fulltext::formats_known(&target.format) {
+        return json(
+            serde_json::json!({"error": "unknown format"}),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let Ok(settings) = state.settings().await else {
+        return json(
+            serde_json::json!({"error": "settings unavailable"}),
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
+    };
+    let manticore = match manticore_or_503() {
+        Ok(manticore) => manticore,
+        Err(response) => return *response,
+    };
+    let row = Row {
+        book: target.book,
+        path: String::new(),
+        format: target.format.to_uppercase(),
+        name: String::new(),
+        title: String::new(),
+    };
+    let metadata_db = settings.metadata_db();
+    let book = target.book;
+    let format = row.format.clone();
+    let found = tokio::task::spawn_blocking(move || -> rusqlite::Result<(String, String)> {
+        let conn = rusqlite::Connection::open_with_flags(
+            &metadata_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        conn.query_row(
+            "SELECT b.path, d.name FROM books b JOIN data d ON d.book = b.id
+             WHERE b.id = ?1 AND upper(d.format) = ?2",
+            rusqlite::params![book, format],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            },
+        )
+    })
+    .await;
+    let row = match found {
+        Ok(Ok((path, name))) => Row { path, name, ..row },
+        _ => {
+            return json(
+                serde_json::json!({"error": "no such book format"}),
+                StatusCode::NOT_FOUND,
+            );
+        }
+    };
+    let library = settings.book_path().to_path_buf();
+    let cache = state.ocr_cache_directory.clone();
+    let text = tokio::task::spawn_blocking({
+        let row = row.clone();
+        move || cached_text(&cache, &library, &row)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(markup) = text else {
+        return json(
+            serde_json::json!({"error": "no cached text"}),
+            StatusCode::NOT_FOUND,
+        );
+    };
+    match manticore
+        .replace_format(row.book, &row.format, &markup)
+        .await
+    {
+        Ok(chunks) => json(serde_json::json!({"chunks": chunks}), StatusCode::OK),
+        Err(error) => json(
+            serde_json::json!({"error": error.to_string()}),
+            StatusCode::BAD_GATEWAY,
+        ),
+    }
+}
+
+async fn internal_delete_book(
+    State(_state): State<Arc<AppState>>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    if !loopback(&address) {
+        return json(
+            serde_json::json!({"error": "loopback only"}),
+            StatusCode::FORBIDDEN,
+        );
+    }
+    let Ok(target) = serde_json::from_slice::<Target>(&body) else {
+        return json(
+            serde_json::json!({"error": "expected {book}"}),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    let manticore = match manticore_or_503() {
+        Ok(manticore) => manticore,
+        Err(response) => return *response,
+    };
+    match manticore.delete_book(target.book).await {
+        Ok(()) => json(serde_json::json!({"deleted": target.book}), StatusCode::OK),
+        Err(error) => json(
+            serde_json::json!({"error": error.to_string()}),
+            StatusCode::BAD_GATEWAY,
+        ),
+    }
+}
+
+async fn internal_delete_format(
+    State(_state): State<Arc<AppState>>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    if !loopback(&address) {
+        return json(
+            serde_json::json!({"error": "loopback only"}),
+            StatusCode::FORBIDDEN,
+        );
+    }
+    let Ok(target) = serde_json::from_slice::<Target>(&body) else {
+        return json(
+            serde_json::json!({"error": "expected {book, format}"}),
+            StatusCode::BAD_REQUEST,
+        );
+    };
+    if !crate::fulltext::formats_known(&target.format) {
+        return json(
+            serde_json::json!({"error": "unknown format"}),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    let manticore = match manticore_or_503() {
+        Ok(manticore) => manticore,
+        Err(response) => return *response,
+    };
+    match manticore.delete_format(target.book, &target.format).await {
+        Ok(()) => json(
+            serde_json::json!({"deleted": target.book, "format": target.format}),
+            StatusCode::OK,
+        ),
+        Err(error) => json(
+            serde_json::json!({"error": error.to_string()}),
+            StatusCode::BAD_GATEWAY,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Row, loopback, rows};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    /// The rebuild's row query: PDF/EPUB only, one row per format, ordered, the format upper-cased.
+    #[test]
+    fn the_rebuild_walks_pdf_and_epub_rows_in_order() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("metadata.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, path TEXT);
+             CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, name TEXT);
+             INSERT INTO books VALUES (2, 'Dua', '2'), (1, 'Satu', '1'), (3, 'Tiga', '3');
+             INSERT INTO data VALUES (1, 2, 'epub', 'b'), (2, 2, 'PDF', 'b'), (3, 1, 'PDF', 'a'),
+                                     (4, 3, 'MOBI', 'c'), (5, 3, 'PDF', 'c');",
+        )
+        .unwrap();
+        drop(db);
+        let found: Vec<Row> = rows(&path).expect("rows");
+        let summary: Vec<(i64, String, String)> = found
+            .iter()
+            .map(|row| (row.book, row.format.clone(), row.name.clone()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1, "PDF".to_owned(), "a".to_owned()),
+                (2, "EPUB".to_owned(), "b".to_owned()),
+                (2, "PDF".to_owned(), "b".to_owned()),
+                (3, "PDF".to_owned(), "c".to_owned()),
+            ],
+            "MOBI is not indexed, EPUB sorts before PDF, ids ascend"
+        );
+    }
+
+    #[test]
+    fn only_a_loopback_peer_may_push() {
+        assert!(loopback(&SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            40000
+        )));
+        assert!(loopback(&SocketAddr::new(
+            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            40000
+        )));
+        assert!(!loopback(&SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(192, 168, 32, 4)),
+            40000
+        )));
+    }
+}

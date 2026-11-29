@@ -729,6 +729,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "html-escape"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d45ed4d99334da2a2f221504e8ffc8ad09baf2a452b154465a976bfde697b004"
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1981,6 +1987,7 @@ dependencies = [
  "sha2 0.11.2",
  "subtle",
  "tempfile",
+ "text_html",
  "tokio",
  "tokio-util",
  "totp-rs",
@@ -2004,6 +2011,14 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "text_html"
+version = "0.1.0"
+dependencies = [
+ "html-escape",
+ "regex",
 ]
 
 [[package]]

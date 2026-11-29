@@ -11,31 +11,6 @@ use rustc_hash::FxHashSet;
 
 use crate::constants::{MTLD_MIN_TOKENS, MTLD_THRESHOLD};
 
-/// Opening `<script>`/`<style>` tags; the matching closer is found per tag (see `drop_active_content`).
-static OPEN_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<(script|style)\b").expect("script/style open pattern"));
-static CLOSE_SCRIPT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)</script>").expect("script close"));
-static CLOSE_STYLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)</style>").expect("style close"));
-
-/// Ends of the blocks a reader HTML document is split into; a table row stays one block.
-static BLOCK_END: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)</(?:p|h[1-6]|li|tr|blockquote|figcaption|caption|dt|dd|pre)\s*>|<br\s*/?>\s*<br\s*/?>|<hr\s*/?>")
-        .expect("block pattern")
-});
-static LINE_BREAK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("line break"));
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").expect("tag pattern"));
-static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("space pattern"));
-
-/// Hyphenation breaks: a hyphen attached to the word it breaks, then a line end or (as TurboOCR emits it) a space and a
-/// lowercase continuation (`mengu- mumkan`). Joined without the hyphen; a repeat (`kata- kata`) stays reduplication, and
-/// a spaced dash (`sekunder - pertanian`) is not a break because the hyphen is unattached.
-static HYPHEN_BREAK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\p{L}+)-[ \t\r\n]+(\p{Ll}\p{L}*)").expect("hyphen break pattern")
-});
-
 /// A terminator that is followed by whitespace ends a sentence, unless the next character starts a new one.
 static SENTENCE_END: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[.!?…]+["”’')\]]*\s+"#).expect("sentence pattern"));
@@ -66,63 +41,8 @@ pub struct Tokenized {
     pub characters: u64,
 }
 
-/// Remove `<script>`/`<style>` elements with their content, replacing each with one space.
-///
-/// Equivalent to the Python ``<(script|style)\b.*?</\1>`` substitution without backtracking: the first opening tag
-/// is matched with the first closer of the same name (a stray ``</style>`` never closes a ``<script>``).
-fn drop_active_content(markup: &str) -> std::borrow::Cow<'_, str> {
-    let mut output = String::new();
-    let mut copied_to = 0;
-    let mut search_from = 0;
-    while let Some(open) = OPEN_TAG.captures_at(markup, search_from) {
-        let tag = open.get(0).expect("whole match");
-        let name = open.get(1).expect("tag name").as_str();
-        let closer = if name.eq_ignore_ascii_case("script") {
-            &*CLOSE_SCRIPT
-        } else {
-            &*CLOSE_STYLE
-        };
-        match closer.find_at(markup, tag.end()) {
-            Some(close) => {
-                output.push_str(&markup[copied_to..tag.start()]);
-                output.push(' ');
-                copied_to = close.end();
-                search_from = close.end();
-            }
-            None => search_from = tag.end(),
-        }
-    }
-    if copied_to == 0 {
-        return std::borrow::Cow::Borrowed(markup);
-    }
-    output.push_str(&markup[copied_to..]);
-    std::borrow::Cow::Owned(output)
-}
-
-/// Split reader HTML into whitespace-normalised text blocks (paragraphs, headings, list items, rows).
-pub fn html_to_blocks(markup: &str) -> Vec<String> {
-    let dropped = drop_active_content(markup);
-    let mut blocks = Vec::new();
-    for piece in BLOCK_END.split(&dropped) {
-        let line = LINE_BREAK.replace_all(piece, " ");
-        let stripped = TAG.replace_all(&line, " ");
-        let decoded = html_escape::decode_html_entities(&stripped);
-        let joined = HYPHEN_BREAK.replace_all(&decoded, |caps: &regex::Captures<'_>| {
-            let (left, right) = (&caps[1], &caps[2]);
-            if left.eq_ignore_ascii_case(right) {
-                caps[0].to_string()
-            } else {
-                format!("{left}{right}")
-            }
-        });
-        let collapsed = SPACE.replace_all(&joined, " ");
-        let text = collapsed.trim();
-        if !text.is_empty() {
-            blocks.push(text.to_string());
-        }
-    }
-    blocks
-}
+/// Reader HTML to text blocks: the splitter lives in `text_html` so the full-text index cuts documents the same way.
+pub use text_html::html_to_blocks;
 
 /// Python's `str.isdigit`: a decimal digit, or a numeric character that counts as a digit (superscripts, circled).
 fn is_sentence_digit(c: char) -> bool {
