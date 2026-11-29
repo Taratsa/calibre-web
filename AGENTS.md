@@ -947,13 +947,21 @@ Two live search systems (plus the legacy advanced-search form):
   (`URLSafeSerializer`, salt `remember`, no timestamp). `_id` is `cps.cw_login._create_identifier`:
   `sha512(f"{X-Forwarded-For-first}|{User-Agent}")`, which is why Rust forwards the header unchanged
 - **Second step**: an account with a secret gets a signed `pustaka_2fa` cookie (5 min, uid/remember/next, HMAC-SHA256)
-  and `/login/2fa`; a valid TOTP step or one unused recovery code then mints the session. Rate limits live in process
+  and `/login/2fa`; a valid TOTP step or one unused recovery code then mints the session. **The page offers both**
+  (2026-11-30): the code form links to `/login/2fa?recovery=1` ("Gunakan kode pemulihan", a text field, not a numeric
+  keypad) and back ("Gunakan kode dari aplikasi autentikator"); before this the recovery handler existed but nothing
+  linked to it. A backup code is normalised (case, dashes, spaces) and works once. Rate limits live in process
   memory (`ratelimit.rs`): 3/minute and 40/day per username, 10/minute per address, 5/minute per second-factor attempt
 - **Enrolment** is `/me/2fa` (`/me/2fa/start`, `/confirm`, `/disable`): it renders the QR (`totp-rs`'s `qrcodegen-image`)
   and the secret for manual entry, writes the secret only after a code proves the app holds it, and shows the ten
-  recovery codes exactly once. A valid code is required to disable. Enabling and disabling write an `audit_log` row.
+  recovery codes exactly once. A valid TOTP code OR an unused recovery code is required to disable (so a person who lost
+  the app but kept a backup code can turn 2FA off and enrol again). Enabling and disabling write an `audit_log` row.
   The profile page (`plain_user_edit.html`) links to it with a plain `<a href="/me/2fa">`, because the route is Rust's
   (the link's msgid has no catalog entry yet, so it shows English until the next Babel update)
+- **Lost the app AND every code**: no web path, by design (a password-only reset would reopen the door 2FA closes). Run
+  on the host, with shell access: `docker exec calibre-web-automated /usr/local/bin/taratsa_backend reset-2fa <username>`
+  (case-insensitive; clears secret, codes and replay step; writes an `audit_log` row `2fa_reset`; the account then
+  logs in with its password alone and can enrol again at `/me/2fa`). Exists only in an image built after 2026-11-30
 - **Turnstile** (`turnstile.rs`) sits on the login form only: `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` in `.env`
   (both required; without them the widget is absent and the check is skipped, so a misconfiguration cannot lock the
   admin out). The login pages' CSP adds `https://challenges.cloudflare.com` (`security::AUTH_PAGE`)

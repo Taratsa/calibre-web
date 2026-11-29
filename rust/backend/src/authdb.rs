@@ -138,6 +138,35 @@ pub fn twofa_secret(app_db: &Path, user_id: i64) -> rusqlite::Result<Option<Stri
     .map(Option::flatten)
 }
 
+/// The JSON list of unused recovery-code digests, `None` when the account has none.
+pub fn find_user_recovery(app_db: &Path, user_id: i64) -> rusqlite::Result<Option<String>> {
+    let conn = open(app_db)?;
+    conn.query_row(
+        "SELECT twofa_recovery FROM user WHERE id = ?1",
+        [user_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
+/// Turn the second factor off for a named account (the host-side reset for someone who lost the app AND the codes).
+/// Returns the account id, or `None` when no such account exists.
+pub fn reset_twofa_by_name(app_db: &Path, name: &str) -> rusqlite::Result<Option<i64>> {
+    let Some(user) = find_user(app_db, &name.to_lowercase())? else {
+        return Ok(None);
+    };
+    disable_twofa(app_db, user.id)?;
+    audit(
+        app_db,
+        user.id,
+        "2fa_reset",
+        "two-step verification reset from the host",
+        "",
+    );
+    Ok(Some(user.id))
+}
+
 pub fn set_twofa_last_step(app_db: &Path, user_id: i64, step: i64) -> rusqlite::Result<()> {
     let conn = open(app_db)?;
     conn.execute(

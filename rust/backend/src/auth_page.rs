@@ -27,6 +27,7 @@ pub struct Strings {
     pub recovery: &'static str,
     pub recovery_help: &'static str,
     pub use_recovery: &'static str,
+    pub use_totp: &'static str,
     pub verify: &'static str,
     pub invalid_code: &'static str,
     pub expired: &'static str,
@@ -68,6 +69,7 @@ static ID: Strings = Strings {
     recovery: "Kode pemulihan",
     recovery_help: "Satu kode pemulihan hanya bisa dipakai sekali.",
     use_recovery: "Gunakan kode pemulihan",
+    use_totp: "Gunakan kode dari aplikasi autentikator",
     verify: "Verifikasi",
     invalid_code: "Kode tidak valid",
     expired: "Sesi verifikasi kedaluwarsa.",
@@ -84,7 +86,7 @@ static ID: Strings = Strings {
     recovery_saved: "Simpan kode pemulihan ini di tempat aman.",
     recovery_once: "Kode ini hanya ditampilkan sekali dan tidak bisa dilihat lagi. Setiap kode bisa dipakai sekali.",
     disable: "Nonaktifkan 2FA",
-    disable_help: "Masukkan kode yang sedang tampil di aplikasi autentikator untuk mengonfirmasi.",
+    disable_help: "Masukkan kode dari aplikasi autentikator, atau salah satu kode pemulihan, untuk mengonfirmasi.",
     profile: "Profil",
     not_allowed: "Akun ini tidak boleh mengubah pengaturan keamanan.",
     done: "Tersimpan.",
@@ -109,6 +111,7 @@ static EN: Strings = Strings {
     recovery: "Recovery code",
     recovery_help: "Each recovery code can be used once.",
     use_recovery: "Use a recovery code",
+    use_totp: "Use a code from your authenticator app",
     verify: "Verify",
     invalid_code: "Invalid code",
     expired: "The verification session expired.",
@@ -125,7 +128,7 @@ static EN: Strings = Strings {
     recovery_saved: "Store these recovery codes somewhere safe.",
     recovery_once: "They are shown once and cannot be viewed again. Each code works once.",
     disable: "Disable 2FA",
-    disable_help: "Enter the code currently shown in your authenticator app to confirm.",
+    disable_help: "Enter the code from your authenticator app, or one of your recovery codes, to confirm.",
     profile: "Profile",
     not_allowed: "This account may not change its security settings.",
     done: "Saved.",
@@ -335,18 +338,31 @@ pub struct CodePage<'a> {
     pub recovery: bool,
 }
 
-/// `GET /login/2fa`: one input, labelled as the TOTP code or as a recovery code.
+/// `GET /login/2fa`: one input, labelled as the TOTP code or as a recovery code, with a link to the other.
 pub fn code_page(page: CodePage<'_>) -> String {
     let s = strings(page.locale);
-    let (label, help, field, autocomplete) = if page.recovery {
+    // A recovery code is letters and digits (`ABCDE-FGHJK`), so it must not get a digits-only keyboard.
+    let (label, help, field, inputmode, autocomplete, switch_href, switch_label) = if page.recovery
+    {
         (
             s.recovery,
             s.recovery_help,
             "recovery_code",
-            "one-time-code",
+            "text",
+            "off",
+            "/login/2fa",
+            s.use_totp,
         )
     } else {
-        (s.code, s.code_help, "code", "one-time-code")
+        (
+            s.code,
+            s.code_help,
+            "code",
+            "numeric",
+            "one-time-code",
+            "/login/2fa?recovery=1",
+            s.use_recovery,
+        )
     };
     let body = format!(
         "<section class=\"plain-login\">\n  <h1>{heading}</h1>\n  \
@@ -354,17 +370,21 @@ pub fn code_page(page: CodePage<'_>) -> String {
          <form method=\"post\" action=\"/login/2fa\">\n    \
          <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\n    \
          <label for=\"code\">{label}</label>\n    \
-         <input id=\"code\" name=\"{field}\" type=\"text\" inputmode=\"numeric\" autocomplete=\"{autocomplete}\" \
+         <input id=\"code\" name=\"{field}\" type=\"text\" inputmode=\"{inputmode}\" autocomplete=\"{autocomplete}\" \
          autocapitalize=\"off\" spellcheck=\"false\" required autofocus>\n    \
          <div class=\"plain-actions\">\n      <button type=\"submit\">{verify}</button>\n    </div>\n  </form>\n  \
+         <p><a href=\"{switch_href}\">{switch_label}</a></p>\n  \
          {error}</section>\n",
         heading = e(s.twofa_heading),
         help = e(help),
         csrf = e(page.csrf),
         label = e(label),
         field = field,
+        inputmode = inputmode,
         autocomplete = autocomplete,
         verify = e(s.verify),
+        switch_href = switch_href,
+        switch_label = e(switch_label),
         error = page.error.map(flash).unwrap_or_default(),
     );
     layout(page.instance, page.locale, s.twofa_title, &body, None, None)

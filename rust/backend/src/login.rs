@@ -580,7 +580,12 @@ async fn proxy_login(
         .await
 }
 
-async fn show_twofa(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn show_twofa(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    let recovery = form_value(uri.0.query().unwrap_or(""), "recovery").as_deref() == Some("1");
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
@@ -616,7 +621,7 @@ async fn show_twofa(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         locale: locale(&headers),
         csrf: &csrf,
         error: None,
-        recovery: false,
+        recovery,
     });
     with_cookie(html(page, StatusCode::OK, false), minted)
 }
@@ -675,7 +680,10 @@ async fn submit_twofa(
         .as_deref()
         .is_some_and(|value| session::csrf_matches(token, &secret, value, at))
     {
-        return reuse(Some(auth_page::strings(locale).csrf_failed), false);
+        return reuse(
+            Some(auth_page::strings(locale).csrf_failed),
+            field(&form, "recovery_code").is_some(),
+        );
     }
     let key = format!("2fa:{}", pending.uid);
     if !state.limits.allow(&key, 5, Duration::from_secs(60)) {

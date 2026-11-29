@@ -12,6 +12,31 @@ async fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    // `taratsa_backend reset-2fa <username>`: the way back in for an account that lost its authenticator AND its
+    // recovery codes. It needs shell access to the host, which is the authority that already holds the database.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("reset-2fa") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let Some(name) = args.next() else {
+            eprintln!("usage: taratsa_backend reset-2fa <username>");
+            std::process::exit(2);
+        };
+        match taratsa_backend::authdb::reset_twofa_by_name(&app_db, &name) {
+            Ok(Some(id)) => println!(
+                "two-step verification is off for '{name}' (user {id}); they can enrol again at /me/2fa"
+            ),
+            Ok(None) => {
+                eprintln!("no account named '{name}'");
+                std::process::exit(1);
+            }
+            Err(error) => {
+                eprintln!("reset failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let app_db =
         PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8084".into());

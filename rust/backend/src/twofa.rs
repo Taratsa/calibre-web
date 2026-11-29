@@ -391,8 +391,20 @@ async fn disable(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
     let Some(totp_secret) = secret_box.open(&sealed) else {
         return error_page(strings.invalid_code, StatusCode::INTERNAL_SERVER_ERROR);
     };
-    if totp::verify(&totp_secret, field(&form, "code").unwrap_or(""), at).is_none() {
-        return error_page(strings.invalid_code, StatusCode::OK);
+    let entered = field(&form, "code").unwrap_or("");
+    if totp::verify(&totp_secret, entered, at).is_none() {
+        // A backup code also proves possession: it lets someone who lost the authenticator turn 2FA off and enrol again.
+        let app_db = state.app_db.clone();
+        let stored =
+            tokio::task::spawn_blocking(move || authdb::find_user_recovery(&app_db, user_id))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+        let digests = recovery::load(stored.as_deref());
+        if recovery::position(&digests, entered).is_none() {
+            return error_page(strings.invalid_code, StatusCode::OK);
+        }
     }
     let app_db = state.app_db.clone();
     let cleared =

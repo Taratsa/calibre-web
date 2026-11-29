@@ -368,19 +368,70 @@ async fn an_account_with_2fa_needs_the_second_step_and_a_code_works_once() {
     assert!(replay.body.contains("tidak valid"), "{}", replay.body);
     assert_eq!(sessions(&f), 1);
 
-    // and a recovery code gets in exactly once
-    let stored: String = Connection::open(&f.app_db)
+    // a recovery code gets in exactly once: the page offers it, the form takes it, the used digest is gone
+    let switch = request(&f, "GET", "/login/2fa", Some(&both), None).await;
+    assert!(
+        switch.body.contains("/login/2fa?recovery=1"),
+        "{}",
+        switch.body
+    );
+    let recovery_page = request(&f, "GET", "/login/2fa?recovery=1", Some(&both), None).await;
+    assert!(recovery_page.body.contains("name=\"recovery_code\""));
+    assert!(recovery_page.body.contains("inputmode=\"text\""));
+    let csrf = recovery_page.csrf();
+    let backup = "ABCDE-FGHJK";
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute(
+            "UPDATE user SET twofa_recovery = ?1 WHERE id = 4",
+            [taratsa_backend::recovery::store(&[
+                backup.to_owned(),
+                "KMNPQ-RSTUV".to_owned(),
+            ])],
+        )
+        .unwrap();
+    let bad = request(
+        &f,
+        "POST",
+        "/login/2fa",
+        Some(&both),
+        Some(format!("recovery_code=ZZZZZ-ZZZZZ&csrf_token={csrf}")),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::OK);
+    assert!(
+        bad.body.contains("name=\"recovery_code\""),
+        "a wrong backup code stays on the backup form"
+    );
+    assert_eq!(sessions(&f), 1);
+    let used = request(
+        &f,
+        "POST",
+        "/login/2fa",
+        Some(&both),
+        Some(format!("recovery_code=abcde+fghjk&csrf_token={csrf}")),
+    )
+    .await;
+    assert_eq!(used.status, StatusCode::FOUND, "{}", used.body);
+    assert_eq!(sessions(&f), 2);
+    let left: String = Connection::open(&f.app_db)
         .unwrap()
         .query_row("SELECT twofa_recovery FROM user WHERE id = 4", [], |row| {
             row.get(0)
         })
         .unwrap();
-    let digests: Vec<String> = serde_json::from_str(&stored).unwrap();
-    assert_eq!(digests.len(), 10);
-    // recovery codes are only stored hashed; the flow is exercised through the module's own helpers
-    let cookie_unused = cookie.expect("the login page cookie");
-    let _ = cookie_unused;
-    let _ = token;
+    assert_eq!(serde_json::from_str::<Vec<String>>(&left).unwrap().len(), 1);
+    let again = request(
+        &f,
+        "POST",
+        "/login/2fa",
+        Some(&both),
+        Some(format!("recovery_code=ABCDE-FGHJK&csrf_token={csrf}")),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::OK, "a backup code works once");
+    assert_eq!(sessions(&f), 2);
+    let _ = (cookie, token);
 }
 
 #[tokio::test]
@@ -622,4 +673,104 @@ async fn enrolment_proves_the_secret_then_a_later_login_needs_it() {
     let (next, _, _) = password_login(&f, "adminzxc").await;
     assert_eq!(next.status, StatusCode::FOUND);
     assert_eq!(next.location(), "/login/2fa");
+}
+
+#[tokio::test]
+async fn a_backup_code_turns_two_step_off_and_the_host_reset_clears_a_lost_account() {
+    const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let f = fixture(Some(SECRET));
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute(
+            "UPDATE user SET twofa_recovery = ?1 WHERE id = 4",
+            [taratsa_backend::recovery::store(&[
+                "ABCDE-FGHJK".to_owned(),
+                "KMNPQ-RSTUV".to_owned(),
+            ])],
+        )
+        .unwrap();
+    let secret_of = || -> Option<String> {
+        Connection::open(&f.app_db)
+            .unwrap()
+            .query_row("SELECT twofa_secret FROM user WHERE id = 4", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+
+    // sign in with the first backup code, as someone whose authenticator is gone would
+    let (first, cookie, _) = password_login(&f, "hermes").await;
+    let pending = first.pending().expect("the pending cookie");
+    let both = format!(
+        "{}; {pending}",
+        cookie.expect("the login page's session cookie")
+    );
+    let csrf = request(&f, "GET", "/login/2fa?recovery=1", Some(&both), None)
+        .await
+        .csrf();
+    let signed_in = request(
+        &f,
+        "POST",
+        "/login/2fa",
+        Some(&both),
+        Some(format!("recovery_code=ABCDE-FGHJK&csrf_token={csrf}")),
+    )
+    .await;
+    assert_eq!(signed_in.status, StatusCode::FOUND);
+    let session = signed_in.cookie_pair().expect("the minted session");
+
+    // a wrong value does not turn 2FA off; the second backup code does, and only once it is a real digest
+    let page = request(&f, "GET", "/me/2fa", Some(&session), None).await;
+    let csrf = page.csrf();
+    let refused = request(
+        &f,
+        "POST",
+        "/me/2fa/disable",
+        Some(&session),
+        Some(format!("code=ZZZZZ-ZZZZZ&csrf_token={csrf}")),
+    )
+    .await;
+    assert!(refused.body.contains("tidak valid"), "{}", refused.body);
+    assert!(secret_of().is_some());
+    let disabled = request(
+        &f,
+        "POST",
+        "/me/2fa/disable",
+        Some(&session),
+        Some(format!("code=KMNPQ-RSTUV&csrf_token={csrf}")),
+    )
+    .await;
+    assert_eq!(disabled.status, StatusCode::OK, "{}", disabled.body);
+    assert!(secret_of().is_none(), "the backup code turned two-step off");
+
+    // the host-side reset for an account that lost the app AND every code
+    let sealed = secretbox::SecretBox::from_app_db(&f.app_db)
+        .unwrap()
+        .seal(SECRET);
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute(
+            "UPDATE user SET twofa_secret = ?1, twofa_recovery = '[]' WHERE id = 4",
+            [sealed],
+        )
+        .unwrap();
+    assert_eq!(
+        taratsa_backend::authdb::reset_twofa_by_name(&f.app_db, "HERMES").unwrap(),
+        Some(4),
+        "the lookup ignores case"
+    );
+    assert!(secret_of().is_none());
+    assert_eq!(
+        taratsa_backend::authdb::reset_twofa_by_name(&f.app_db, "nobody").unwrap(),
+        None
+    );
+    let audits: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE action = '2fa_reset' AND user_id = 4",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 1);
 }
