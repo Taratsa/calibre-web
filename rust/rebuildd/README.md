@@ -23,9 +23,8 @@ reseed, an image rebuild and a container recreate. Measured on the production ho
 - `--once [--dry-run]` runs one refresh and prints the outcome as JSON (for a timer or an operator); `--dry-run` never
   touches Docker.
 
-Flask's `trigger_rebuild_async` (12 call sites in `editbooks.py`) posts to Flask's own `/internal/rebuild-frontend` only
-when `config_frontend_rebuild_token` is set; it is not, so those calls are no-ops. This daemon watches the database
-instead, so edits made in Calibre desktop are covered too.
+Flask has no trigger of its own any more (the dead `trigger_rebuild_async` hook and `/internal/rebuild-frontend` were
+removed 2026-11-29). This daemon watches the database, so edits made in Calibre desktop are covered too.
 
 ## Run it (no systemd)
 

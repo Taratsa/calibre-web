@@ -51,7 +51,6 @@ from .clean_html import clean_string
 from .cw_login import current_user
 from .duplicate_index import notify_book_changed as notify_duplicate_books_changed
 from .file_helper import validate_mime_type
-from .frontend_rebuild import trigger_rebuild_async
 from .fulltext_store import FORMATS, delete_book_later, delete_format_later
 from .kobo_sync_status import change_archived_books
 from .redirect import get_redirect_location
@@ -89,7 +88,6 @@ def edit_required(f):
 @user_login_required
 def delete_books_ajax():
     book_ids = request.get_json().get("bookid")
-    trigger_rebuild_async("delete:ajax")
     if book_ids:
         for book_id in book_ids:
             ub.create_audit_log_entry(
@@ -108,7 +106,6 @@ def delete_books_ajax():
 @editbook.route("/delete/<int:book_id>/<string:book_format>", methods=["POST"])
 @user_login_required
 def delete_book(book_id, book_format):
-    trigger_rebuild_async(f"delete:{book_id}")
     ub.create_audit_log_entry(
         user_id=current_user.id,
         action="delete",
@@ -132,7 +129,6 @@ def show_edit_book(book_id):
 @login_required_if_no_ano
 @edit_required
 def edit_book(book_id):
-    trigger_rebuild_async(f"edit:{book_id}")
     result = do_edit_book(book_id)
     book = calibre_db.get_book(book_id)
     ub.create_audit_log_entry(
@@ -232,11 +228,9 @@ def upload():
                 if len(request.files.getlist("btn-upload")) < 2:
                     if current_user.role_edit() or current_user.role_admin():
                         resp = {"location": url_for("edit-book.show_edit_book", book_id=book_id)}
-                        trigger_rebuild_async(f"upload:new:{book_id}")
                         return make_response(jsonify(resp))
                     else:
                         resp = {"location": url_for("web.show_book", book_id=book_id)}
-                        trigger_rebuild_async(f"upload:new:{book_id}")
                         return Response(json.dumps(resp), mimetype="application/json")
             except (OperationalError, IntegrityError, StaleDataError) as e:
                 calibre_db.session.rollback()
@@ -298,8 +292,7 @@ def table_get_custom_enum(c_id):
 
 
 def record_list_edit(param, book_ids):
-    """Rebuild trigger and audit entries for a field edited from a book list (legacy table and the plain manager)."""
-    trigger_rebuild_async(f"editbooks:{param}")
+    """Audit entries for a field edited from a book list (legacy table and the plain manager)."""
     if isinstance(book_ids, int):
         book_ids = [book_ids]
     for bid in book_ids:
@@ -625,7 +618,6 @@ def _bulk_delete(books):
             ip_address=helper.get_client_ip(),
         )
     if deleted:
-        trigger_rebuild_async("delete:manage")
         notify_duplicate_books_changed(deleted)
         lines.insert(0, ("success", _("Deleted %(count)s books.", count=len(deleted))))
     return lines
@@ -675,7 +667,6 @@ def _bulk_merge(books):
             ip_address=helper.get_client_ip(),
         )
     if merged:
-        trigger_rebuild_async("merge:manage")
         notify_duplicate_books_changed([target_id, *merged])
         lines.insert(0, ("success", _("Merged %(count)s books into #%(target)s.", count=len(merged), target=target_id)))
     return lines
@@ -1031,7 +1022,6 @@ def delete_selected_books():
     if not current_user.role_delete_books():
         return check_delete_book(selections, "", True)
 
-    trigger_rebuild_async("delete:ajax")
     for book_id in selections:
         ub.create_audit_log_entry(
             user_id=current_user.id,

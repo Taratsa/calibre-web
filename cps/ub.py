@@ -1058,7 +1058,6 @@ def init_db(app_db_path):
 
     if os.path.exists(app_db_path):
         Base.metadata.create_all(engine)
-        _ensure_column(engine, "settings", "config_frontend_rebuild_token", "VARCHAR DEFAULT ''")
         _ensure_column(engine, "downloads", "hit_count", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(engine, "downloads", "last_hit", "DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'")
         _ensure_download_index(engine)

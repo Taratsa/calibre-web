@@ -325,7 +325,6 @@ Two live search systems (plus the legacy advanced-search form):
 - `cps/opds.py` - OPDS feed endpoints
 - `cps/db.py` - Trigram FTS5 search prefilter (index in app.db, auto-rebuild on catalog change) + LIKE fallback
 - `cps/templates/feed.xml` - `link_query` pagination base for OPDS search next/prev links
-- `cps/frontend_rebuild.py` - Async frontend rebuild trigger
 - `cps/text_analysis.py`, `cps/text_analysis_store.py`, `cps/tasks/text_analysis.py`, `cps/sentiment_lexicon.json` and
   `rust/taratsa_text/` - Corpus text statistics and the book-page tone line for `/data` (see Corpus Statistics)
 - `cps/templates/layout.html` - Umami tracking for downloads
@@ -1137,9 +1136,11 @@ Two live search systems (plus the legacy advanced-search form):
   `REBUILD_TOKEN` is set), `GET /status` (running, next run in N s, last run with exit code and skip reason, 40-line log
   tail), `GET /healthz`; `--once [--dry-run]` prints the outcome as JSON. Its log filter defaults to `info` when
   `RUST_LOG` is unset, so skip and failure reasons are visible
-- **Flask's trigger stays a no-op**: `trigger_rebuild_async()` (12 call sites in `editbooks.py`) posts only when
-  `config_frontend_rebuild_token` is set, and it is not; the watcher replaced the need. The old Python host listener
-  (`host/rebuild-listener.py`) is not used by this flow
+- **Flask no longer has a rebuild trigger** (2026-11-29): `cps/frontend_rebuild.py`, its 10 `trigger_rebuild_async()` calls
+  in `editbooks.py`, the `/internal/rebuild-frontend` forwarder in `web.py` and the `config_frontend_rebuild_token`
+  setting were deleted; they posted nothing while the token was empty. `settings.config_frontend_rebuild_token` stays as
+  an unused column in existing `app.db` files (SQLAlchemy ignores it; do not drop it). `rebuildd` is the only trigger.
+  The old Python host listener (`host/rebuild-listener.py`) is not used by this flow
 - Verified: `cargo test --release` (6 tests: debounce, max-wait cap, minimum interval, manual request labelling, wait
   reporting, stamp/fingerprint), and on the host `--once --dry-run` correctly reported the 18 uncommitted frontend code
   files instead of building, while `REBUILD_ALLOW_DIRTY=1` reached the dry-run step; the HTTP surface answered

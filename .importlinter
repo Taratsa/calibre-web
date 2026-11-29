@@ -47,7 +47,6 @@ forbidden_modules =
     cps.services.worker
     cps.tasks
     cps.tasks_status
-    cps.frontend_rebuild
     cps.kobo_auth
 ignore_imports =
     cps -> cps.main
@@ -74,7 +73,6 @@ forbidden_modules =
     cps.gdrive
     cps.tasks
     cps.tasks_status
-    cps.frontend_rebuild
 ignore_imports =
     cps -> cps.main
 message = "cps.services contains the background worker framework (worker.py, background_scheduler.py) and external service integrations (gmail, simpleldap, goodreads_support, SyncToken). It must remain independent of the web/UI layer and the task implementations; the worker framework is consumed by cps.tasks, the integrations are used by either the UI directly or by cps.tasks, but never the other way around."
@@ -98,7 +96,6 @@ forbidden_modules =
     cps.about
     cps.duplicates
     cps.gdrive
-    cps.frontend_rebuild
 ignore_imports =
     cps -> cps.main
     cps.db -> cps.web

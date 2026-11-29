@@ -96,7 +96,6 @@ class _Settings(_Base):
     config_anonbrowse = Column(SmallInteger, default=0)
     config_public_reg = Column(SmallInteger, default=0)
     config_remote_login = Column(Boolean, default=False)
-    config_frontend_rebuild_token = Column(String, default="")
     config_kobo_sync = Column(Boolean, default=False)
 
     config_default_role = Column(SmallInteger, default=0)
@@ -226,7 +225,6 @@ class ConfigSQL:
     config_anonbrowse: int  # pyright: ignore[reportUninitializedInstanceVariable]
     config_public_reg: int  # pyright: ignore[reportUninitializedInstanceVariable]
     config_remote_login: bool  # pyright: ignore[reportUninitializedInstanceVariable]
-    config_frontend_rebuild_token: str  # pyright: ignore[reportUninitializedInstanceVariable]
     config_kobo_sync: bool  # pyright: ignore[reportUninitializedInstanceVariable]
 
     config_default_role: int  # pyright: ignore[reportUninitializedInstanceVariable]

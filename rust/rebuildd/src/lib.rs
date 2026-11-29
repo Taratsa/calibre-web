@@ -7,9 +7,8 @@
 //! the catalog fingerprint actually moved. It also accepts `POST /rebuild` for a manual kick, with the same token the
 //! old Python listener expected.
 //!
-//! It is deliberately the ONLY trigger: Flask's `trigger_rebuild_async` still exists but does nothing while
-//! `config_frontend_rebuild_token` is empty, and this daemon watches the database, so edits made in Calibre desktop
-//! are covered too.
+//! It is deliberately the ONLY trigger (Flask's own hook was removed): it watches the database, so edits made in
+//! Calibre desktop are covered too.
 //!
 //! Rules that keep it from turning into a rebuild machine: changes are debounced (default 90 s of quiet), a burst can
 //! defer a rebuild at most `max_wait` (default 600 s), two runs never overlap, and the tree must be clean under

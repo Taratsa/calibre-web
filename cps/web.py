@@ -28,7 +28,6 @@ import unicodedata
 from importlib.metadata import metadata
 
 import chardet  # dependency of requests
-import requests
 from flask import Blueprint, abort, flash, g, jsonify, make_response, redirect, request, send_from_directory, url_for
 from flask import session as flask_session
 from flask_babel import get_locale
@@ -260,42 +259,6 @@ def add_security_headers(resp):
 web = Blueprint("web", __name__)
 
 log = logger.create()
-
-
-@web.route("/internal/rebuild-frontend", methods=["POST"])
-def trigger_rebuild_frontend():
-    if not current_user.is_authenticated or not current_user.role_admin():
-        abort(403)
-    if request.headers.get("X-Frontend-Token") != config.config_frontend_rebuild_token:
-        abort(403)
-    target = (
-        getattr(config, "config_frontend_rebuild_url", None)
-        or os.environ.get("FRONTEND_REBUILD_URL", "")
-        or "http://host.docker.internal:9999/rebuild"
-    )
-    token = config.config_frontend_rebuild_token or ""
-    try:
-        resp = requests.post(
-            target,
-            headers={"X-Frontend-Token": token},
-            timeout=3,
-        )
-        log.info(
-            "Frontend rebuild forwarded to %s by user %s (status=%d)",
-            target,
-            current_user.name,
-            resp.status_code,
-        )
-        return jsonify(
-            {
-                "ok": resp.ok,
-                "queued": True,
-                "host_status": resp.status_code,
-            }
-        ), 202 if resp.ok else 502
-    except Exception as exc:
-        log.error("Frontend rebuild forwarder failed: %s", exc)
-        return jsonify({"ok": False, "error": str(exc)}), 502
 
 
 # ################################### Login logic and rights management ###############################################
