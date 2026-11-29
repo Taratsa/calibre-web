@@ -1,0 +1,1110 @@
+//! `/admin/clippings`: the administrator's dashboard for newsletter and press clippings, a port of
+//! `cps/clippings.py`. The files are the source of truth (`crate::clippings`); this module is the pages.
+//!
+//! Server-rendered forms, no framework. Identity and CSRF are the session cookie Flask verifies, as on `/admin/authors`;
+//! the role check is Flask's `ROLE_ADMIN` bit. Flask's `flash()` has no counterpart here (Rust does not write the
+//! session cookie), so a result is carried in the redirect's query string (`?saved=1`) and shown once.
+//!
+//! The Markdown PREVIEW (`POST /admin/clippings/preview`) is not rendered here: it is proxied to Flask, whose
+//! `markdown2` + `nh3` output is what the editor has always shown.
+
+use crate::clippings::{self, Clipping, Error as StoreError, Meta, STATUSES, Store, Summary};
+use crate::download::escape_html as e;
+use crate::twofa::{client_ip, csrf_ok, locale, now, page, parse_form, redirect};
+use crate::{AppState, auth_page, authdb, session};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
+
+const ROLE_ADMIN: i64 = 1;
+const PER_PAGE: usize = 50;
+/// A Markdown file is at most 1 MiB; the form around it adds a little.
+const MAX_IMPORT_BODY: usize = 16 * 1024 * 1024;
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/admin/clippings", get(list))
+        .route("/admin/clippings/new", get(new_form).post(new_save))
+        .route("/admin/clippings/preview", post(preview))
+        .route(
+            "/admin/clippings/import",
+            post(import).layer(DefaultBodyLimit::max(MAX_IMPORT_BODY)),
+        )
+        .route("/admin/clippings/{id}", get(edit_form).post(edit_save))
+        .route("/admin/clippings/{id}/delete", post(delete))
+        .route("/admin/clippings/{id}/raw", get(raw))
+}
+
+/// `en` or `id` text for one label.
+fn t(locale: &str, en: &'static str, id: &'static str) -> &'static str {
+    if locale.starts_with("en") { en } else { id }
+}
+
+struct Admin {
+    settings: crate::settings::Settings,
+    id: i64,
+    name: String,
+    secret: Vec<u8>,
+    locale: &'static str,
+}
+
+/// The signed-in administrator, or the response to send instead (login redirect, or 403 for anyone else).
+async fn admin(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    next: &str,
+) -> Result<Admin, Box<Response>> {
+    let target: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
+    let to_login = || Box::new(redirect(&format!("/login?next={target}"), None));
+    let settings = state.settings().await.map_err(|_| to_login())?;
+    let secret = state.secret(&settings);
+    let locale = locale(headers);
+    let access = match session::identify(state, &settings, headers).await {
+        Ok(session::Who::User(access)) => access,
+        _ => return Err(to_login()),
+    };
+    let (app_db, user_id) = (state.app_db.clone(), access.id);
+    let name = tokio::task::spawn_blocking(move || authdb::user_name(&app_db, user_id))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+        .ok_or_else(to_login)?;
+    if access.role & ROLE_ADMIN == 0 {
+        return Err(Box::new(page(
+            auth_page::notice_page(
+                &settings.title,
+                locale,
+                "403",
+                t(
+                    locale,
+                    "Only administrators can manage clippings.",
+                    "Hanya administrator yang dapat mengelola kliping.",
+                ),
+                Some(("/", t(locale, "Home", "Beranda"))),
+            ),
+            StatusCode::FORBIDDEN,
+        )));
+    }
+    Ok(Admin {
+        settings: (*settings).clone(),
+        id: access.id,
+        name,
+        secret,
+        locale,
+    })
+}
+
+fn csrf_value(admin: &Admin, headers: &HeaderMap) -> String {
+    let at = now();
+    session::session_csrf(headers, &admin.secret, at)
+        .ok()
+        .flatten()
+        .map(|value| session::csrf_token(&admin.secret, &value, at))
+        .unwrap_or_default()
+}
+
+fn render(admin: &Admin, title: &str, body: &str) -> String {
+    auth_page::layout(
+        &admin.settings.title,
+        admin.locale,
+        title,
+        body,
+        None,
+        Some(&admin.name),
+    )
+}
+
+fn not_found(admin: &Admin) -> Response {
+    page(
+        auth_page::notice_page(
+            &admin.settings.title,
+            admin.locale,
+            "404",
+            t(
+                admin.locale,
+                "No such clipping.",
+                "Kliping tidak ditemukan.",
+            ),
+            Some((
+                "/admin/clippings",
+                t(admin.locale, "All clippings", "Semua kliping"),
+            )),
+        ),
+        StatusCode::NOT_FOUND,
+    )
+}
+
+/// Where the files live: `$CLIPPINGS_DIR`, else `<app.db dir>/clippings`.
+fn root(state: &AppState) -> PathBuf {
+    std::env::var("CLIPPINGS_DIR")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            state
+                .app_db
+                .parent()
+                .map_or_else(|| PathBuf::from("clippings"), |dir| dir.join("clippings"))
+        })
+}
+
+/// One store per directory, so its parse cache survives between requests (as `_stores` does in Flask).
+static STORES: LazyLock<Mutex<HashMap<PathBuf, Store>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Run a job against the store on a blocking thread.
+async fn with_store<T: Send + 'static>(
+    state: &Arc<AppState>,
+    job: impl FnOnce(&mut Store) -> T + Send + 'static,
+) -> T {
+    let root = root(state);
+    tokio::task::spawn_blocking(move || {
+        let mut stores = STORES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let store = stores
+            .entry(root.clone())
+            .or_insert_with(|| Store::new(root));
+        job(store)
+    })
+    .await
+    .expect("store task")
+}
+
+// --------------------------------------------------------------------------- list
+
+fn notice_html(locale: &str, query: &HashMap<String, String>) -> String {
+    let mut out = String::new();
+    let flash = |class: &str, message: &str| {
+        format!(
+            "<p class=\"flash flash-{class}\" role=\"status\">{}</p>\n",
+            e(message)
+        )
+    };
+    if query.contains_key("saved") {
+        out.push_str(&flash(
+            "success",
+            t(locale, "Clipping saved", "Kliping disimpan"),
+        ));
+    }
+    if query.contains_key("deleted") {
+        out.push_str(&flash(
+            "success",
+            t(
+                locale,
+                "Clipping moved to trash",
+                "Kliping dipindahkan ke tempat sampah",
+            ),
+        ));
+    }
+    if let Some(n) = query
+        .get("imported")
+        .and_then(|value| value.parse::<u32>().ok())
+    {
+        out.push_str(&flash(
+            "success",
+            &format!(
+                "{} {n} {}",
+                t(locale, "Imported", "Diimpor"),
+                t(locale, "clipping(s)", "kliping")
+            ),
+        ));
+    }
+    if query.contains_key("nofile") {
+        out.push_str(&flash(
+            "error",
+            t(locale, "No file selected", "Tidak ada berkas dipilih"),
+        ));
+    }
+    if let Some(error) = query.get("error") {
+        out.push_str(&flash("error", error));
+    }
+    out
+}
+
+fn filter_rows<'a>(
+    rows: &'a [Summary],
+    status: &str,
+    publication: &str,
+    query: &str,
+) -> Vec<&'a Summary> {
+    let terms: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    rows.iter()
+        .filter(|row| !STATUSES.contains(&status) || row.meta.status == status)
+        .filter(|row| publication.is_empty() || row.meta.publication == publication)
+        .filter(|row| {
+            terms
+                .iter()
+                .all(|term| row.haystack.contains(term.as_str()))
+        })
+        .collect()
+}
+
+fn list_url(q: &str, status: &str, publication: &str, page: usize) -> String {
+    let mut pairs = form_urlencoded::Serializer::new(String::new());
+    pairs
+        .append_pair("q", q)
+        .append_pair("status", status)
+        .append_pair("publication", publication);
+    pairs.append_pair("page", &page.to_string());
+    format!("/admin/clippings?{}", pairs.finish())
+}
+
+async fn list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let admin = match admin(&state, &headers, "/admin/clippings").await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let l = admin.locale;
+    let (all, broken) = with_store(&state, |store| store.summaries()).await;
+    let q = query.get("q").map_or("", String::as_str).trim().to_owned();
+    let status = query.get("status").cloned().unwrap_or_default();
+    let publication = query.get("publication").cloned().unwrap_or_default();
+    let counts: Vec<usize> = STATUSES
+        .iter()
+        .map(|name| all.iter().filter(|row| row.meta.status == *name).count())
+        .collect();
+    let mut publications: Vec<&str> = all
+        .iter()
+        .map(|row| row.meta.publication.as_str())
+        .filter(|name| !name.is_empty())
+        .collect();
+    publications.sort_by_key(|name| name.to_lowercase());
+    publications.dedup();
+    let rows = filter_rows(&all, &status, &publication, &q);
+    let pages = rows.len().div_ceil(PER_PAGE).max(1);
+    let number = query
+        .get("page")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, pages);
+    let shown = &rows[(number - 1) * PER_PAGE..(number * PER_PAGE).min(rows.len())];
+
+    let mut body = notice_html(l, &query);
+    body.push_str(&format!(
+        "<h1 class=\"plain-title\">{title}</h1>\n<p class=\"plain-subtitle\">{sub} {total} {tot} &middot; {published} {pub_} &middot; {draft} {dr}</p>\n",
+        title = e(t(l, "Clippings", "Kliping")),
+        sub = e(t(l, "Newsletter and press clippings stored as Markdown files with YAML frontmatter.", "Kliping buletin dan pers yang disimpan sebagai berkas Markdown dengan frontmatter YAML.")),
+        total = all.len(), tot = e(t(l, "total", "total")),
+        published = counts[1], pub_ = e(t(l, "published", "terbit")),
+        draft = counts[0], dr = e(t(l, "draft", "draf")),
+    ));
+    if !broken.is_empty() {
+        let items: String = broken
+            .iter()
+            .map(|(id, error)| {
+                format!(
+                    "    <li><code>{}.md</code> &mdash; {}</li>\n",
+                    e(id),
+                    e(error)
+                )
+            })
+            .collect();
+        body.push_str(&format!(
+            "<div class=\"alert\" id=\"clippings_broken\" role=\"alert\">\n  <strong>{} {}</strong>\n  <ul>\n{items}  </ul>\n</div>\n",
+            broken.len(), e(t(l, "file(s) could not be read:", "berkas tidak dapat dibaca:")),
+        ));
+    }
+    let options: String = publications
+        .iter()
+        .map(|name| {
+            format!(
+                "<option value=\"{n}\"{sel}>{n}</option>",
+                n = e(name),
+                sel = if publication == *name {
+                    " selected"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect();
+    let status_option = |value: &str, label: &str| {
+        format!(
+            "<option value=\"{value}\"{}>{}</option>",
+            if status == value { " selected" } else { "" },
+            e(label)
+        )
+    };
+    body.push_str(&format!(
+        "<form class=\"plain-actions\" method=\"get\" action=\"/admin/clippings\" role=\"search\">\n  \
+         <label class=\"sr-only\" for=\"clippings-q\">{search}</label>\n  \
+         <input type=\"search\" id=\"clippings-q\" name=\"q\" value=\"{q}\" placeholder=\"{search}\" style=\"width:min(100%,18rem);min-height:42px\">\n  \
+         <label class=\"sr-only\" for=\"clippings-status\">{status_label}</label>\n  \
+         <select id=\"clippings-status\" name=\"status\" style=\"width:auto\">\n    <option value=\"\">{any_status}</option>\n    {published}\n    {draft}\n  </select>\n  \
+         <label class=\"sr-only\" for=\"clippings-publication\">{pub_label}</label>\n  \
+         <select id=\"clippings-publication\" name=\"publication\" style=\"width:auto\">\n    <option value=\"\">{any_pub}</option>\n    {options}\n  </select>\n  \
+         <button type=\"submit\">{filter}</button>\n  <a class=\"button\" id=\"new_clipping\" href=\"/admin/clippings/new\">+ {new}</a>\n</form>\n",
+        search = e(t(l, "Search title, text, tags…", "Cari judul, teks, tag…")),
+        q = e(&q),
+        status_label = e(t(l, "Status", "Status")),
+        any_status = e(t(l, "Any status", "Semua status")),
+        published = status_option("published", t(l, "published", "terbit")),
+        draft = status_option("draft", t(l, "draft", "draf")),
+        pub_label = e(t(l, "Publication", "Terbitan")),
+        any_pub = e(t(l, "Any publication", "Semua terbitan")),
+        filter = e(t(l, "Filter", "Saring")),
+        new = e(t(l, "New clipping", "Kliping baru")),
+    ));
+    body.push_str(&rows_html(l, shown));
+    if pages > 1 {
+        let prev = if number > 1 {
+            format!(
+                "<a class=\"button\" rel=\"prev\" href=\"{}\">&laquo; {}</a>",
+                e(&list_url(&q, &status, &publication, number - 1)),
+                e(t(l, "Previous", "Sebelumnya"))
+            )
+        } else {
+            String::new()
+        };
+        let next = if number < pages {
+            format!(
+                "<a class=\"button\" rel=\"next\" href=\"{}\">{} &raquo;</a>",
+                e(&list_url(&q, &status, &publication, number + 1)),
+                e(t(l, "Next", "Berikutnya"))
+            )
+        } else {
+            String::new()
+        };
+        body.push_str(&format!(
+            "<nav class=\"plain-actions\" aria-label=\"{}\">\n  {prev}\n  <span>{number} / {pages} ({})</span>\n  {next}\n</nav>\n",
+            e(t(l, "Pagination", "Halaman")), rows.len()
+        ));
+    }
+    body.push_str(&import_html(l, &csrf_value(&admin, &headers)));
+    page(
+        render(&admin, t(l, "Clippings", "Kliping"), &body),
+        StatusCode::OK,
+    )
+}
+
+fn rows_html(l: &str, rows: &[&Summary]) -> String {
+    let mut out = format!(
+        "<div class=\"plain-table-wrap\">\n  <table id=\"table_clippings\">\n    <thead>\n      <tr>\n        <th>{}</th>\n        <th>{}</th>\n        <th>{}</th>\n        <th>{}</th>\n        <th>{}</th>\n        <th><span class=\"sr-only\">{}</span></th>\n      </tr>\n    </thead>\n    <tbody>\n",
+        e(t(l, "Title", "Judul")),
+        e(t(l, "Publication", "Terbitan")),
+        e(t(l, "Date", "Tanggal")),
+        e(t(l, "Tags", "Tag")),
+        e(t(l, "Status", "Status")),
+        e(t(l, "Download .md", "Unduh .md")),
+    );
+    if rows.is_empty() {
+        out.push_str(&format!(
+            "      <tr><td colspan=\"6\" class=\"plain-muted\">{}</td></tr>\n",
+            e(t(l, "No clippings found.", "Tidak ada kliping."))
+        ));
+    }
+    for row in rows {
+        let issue = if row.meta.issue.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " <span class=\"plain-muted\">({})</span>",
+                e(&row.meta.issue)
+            )
+        };
+        let tags: String = row
+            .meta
+            .tags
+            .iter()
+            .map(|tag| format!("<span class=\"plain-badge\">{}</span> ", e(tag)))
+            .collect();
+        let status = if row.meta.status == "published" {
+            t(l, "published", "terbit")
+        } else {
+            t(l, "draft", "draf")
+        };
+        out.push_str(&format!(
+            "      <tr>\n        <td><a href=\"/admin/clippings/{id}\">{title}</a></td>\n        <td>{publication}{issue}</td>\n        <td>{date}</td>\n        <td>{tags}</td>\n        <td><span class=\"plain-badge\">{status}</span></td>\n        <td><a href=\"/admin/clippings/{id}/raw\">{download}</a></td>\n      </tr>\n",
+            id = e(&row.id), title = e(&row.meta.title), publication = e(&row.meta.publication), date = e(&row.meta.date),
+            status = e(status), download = e(t(l, "Download .md", "Unduh .md")),
+        ));
+    }
+    out.push_str("    </tbody>\n  </table>\n</div>\n");
+    out
+}
+
+fn import_html(l: &str, csrf: &str) -> String {
+    format!(
+        "<section class=\"plain-section\">\n  <h2>{title}</h2>\n  \
+         <form method=\"post\" enctype=\"multipart/form-data\" action=\"/admin/clippings/import\" class=\"plain-actions\">\n    \
+         <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\n    \
+         <label class=\"sr-only\" for=\"clippings-files\">{title}</label>\n    \
+         <input id=\"clippings-files\" type=\"file\" name=\"files\" accept=\".md,text/markdown,text/plain\" multiple required>\n    \
+         <button type=\"submit\">{import}</button>\n  </form>\n  <p class=\"plain-muted\">{help}</p>\n</section>\n",
+        title = e(t(l, "Import Markdown files", "Impor berkas Markdown")),
+        csrf = e(csrf),
+        import = e(t(l, "Import", "Impor")),
+        help = e(t(
+            l,
+            "Each file needs a \"title\" in its frontmatter (the file name is used when missing).",
+            "Setiap berkas memerlukan \"title\" di frontmatter (nama berkas dipakai bila kosong)."
+        )),
+    )
+}
+
+// --------------------------------------------------------------------------- editor
+
+/// What the editor form shows: the saved meta, or the submitted text after an error.
+struct FormValues {
+    fields: HashMap<String, String>,
+    body: String,
+}
+
+impl FormValues {
+    fn of(clipping: Option<&Clipping>) -> Self {
+        let mut fields = HashMap::new();
+        if let Some(clipping) = clipping {
+            for key in [
+                "title",
+                "publication",
+                "date",
+                "issue",
+                "page",
+                "language",
+                "source_url",
+                "status",
+                "authors",
+                "tags",
+            ] {
+                fields.insert(key.to_owned(), clipping.meta.field(key));
+            }
+            return Self {
+                fields,
+                body: clipping.body.clone(),
+            };
+        }
+        fields.insert("status".to_owned(), "draft".to_owned());
+        Self {
+            fields,
+            body: String::new(),
+        }
+    }
+
+    fn submitted(form: &[(String, String)]) -> Self {
+        let fields = form
+            .iter()
+            .filter(|(key, _)| key != "body" && key != "csrf_token")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let body = form
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "body")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        Self { fields, body }
+    }
+
+    fn get(&self, key: &str) -> &str {
+        self.fields.get(key).map_or("", String::as_str)
+    }
+}
+
+fn editor_html(
+    admin: &Admin,
+    csrf: &str,
+    clipping: Option<&Clipping>,
+    values: &FormValues,
+    error: Option<&str>,
+) -> String {
+    let l = admin.locale;
+    let action = clipping.map_or_else(
+        || "/admin/clippings/new".to_owned(),
+        |c| format!("/admin/clippings/{}", c.id),
+    );
+    let heading = if clipping.is_some() {
+        t(l, "Edit clipping", "Sunting kliping")
+    } else {
+        t(l, "New clipping", "Kliping baru")
+    };
+    let mut out = format!(
+        "<h1 class=\"plain-title\">{}</h1>\n<p class=\"plain-links\">\n  <a href=\"/admin/clippings\">&laquo; {}</a>\n",
+        e(heading),
+        e(t(l, "All clippings", "Semua kliping"))
+    );
+    if let Some(clipping) = clipping {
+        out.push_str(&format!(
+            "  <span class=\"plain-muted\"><code>{id}.md</code></span>\n  <a href=\"/admin/clippings/{id}/raw\">{}</a>\n",
+            e(t(l, "Download .md", "Unduh .md")), id = e(&clipping.id)
+        ));
+    }
+    out.push_str("</p>\n");
+    if let Some(error) = error {
+        out.push_str(&format!(
+            "<div class=\"alert plain-danger\" id=\"clipping_error\" role=\"alert\">{}</div>\n",
+            e(error)
+        ));
+    }
+    let input = |id: &str, label: &str, extra: &str| {
+        format!(
+            "      <div>\n        <label for=\"{id}\">{label}</label>\n        <input type=\"text\" id=\"{id}\" name=\"{id}\" value=\"{}\"{extra}>\n      </div>\n",
+            e(values.get(id)),
+            label = e(label)
+        )
+    };
+    let number = clipping
+        .filter(|c| c.meta.number > 0)
+        .map(|c| c.meta.number.to_string())
+        .unwrap_or_default();
+    let status_options: String = STATUSES
+        .iter()
+        .map(|name| {
+            format!(
+                "<option value=\"{name}\"{}>{name}</option>",
+                if values.get("status") == *name
+                    || (values.get("status").is_empty() && *name == "draft")
+                {
+                    " selected"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect();
+    out.push_str(&format!(
+        "<form method=\"post\" id=\"clipping_form\" action=\"{action}\">\n  <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\n  <section class=\"plain-section\">\n    <div class=\"plain-grid\">\n",
+        action = e(&action), csrf = e(csrf)
+    ));
+    out.push_str(&input(
+        "title",
+        &format!("{} *", t(l, "Title", "Judul")),
+        " maxlength=\"300\" required",
+    ));
+    out.push_str(&format!(
+        "      <div>\n        <label for=\"number\">{}</label>\n        <input type=\"text\" id=\"number\" value=\"{number}\" placeholder=\"{}\" readonly>\n      </div>\n      <div>\n        <label for=\"status\">{}</label>\n        <select id=\"status\" name=\"status\">{status_options}</select>\n      </div>\n",
+        e(t(l, "Number", "Nomor")),
+        e(if clipping.is_some() { t(l, "assigned on save", "diberikan saat disimpan") } else { t(l, "auto", "otomatis") }),
+        e(t(l, "Status", "Status")),
+    ));
+    out.push_str(&input(
+        "publication",
+        t(l, "Publication", "Terbitan"),
+        " maxlength=\"200\"",
+    ));
+    out.push_str(&input(
+        "date",
+        t(l, "Date", "Tanggal"),
+        " placeholder=\"YYYY-MM-DD\"",
+    ));
+    out.push_str(&input(
+        "issue",
+        t(l, "Issue", "Edisi"),
+        " maxlength=\"100\"",
+    ));
+    out.push_str(&input("page", t(l, "Page", "Halaman"), " maxlength=\"50\""));
+    out.push_str(&input(
+        "authors",
+        t(l, "Authors", "Penulis"),
+        &format!(
+            " placeholder=\"{}\"",
+            e(t(l, "comma separated", "pisahkan dengan koma"))
+        ),
+    ));
+    out.push_str(&input(
+        "tags",
+        t(l, "Tags", "Tag"),
+        &format!(
+            " placeholder=\"{}\"",
+            e(t(l, "comma separated", "pisahkan dengan koma"))
+        ),
+    ));
+    out.push_str(&input(
+        "language",
+        t(l, "Lang", "Bahasa"),
+        " placeholder=\"id\" maxlength=\"35\"",
+    ));
+    out.push_str(&input(
+        "source_url",
+        t(l, "Source URL", "URL sumber"),
+        " maxlength=\"2000\"",
+    ));
+    out.push_str(&format!(
+        "    </div>\n  </section>\n  <div class=\"plain-grid\">\n    <div>\n      <label for=\"body\">{}</label>\n      <textarea id=\"body\" name=\"body\" rows=\"28\" style=\"max-width:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace\">{}</textarea>\n    </div>\n    <div>\n      <label for=\"clipping_preview\">{}</label>\n      <div id=\"clipping_preview\" class=\"plain-section\" style=\"margin:0;min-height:12rem;max-height:40rem;overflow:auto\" aria-live=\"polite\"></div>\n    </div>\n  </div>\n  <p class=\"plain-actions\">\n    <button type=\"submit\" id=\"save_clipping\">{}</button>\n    <a class=\"button\" href=\"/admin/clippings\">{}</a>\n  </p>\n</form>\n",
+        e(t(l, "Text (Markdown)", "Teks (Markdown)")), e(&values.body), e(t(l, "Preview", "Pratinjau")),
+        e(t(l, "Save", "Simpan")), e(t(l, "Cancel", "Batal")),
+    ));
+    if let Some(clipping) = clipping {
+        out.push_str(&format!(
+            "<details class=\"plain-section\">\n  <summary>{del}</summary>\n  <form method=\"post\" action=\"/admin/clippings/{id}/delete\">\n    <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\n    <p>{ask}</p>\n    <button type=\"submit\" id=\"delete_clipping\" class=\"plain-danger\">{del}</button>\n  </form>\n</details>\n",
+            del = e(t(l, "Delete", "Hapus")), ask = e(t(l, "Move this clipping to the trash?", "Pindahkan kliping ini ke tempat sampah?")), id = e(&clipping.id), csrf = e(csrf)
+        ));
+    }
+    out.push_str(PREVIEW_SCRIPT);
+    out
+}
+
+/// The live preview: posts the body to `/admin/clippings/preview` and shows the server-sanitised HTML.
+const PREVIEW_SCRIPT: &str = r#"<script>
+(() => {
+  const body = document.getElementById('body');
+  const preview = document.getElementById('clipping_preview');
+  const token = document.querySelector('#clipping_form input[name="csrf_token"]').value;
+  let timer = 0, controller = null;
+  async function render() {
+    if (controller) controller.abort();
+    controller = new AbortController();
+    try {
+      const response = await fetch('/admin/clippings/preview', {
+        method: 'POST', credentials: 'same-origin', signal: controller.signal, headers: {'Accept': 'application/json'},
+        body: new URLSearchParams({csrf_token: token, body: body.value})
+      });
+      if (!response.ok) throw new Error(response.status);
+      const data = await response.json();
+      const doc = new DOMParser().parseFromString(data.html, 'text/html');
+      preview.replaceChildren(...doc.body.childNodes);
+    } catch (error) {
+      if (error.name !== 'AbortError') preview.textContent = 'Preview failed (' + error.message + ')';
+    }
+  }
+  body.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(render, 400); });
+  render();
+})();
+</script>
+"#;
+
+/// The editor form's fields as the raw frontmatter map `normalize_meta` validates (`_form_document`).
+fn form_meta(form: &[(String, String)]) -> Result<(Meta, String), StoreError> {
+    let get = |key: &str| {
+        form.iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map_or("", |(_, value)| value.as_str())
+            .to_owned()
+    };
+    let mut raw = serde_json::Map::new();
+    for key in [
+        "title",
+        "publication",
+        "date",
+        "issue",
+        "page",
+        "language",
+        "source_url",
+        "status",
+        "authors",
+        "tags",
+    ] {
+        raw.insert(key.to_owned(), serde_json::Value::String(get(key)));
+    }
+    let (meta, _) = clippings::normalize_meta(&raw)?;
+    Ok((meta, get("body").replace("\r\n", "\n")))
+}
+
+async fn new_form(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let admin = match admin(&state, &headers, "/admin/clippings/new").await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let csrf = csrf_value(&admin, &headers);
+    let body = editor_html(&admin, &csrf, None, &FormValues::of(None), None);
+    page(
+        render(
+            &admin,
+            t(admin.locale, "New clipping", "Kliping baru"),
+            &body,
+        ),
+        StatusCode::OK,
+    )
+}
+
+fn csrf_failed(admin: &Admin) -> Response {
+    page(
+        auth_page::notice_page(
+            &admin.settings.title,
+            admin.locale,
+            "400",
+            t(
+                admin.locale,
+                "The form expired. Reload the page and try again.",
+                "Formulir kedaluwarsa. Muat ulang halaman dan coba lagi.",
+            ),
+            Some((
+                "/admin/clippings",
+                t(admin.locale, "All clippings", "Semua kliping"),
+            )),
+        ),
+        StatusCode::BAD_REQUEST,
+    )
+}
+
+fn audit(
+    state: &Arc<AppState>,
+    admin: &Admin,
+    headers: &HeaderMap,
+    action: &'static str,
+    id: String,
+    details: String,
+) {
+    let (app_db, user_id, ip) = (state.app_db.clone(), admin.id, client_ip(headers));
+    tokio::task::spawn_blocking(move || {
+        authdb::audit_resource(
+            &app_db,
+            user_id,
+            action,
+            "clipping",
+            Some(&id),
+            &details,
+            &ip,
+        );
+    });
+}
+
+async fn new_save(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    let admin = match admin(&state, &headers, "/admin/clippings/new").await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return csrf_failed(&admin);
+    }
+    let saved = match form_meta(&form) {
+        Ok((meta, text)) => with_store(&state, move |store| store.create(&meta, &text, &[])).await,
+        Err(error) => Err(error),
+    };
+    match saved {
+        Ok(saved) => {
+            audit(
+                &state,
+                &admin,
+                &headers,
+                "clipping_created",
+                saved.id.clone(),
+                saved.meta.title.clone(),
+            );
+            redirect_302(&format!("/admin/clippings/{}?saved=1", saved.id))
+        }
+        Err(error) => {
+            let csrf = csrf_value(&admin, &headers);
+            let html = editor_html(
+                &admin,
+                &csrf,
+                None,
+                &FormValues::submitted(&form),
+                Some(&error.to_string()),
+            );
+            page(
+                render(
+                    &admin,
+                    t(admin.locale, "New clipping", "Kliping baru"),
+                    &html,
+                ),
+                StatusCode::BAD_REQUEST,
+            )
+        }
+    }
+}
+
+async fn edit_form(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}")).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let lookup = id.clone();
+    match with_store(&state, move |store| store.get(&lookup)).await {
+        Ok(clipping) => {
+            let csrf = csrf_value(&admin, &headers);
+            let mut html = notice_html(admin.locale, &query);
+            html.push_str(&editor_html(
+                &admin,
+                &csrf,
+                Some(&clipping),
+                &FormValues::of(Some(&clipping)),
+                None,
+            ));
+            page(
+                render(
+                    &admin,
+                    t(admin.locale, "Edit clipping", "Sunting kliping"),
+                    &html,
+                ),
+                StatusCode::OK,
+            )
+        }
+        Err(StoreError::NotFound) => not_found(&admin),
+        Err(StoreError::Invalid(error)) => {
+            let target: String = form_urlencoded::byte_serialize(
+                format!("{id} cannot be parsed: {error}").as_bytes(),
+            )
+            .collect();
+            redirect_302(&format!("/admin/clippings?error={target}"))
+        }
+    }
+}
+
+async fn edit_save(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}")).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return csrf_failed(&admin);
+    }
+    let lookup = id.clone();
+    let current = match with_store(&state, move |store| store.get(&lookup)).await {
+        Ok(current) => current,
+        Err(StoreError::NotFound) => return not_found(&admin),
+        Err(StoreError::Invalid(error)) => {
+            let target: String = form_urlencoded::byte_serialize(
+                format!("{id} cannot be parsed: {error}").as_bytes(),
+            )
+            .collect();
+            return redirect_302(&format!("/admin/clippings?error={target}"));
+        }
+    };
+    let saved = match form_meta(&form) {
+        Ok((meta, text)) => {
+            let (target, extra) = (id.clone(), current.extra.clone());
+            with_store(&state, move |store| {
+                store.update(&target, &meta, &text, &extra)
+            })
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match saved {
+        Ok(saved) => {
+            audit(
+                &state,
+                &admin,
+                &headers,
+                "clipping_updated",
+                saved.id.clone(),
+                saved.meta.title.clone(),
+            );
+            redirect_302(&format!("/admin/clippings/{}?saved=1", saved.id))
+        }
+        Err(StoreError::NotFound) => not_found(&admin),
+        Err(error) => {
+            let csrf = csrf_value(&admin, &headers);
+            let html = editor_html(
+                &admin,
+                &csrf,
+                Some(&current),
+                &FormValues::submitted(&form),
+                Some(&error.to_string()),
+            );
+            page(
+                render(
+                    &admin,
+                    t(admin.locale, "Edit clipping", "Sunting kliping"),
+                    &html,
+                ),
+                StatusCode::BAD_REQUEST,
+            )
+        }
+    }
+}
+
+async fn delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}")).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return csrf_failed(&admin);
+    }
+    let target = id.clone();
+    match with_store(&state, move |store| store.delete(&target)).await {
+        Ok(()) => {
+            audit(
+                &state,
+                &admin,
+                &headers,
+                "clipping_deleted",
+                id,
+                "moved to trash".to_owned(),
+            );
+            redirect_302("/admin/clippings?deleted=1")
+        }
+        Err(_) => not_found(&admin),
+    }
+}
+
+async fn raw(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let admin = match admin(&state, &headers, &format!("/admin/clippings/{id}/raw")).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let target = id.clone();
+    match with_store(&state, move |store| store.read_raw(&target)).await {
+        Ok(text) => {
+            let mut response = (StatusCode::OK, text).into_response();
+            let map = response.headers_mut();
+            map.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/markdown; charset=utf-8"),
+            );
+            if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{id}.md\"")) {
+                map.insert(header::CONTENT_DISPOSITION, value);
+            }
+            map.insert(
+                header::HeaderName::from_static("x-content-type-options"),
+                HeaderValue::from_static("nosniff"),
+            );
+            response
+        }
+        Err(_) => not_found(&admin),
+    }
+}
+
+// --------------------------------------------------------------------------- import and preview
+
+/// Create clippings from uploaded `.md` files; the frontmatter supplies the metadata (`import_clippings`).
+async fn import(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    mut form: Multipart,
+) -> Response {
+    let admin = match admin(&state, &headers, "/admin/clippings").await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let mut token = String::new();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    while let Ok(Some(field)) = form.next_field().await {
+        let name = field.name().unwrap_or("").to_owned();
+        let file_name = field.file_name().unwrap_or("file").to_owned();
+        let Ok(data) = field.bytes().await else {
+            continue;
+        };
+        match name.as_str() {
+            "csrf_token" => token = String::from_utf8_lossy(&data).into_owned(),
+            "files" if !file_name.is_empty() => files.push((file_name, data.to_vec())),
+            _ => {}
+        }
+    }
+    let checked = vec![("csrf_token".to_owned(), token)];
+    if !csrf_ok(&state, &headers, &checked, &admin.secret, now()).await {
+        return csrf_failed(&admin);
+    }
+    if files.is_empty() {
+        return redirect_302("/admin/clippings?nofile=1");
+    }
+    let (created, problems) = with_store(&state, move |store| {
+        let mut created = 0u32;
+        let mut problems: Vec<String> = Vec::new();
+        for (name, data) in files {
+            match import_one(store, &name, &data) {
+                Ok(()) => created += 1,
+                Err(error) => problems.push(format!("{name}: {error}")),
+            }
+        }
+        (created, problems)
+    })
+    .await;
+    if created > 0 {
+        audit(
+            &state,
+            &admin,
+            &headers,
+            "clipping_imported",
+            String::new(),
+            format!("{created} file(s)"),
+        );
+    }
+    let mut location = format!("/admin/clippings?imported={created}");
+    if let Some(first) = problems.first() {
+        let more = if problems.len() > 1 {
+            format!(" (+{} more)", problems.len() - 1)
+        } else {
+            String::new()
+        };
+        let encoded: String =
+            form_urlencoded::byte_serialize(format!("{first}{more}").as_bytes()).collect();
+        location.push_str(&format!("&error={encoded}"));
+    }
+    redirect_302(&location)
+}
+
+fn import_one(store: &mut Store, name: &str, data: &[u8]) -> Result<(), StoreError> {
+    if data.len() > clippings::MAX_DOCUMENT_BYTES {
+        return Err(StoreError::Invalid(format!(
+            "file is larger than {} MiB",
+            clippings::MAX_DOCUMENT_BYTES / 1024 / 1024
+        )));
+    }
+    let text = std::str::from_utf8(data)
+        .map_err(|_| StoreError::Invalid("file is not UTF-8 text".to_owned()))?;
+    let (mut raw, body) = clippings::parse_document(text)?;
+    let missing = raw
+        .get("title")
+        .is_none_or(|value| value.is_null() || value.as_str().is_some_and(str::is_empty));
+    if missing {
+        let stem = std::path::Path::new(name)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        raw.insert("title".to_owned(), serde_json::Value::String(stem));
+    }
+    let (meta, extra) = clippings::normalize_meta(&raw)?;
+    store.create(&meta, &body, &extra).map(|_| ())
+}
+
+/// The Markdown preview is Flask's: markdown2 plus nh3 produce the HTML the editor has always shown, and a second
+/// renderer here would drift from it. Rust only answers who may ask.
+async fn preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = admin(&state, &headers, "/admin/clippings").await {
+        return *response;
+    }
+    let path = uri
+        .path_and_query()
+        .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
+    crate::proxy::fallback_with_body(
+        state.clone(),
+        &path,
+        axum::http::Method::POST,
+        headers,
+        body.to_vec(),
+    )
+    .await
+}
+
+/// Flask's `redirect()` answers 302, which is what a browser expects from these forms.
+fn redirect_302(location: &str) -> Response {
+    let mut response = redirect(location, None);
+    *response.status_mut() = StatusCode::FOUND;
+    response
+}

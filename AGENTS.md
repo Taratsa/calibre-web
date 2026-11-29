@@ -1223,7 +1223,7 @@ Two live search systems (plus the legacy advanced-search form):
   only source of truth (no DB table); copy/edit/version them with any tool
 - Storage: `$CLIPPINGS_DIR`, default `<app.db dir>/clippings` (`/config/clippings`, i.e. `./data/clippings` on the host,
   bind-mounted via `./data:/config`). Delete moves the file to `clippings/.trash/<timestamp>_<id>.md`, never unlinks
-- Frontmatter keys (`cps/clippings_store.py: KNOWN_KEYS`): `number` (positive int, assigned by the store), `title` (required), `publication`, `date`
+- Frontmatter keys (`rust/backend/src/clippings.rs: KNOWN_KEYS`): `number` (positive int, assigned by the store), `title` (required), `publication`, `date`
   (`YYYY`/`YYYY-MM`/`YYYY-MM-DD`), `issue`, `page`, `authors[]`, `tags[]`, `language`, `source_url` (http/https),
   `status` (`draft`|`published`, default `draft`). Unknown keys are preserved on every save. `id` = file name, built once
   from `<date>-<ascii title slug>` (`-2`, `-3` on collision) and never changes on edit
@@ -1231,22 +1231,32 @@ Two live search systems (plus the legacy advanced-search form):
   clipping's number is never reused; `update()` keeps it (assigns one to a legacy file without it). `/kliping/<number>/`
   308-redirects to `/kliping/<id>/` (`pages/kliping/[id].astro`, `clippingByNumber()`); the slug id stays canonical. The
   seed drops a duplicate `number` with a `[seed]` warning
-- Layers: `cps/clippings_store.py` (pure parse/validate/dump/storage + `render_markdown`; import-linter contract
-  `clippings-store-is-pure`) and `cps/clippings.py` (blueprint, routes under `/admin/clippings*`). Markdown is
-  rendered with markdown2 and sanitised by `clean_html.clean_string` (same as OCR/comments); the editor preview calls
-  `POST /admin/clippings/preview`. Bulk import: upload `.md` files (frontmatter supplies metadata)
+- **Served by Rust since 2026-11-30** (`rust/backend/src/clippings.rs` = the store, a port of the deleted
+  `cps/clippings_store.py`; `src/clippings_admin.rs` = the pages and routes; `tests/data/clippings.json` holds 55 Flask
+  reference vectors that the store is checked against case by case, and `tests/clippings.rs` drives the routes). The
+  writer reproduces PyYAML's `safe_dump` output, so a file written by Rust and one written by Flask are the same bytes
+  (checked with the same form against both backends on copies: one identical `.md`, identical `raw` download headers
+  and body, same statuses for list/new/missing/bad-id). `POST /admin/clippings/preview` is **proxied to Flask**: the
+  preview's `markdown2` + `nh3` output is what the editor has always shown, and a second renderer in Rust would drift
+  from it (a `pulldown-cmark` + `ammonia` version was written and dropped for that reason). Flask's `flash()` has no
+  counterpart (Rust does not write the session cookie), so results travel as `?saved=1` / `?deleted=1` /
+  `?imported=N` / `?error=…`; the redirect is 302 as Flask's is. Bulk import: upload `.md` files (frontmatter supplies
+  metadata)
 - Public site (Astro, `/kliping/` list + `/kliping/<id>/` detail): `frontend/scripts/seed-clippings.mjs` (run by
   `seed.mjs`, so `./build-frontend.sh`; reads `CLIPPINGS_DIR`, `data/clippings` on the host) snapshots ONLY
   `status: published` files into `src/data/clippings.json` + `src/data/clippings/<id>.json`. The directory is rebuilt as
   a whole, so unpublishing/deleting a clipping removes it on the next reseed + image rebuild; a missing source dir
   keeps the previous snapshot. Unparseable files are skipped with a `[seed]` warning. The seed's id/date/key rules
-  mirror `cps/clippings_store.py`; change both together
+  mirror `rust/backend/src/clippings.rs`; change both together
 - Public rendering is a SECOND Markdown renderer (`frontend/src/data/clippings.ts`, markdown-it with `html: false`, so raw
   HTML in a clipping is escaped, and `javascript:`/`data:` links are not linkified); the admin preview uses markdown2 +
   nh3, so they can differ on edge cases. Detail pages emit `NewsArticle` JSON-LD (`<` escaped), are in the sitemap
   (`utils/sitemap.ts`) and nav; filtered/paged list views are `noindex`
-- Production Caddy forwards only listed prefixes to Flask; `/admin/*` already goes to Flask, so no proxy change. `/kliping/*`
-  is served by Astro (the default), so no Caddy change either
+- Production Caddy sends `/admin/clippings /admin/clippings/*` to Rust first (patch
+  `/home/devuser/backups/Caddyfile.clippings-rust.patch`, apply with the image that first ships the Rust routes; Flask
+  stays the failover). `/kliping/*` is served by Astro (the default), so no Caddy change there. The Flask blueprint,
+  its two templates, the two legacy templates and the `clippings-store-is-pure` import-linter contract were deleted in
+  the same change
 
 ### Agent discovery (Link header, WebMCP)
 - The homepage `/` answers with a `Link` header (`api-catalog`, `service-desc`, `service-doc`, `describedby`), set in

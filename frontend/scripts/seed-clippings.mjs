@@ -2,8 +2,8 @@
 /**
  * Snapshot the published newsletter clippings ("kliping") into src/data.
  *
- * Source of truth: Markdown files with YAML frontmatter written by the Flask admin (/admin/clippings, see
- * cps/clippings_store.py). Only `status: published` files are exported; drafts never leave the backend.
+ * Source of truth: Markdown files with YAML frontmatter written by the Rust admin (/admin/clippings, see
+ * rust/backend/src/clippings.rs). Only `status: published` files are exported; drafts never leave the backend.
  *
  *   src/data/clippings.json        – index (metadata + excerpt), newest first
  *   src/data/clippings/<id>.json   – metadata + Markdown body

@@ -1,0 +1,367 @@
+[
+ {
+  "case": "parse_no_frontmatter",
+  "ok": [
+   {},
+   "Just text\n\nmore"
+  ]
+ },
+ {
+  "case": "parse_bom_crlf",
+  "ok": [
+   {
+    "title": "A",
+    "tags": [
+     "x"
+    ]
+   },
+   "Body\n"
+  ]
+ },
+ {
+  "case": "parse_open_fence",
+  "error": "ClippingError",
+  "message": "Frontmatter block is not closed with a '---' line"
+ },
+ {
+  "case": "parse_empty_frontmatter",
+  "ok": [
+   {},
+   "body\n"
+  ]
+ },
+ {
+  "case": "parse_body_keeps_blank_lines",
+  "ok": [
+   {
+    "title": "A"
+   },
+   "\n\nbody\n\n"
+  ]
+ },
+ {
+  "case": "parse_not_mapping",
+  "error": "ClippingError",
+  "message": "Frontmatter must be a YAML mapping (key: value)"
+ },
+ {
+  "case": "parse_bad_yaml",
+  "error": "ClippingError",
+  "message": "Frontmatter is not valid YAML: while parsing a flow sequence\n  in \"<unicode string>\", line 1, column 8:\n    title: [a\n           ^\nexpected ',' or ']', but got '<stream end>'\n  in \"<unicode string>\", line 2, column 1:\n    \n    ^"
+ },
+ {
+  "case": "parse_dots_fence",
+  "ok": [
+   {
+    "title": "A"
+   },
+   "body"
+  ]
+ },
+ {
+  "case": "parse_unknown_keys",
+  "ok": [
+   {
+    "title": "A",
+    "source": "x",
+    "extra": 2
+   },
+   "body"
+  ]
+ },
+ {
+  "case": "norm_full",
+  "ok": [
+   {
+    "number": 7,
+    "title": "T",
+    "publication": "P",
+    "date": "1998-05",
+    "issue": "12",
+    "page": "3",
+    "authors": [
+     "A",
+     "B"
+    ],
+    "tags": [
+     "x",
+     "y"
+    ],
+    "language": "id",
+    "source_url": "https://e.x/a?b=1",
+    "status": "published"
+   },
+   {}
+  ]
+ },
+ {
+  "case": "norm_minimal",
+  "ok": {
+   "number": 0,
+   "title": "Only",
+   "publication": "",
+   "date": "",
+   "issue": "",
+   "page": "",
+   "authors": [],
+   "tags": [],
+   "language": "",
+   "source_url": "",
+   "status": "draft"
+  }
+ },
+ {
+  "case": "norm_extra",
+  "ok": {
+   "custom": {
+    "a": [
+     1,
+     2
+    ]
+   }
+  }
+ },
+ {
+  "case": "err_no_title",
+  "error": "ClippingError",
+  "message": "'title' is required"
+ },
+ {
+  "case": "err_title_bool",
+  "error": "ClippingError",
+  "message": "'title' must be plain text"
+ },
+ {
+  "case": "err_title_long",
+  "error": "ClippingError",
+  "message": "'title' is longer than 300 characters"
+ },
+ {
+  "case": "err_status",
+  "error": "ClippingError",
+  "message": "'status' must be one of: draft, published"
+ },
+ {
+  "case": "err_date",
+  "error": "ClippingError",
+  "message": "'date' is not a valid calendar date"
+ },
+ {
+  "case": "err_date_shape",
+  "error": "ClippingError",
+  "message": "'date' must be YYYY, YYYY-MM or YYYY-MM-DD"
+ },
+ {
+  "case": "err_language",
+  "error": "ClippingError",
+  "message": "'language' must be a language code such as 'id' or 'nl'"
+ },
+ {
+  "case": "err_url",
+  "error": "ClippingError",
+  "message": "'source_url' must be an http(s) URL"
+ },
+ {
+  "case": "err_number",
+  "error": "ClippingError",
+  "message": "'number' must be a positive whole number"
+ },
+ {
+  "case": "err_number_bool",
+  "error": "ClippingError",
+  "message": "'number' must be a positive whole number"
+ },
+ {
+  "case": "err_authors_type",
+  "error": "ClippingError",
+  "message": "'authors' must be a list"
+ },
+ {
+  "case": "err_tag_long",
+  "error": "ClippingError",
+  "message": "An entry of 'tags' is longer than 200 characters"
+ },
+ {
+  "case": "err_list_51",
+  "error": "ClippingError",
+  "message": "'tags' has more than 50 entries"
+ },
+ {
+  "case": "date_yaml_date",
+  "ok": "1998-05-05"
+ },
+ {
+  "case": "text_int",
+  "ok": "42"
+ },
+ {
+  "case": "text_float",
+  "ok": "3.5"
+ },
+ {
+  "case": "err_text_dict",
+  "error": "ClippingError",
+  "message": "'publication' must be plain text"
+ },
+ {
+  "case": "number_str_leading",
+  "ok": 7
+ },
+ {
+  "case": "dump_full",
+  "ok": "---\nnumber: 3\ntitle: T\npublication: P\ndate: 1998-05-05\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\n---\nBody one\n\nBody two\n"
+ },
+ {
+  "case": "dump_extra",
+  "ok": "---\nnumber: 3\ntitle: T2\npublication: P\ndate: 1998-05-05\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\nzeta:\n- 1\n- 2\nalpha: x\n---\nb\n"
+ },
+ {
+  "case": "dump_date_ym",
+  "ok": "---\nnumber: 3\ntitle: T\npublication: P\ndate: 1998-05\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\n---\nb\n"
+ },
+ {
+  "case": "dump_date_y",
+  "ok": "---\nnumber: 3\ntitle: T\npublication: P\ndate: '1998'\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\n---\nb\n"
+ },
+ {
+  "case": "dump_no_date",
+  "ok": "---\nnumber: 3\ntitle: T\npublication: P\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\n---\nb\n"
+ },
+ {
+  "case": "dump_title_only",
+  "ok": "---\ntitle: Only\n---\nbody\n"
+ },
+ {
+  "case": "dump_unicode",
+  "ok": "---\nnumber: 3\ntitle: Pers dan \"Negara\" (1965)\npublication: P\ndate: 1998-05-05\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\n---\nb\n"
+ },
+ {
+  "case": "dump_empty_body",
+  "ok": "---\nnumber: 3\ntitle: T\npublication: P\ndate: 1998-05-05\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\n---\n\n"
+ },
+ {
+  "case": "dump_colon_title",
+  "ok": "---\nnumber: 3\ntitle: 'a: b # c'\npublication: P\ndate: 1998-05-05\nissue: '1'\npage: '2'\nauthors:\n- B, A\n- C\ntags:\n- t1\nlanguage: id\nsource_url: https://e.x/a\nstatus: draft\n---\nb\n"
+ },
+ {
+  "case": "slug_basic",
+  "ok": "1998-05-05-abri-ditempatkan-di-sekeliling-kampus"
+ },
+ {
+  "case": "slug_accents",
+  "ok": "1998-peraan-naive-cafe"
+ },
+ {
+  "case": "slug_punct",
+  "ok": "clipping"
+ },
+ {
+  "case": "slug_long",
+  "ok": "1998-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "case": "slug_nonlatin",
+  "ok": "ri-ben-yu-tekisuto"
+ },
+ {
+  "case": "md_plain",
+  "ok": "<p>Hello</p>\n\n<p>World</p>\n"
+ },
+ {
+  "case": "md_break_on_newline",
+  "ok": "<p>one<br>\ntwo</p>\n"
+ },
+ {
+  "case": "md_inline",
+  "ok": "<p><strong>bold</strong> <em>em</em> <code>code</code> <s>strike</s> <a href=\"https://e.x\">link</a></p>\n"
+ },
+ {
+  "case": "md_table",
+  "ok": "<table>\n<thead>\n<tr>\n  <th>a</th>\n  <th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n  <td>1</td>\n  <td>2</td>\n</tr>\n</tbody>\n</table>\n"
+ },
+ {
+  "case": "md_fence",
+  "ok": "<div class=\"codehilite\">\n<pre><span></span><code><span class=\"kd\">const</span><span class=\"w\"> </span><span class=\"nx\">x</span><span class=\"w\"> </span><span class=\"o\">=</span><span class=\"w\"> </span><span class=\"mf\">1</span><span class=\"w\"> </span><span class=\"o\">&lt;</span><span class=\"w\"> </span><span class=\"mf\">2</span><span class=\"p\">;</span>\n</code></pre>\n</div>\n"
+ },
+ {
+  "case": "md_cuddle",
+  "ok": "<p>text</p>\n\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n"
+ },
+ {
+  "case": "md_html_script",
+  "ok": "<p>after</p>\n"
+ },
+ {
+  "case": "md_html_img_onerror",
+  "ok": "<p><img src=\"x\"></p>\n"
+ },
+ {
+  "case": "md_link_js",
+  "ok": "<p><a>x</a></p>\n"
+ },
+ {
+  "case": "md_headings",
+  "ok": "<h1>H1</h1>\n\n<h2>H2</h2>\n\n<p>plain</p>\n"
+ },
+ {
+  "case": "md_blockquote",
+  "ok": "<blockquote>\n  <p>quote</p>\n</blockquote>\n\n<ul>\n<li>li</li>\n</ul>\n\n<ol>\n<li>one</li>\n</ol>\n"
+ },
+ {
+  "case": "md_entities",
+  "ok": "<p>a &amp; b &amp; c &lt; d</p>\n"
+ },
+ {
+  "case": "store_summaries_order",
+  "ok": [
+   "a-first",
+   "b-second",
+   "c-undated",
+   "e-badname"
+  ]
+ },
+ {
+  "case": "store_summaries_broken",
+  "ok": [
+   "d-broken"
+  ]
+ },
+ {
+  "case": "store_next_number",
+  "ok": 10
+ },
+ {
+  "case": "store_create",
+  "ok": "1998-05-05-abri-ditempatkan-di-sekeliling-kampus"
+ },
+ {
+  "case": "store_create_collision",
+  "ok": "1998-05-05-first"
+ },
+ {
+  "case": "store_update_number",
+  "ok": 12
+ },
+ {
+  "case": "store_delete_moves",
+  "ok": "_b-second.md"
+ },
+ {
+  "case": "store_get_missing",
+  "error": "ClippingNotFound",
+  "message": "nope"
+ },
+ {
+  "case": "store_get_bad_id",
+  "error": "ClippingNotFound",
+  "message": "../etc"
+ },
+ {
+  "case": "store_read_raw",
+  "ok": "---\nnumber: 12\ntitle"
+ },
+ {
+  "case": "store_file_text",
+  "ok": "---\ntitle: First\ndate: 1998-05-05\nstatus: published\n---\nbody of First\n"
+ }
+]
