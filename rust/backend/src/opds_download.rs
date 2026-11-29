@@ -13,7 +13,7 @@
 //! between two requests anyway).
 
 use crate::download::{increment, track};
-use crate::{AppState, export, filename, library, mime, proxy};
+use crate::{AppState, export, filename, library, mime};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, State};
@@ -48,7 +48,9 @@ async fn handle(
         .map_or_else(|| uri.path().to_owned(), |v| v.as_str().to_owned());
     let flask = |state: Arc<AppState>, method: Method, headers: HeaderMap| {
         let path = request_path.clone();
-        async move { proxy::fallback_reconstructed(state, &path, method, headers).await }
+        // Through the 2FA guard: Basic auth on a proxied request would otherwise open a session for an account
+        // whose second factor is on.
+        async move { crate::opds_guard::forward(state, &path, method, headers).await }
     };
 
     let settings = match state.settings().await {

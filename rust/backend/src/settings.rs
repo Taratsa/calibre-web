@@ -36,6 +36,11 @@ pub struct Settings {
     pub remote_login: bool,
     /// A mail server is configured (`mail_server` set), so "Forgot password?" can work.
     pub mail_configured: bool,
+    /// `config_books_per_page`: one feed page.
+    pub books_per_page: i64,
+    /// Any custom column Flask would print in an OPDS entry (every datatype except composite/series). Any makes the
+    /// feeds go to Flask, because the entry body renders them.
+    pub custom_columns: bool,
 }
 
 impl Settings {
@@ -69,7 +74,7 @@ pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
                 config_kepubifypath, config_calibre_dir, config_calibre_split, config_calibre_split_dir, config_trustedhosts,
                 config_calibre_web_title, config_anonbrowse, config_restricted_column,
                 config_allow_reverse_proxy_header_login, config_reverse_proxy_login_header_name,
-                config_login_type, config_remote_login, mail_server
+                config_login_type, config_remote_login, mail_server, config_books_per_page
          FROM settings LIMIT 1",
         [],
         |row| {
@@ -100,6 +105,8 @@ pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
                 login_type: row.get::<_, Option<i64>>(14)?.unwrap_or(0),
                 remote_login: flag(15)?,
                 mail_configured: !text(16)?.is_empty(),
+                books_per_page: row.get::<_, Option<i64>>(17)?.unwrap_or(30).max(1),
+                custom_columns: false,
             })
         },
     )?;
@@ -133,6 +140,9 @@ pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
             |row| row.get::<_, Option<Vec<u8>>>(0),
         )?
         .unwrap_or_default();
+    // A custom column is printed in every OPDS entry body: while one exists, the feeds stay Flask's. A failed query
+    // counts as "exists" (the safe side).
+    settings.custom_columns = has_custom_columns(&settings.metadata_db()).unwrap_or(true);
 
     Ok(settings)
 }
@@ -147,6 +157,10 @@ pub struct Access {
     pub role: i64,
     pub denied: String,
     pub allowed: String,
+    /// `sidebar_view`: which sidebar entries this identity may open.
+    pub sidebar_view: i64,
+    /// `locale`: the translation Flask renders for this identity (`"en"` when the row has none).
+    pub locale: String,
     /// This identity has at least one archived book. Flask's `get_filtered_book` hides those, which no Rust query
     /// models, so an identity with archive rows is left to Flask entirely.
     pub has_archived: bool,
@@ -175,7 +189,7 @@ pub fn load_access(app_db: &Path, user_id: Option<i64>) -> rusqlite::Result<Opti
 fn access_row(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<Access>> {
     let row = conn
         .query_row(
-            "SELECT id, default_language, role, denied_tags, allowed_tags FROM user WHERE id = ?1",
+            "SELECT id, default_language, role, denied_tags, allowed_tags, sidebar_view, locale FROM user WHERE id = ?1",
             [id],
             |row| {
                 Ok((
@@ -184,11 +198,13 @@ fn access_row(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<A
                     row.get::<_, Option<i64>>(2)?.unwrap_or(0),
                     row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                    row.get::<_, Option<String>>(6)?.unwrap_or_default(),
                 ))
             },
         )
         .optional()?;
-    let Some((id, language, role, denied, allowed)) = row else {
+    let Some((id, language, role, denied, allowed, sidebar_view, locale)) = row else {
         return Ok(None);
     };
     let has_archived = conn
@@ -208,6 +224,20 @@ fn access_row(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<A
         role,
         denied,
         allowed,
+        sidebar_view,
+        locale,
         has_archived,
     }))
+}
+
+/// True when `get_cc_columns(config, filter_config_custom_read=True)` is non-empty: a custom column whose datatype is
+/// not composite or series (`cc_exceptions` in `cps/db.py`).
+pub fn has_custom_columns(metadata_db: &Path) -> rusqlite::Result<bool> {
+    let conn = open_read_only(metadata_db)?;
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM custom_columns WHERE datatype NOT IN ('composite', 'series'))",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|found| found != 0)
 }

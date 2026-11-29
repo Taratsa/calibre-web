@@ -56,6 +56,19 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/series_cover/{series_id}/{resolution}",
             get(series_resolved).head(series_resolved),
         )
+        .route("/opds/cover/{book_id}", get(opds_cover).head(opds_cover))
+        .route(
+            "/opds/thumb_240_240/{book_id}",
+            get(opds_cover).head(opds_cover),
+        )
+        .route(
+            "/opds/cover_240_240/{book_id}",
+            get(opds_cover).head(opds_cover),
+        )
+        .route(
+            "/opds/cover_90_90/{book_id}",
+            get(opds_cover).head(opds_cover),
+        )
 }
 
 async fn cover_basic(
@@ -179,8 +192,57 @@ enum Subject {
     Series(i64),
 }
 
+/// Which URL family a request came in on. They share the lookup and the files, but not the negotiation, and a request
+/// that has to go back to Flask must take that family's own route (see [`flask`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// `/cover*`, `/cover_thumb*`, `/series_cover*`: WebP when the client accepts it, thumbnail sizes by URL.
+    Site,
+    /// `/opds/cover/<id>` and its three thumbnail aliases: Flask's `feed_get_cover` calls `get_book_cover(book_id)`, so
+    /// the original JPEG always (no `Accept` negotiation, no resolution).
+    Opds,
+}
+
+/// Back to Flask. An OPDS request goes through the 2FA guard, because Basic auth there opens a session.
+async fn flask(
+    state: Arc<AppState>,
+    origin: Origin,
+    path: &str,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    match origin {
+        Origin::Site => proxy::fallback_reconstructed(state, path, method, headers).await,
+        Origin::Opds => crate::opds_guard::forward(state, path, method, headers).await,
+    }
+}
+
 async fn handle(
     state: Arc<AppState>,
+    subject: Subject,
+    requested_resolution: Option<String>,
+    route: CoverRoute,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    handle_as(
+        state,
+        Origin::Site,
+        subject,
+        requested_resolution,
+        route,
+        uri,
+        method,
+        headers,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_as(
+    state: Arc<AppState>,
+    origin: Origin,
     subject: Subject,
     requested_resolution: Option<String>,
     route: CoverRoute,
@@ -195,7 +257,7 @@ async fn handle(
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("cover settings unavailable: {error}");
-            return proxy::fallback_reconstructed(state, &request_path, method, headers).await;
+            return flask(state, origin, &request_path, method, headers).await;
         }
     };
     // Preserve Flask's session ACLs. Only anonymous, unfiltered browsing takes the Rust fast path.
@@ -207,7 +269,7 @@ async fn handle(
         || settings.restricted_column != 0
         || (matches!(subject, Subject::Series(_)) && settings.series_thumbnails)
     {
-        return proxy::fallback_reconstructed(state, &request_path, method, headers).await;
+        return flask(state, origin, &request_path, method, headers).await;
     }
     let metadata_db = settings.metadata_db();
     let language = settings.guest_language.clone();
@@ -225,15 +287,15 @@ async fn handle(
         Ok(Ok(None)) => return generic_cover(&state, route, &method, &headers).await,
         Ok(Err(error)) => {
             tracing::error!("cover metadata query failed: {error}");
-            return proxy::fallback_reconstructed(state, &request_path, method, headers).await;
+            return flask(state, origin, &request_path, method, headers).await;
         }
         Err(error) => {
             tracing::error!("cover metadata task failed: {error}");
-            return proxy::fallback_reconstructed(state, &request_path, method, headers).await;
+            return flask(state, origin, &request_path, method, headers).await;
         }
     };
-    let accept_webp =
-        accept::accepts_webp(headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()));
+    let accept_webp = origin == Origin::Site
+        && accept::accepts_webp(headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()));
     let selected = resolution(requested_resolution.as_deref(), route);
     let book_dir = settings.book_path().join(&book.path);
     let cover_jpg = book_dir.join("cover.jpg");
@@ -245,7 +307,7 @@ async fn handle(
         {
             return response;
         }
-        return proxy::fallback_reconstructed(state, &request_path, method, headers).await;
+        return flask(state, origin, &request_path, method, headers).await;
     }
     if let Some(resolution) = selected {
         let stem = format!("cover_{}_r{resolution}", book.id);
@@ -266,7 +328,7 @@ async fn handle(
             .await;
         }
         // Flask generates missing thumbnails and placeholder cards; its response also fills the shared cache.
-        return proxy::fallback_reconstructed(state, &request_path, method, headers).await;
+        return flask(state, origin, &request_path, method, headers).await;
     }
     let cover_webp = book_dir.join("cover.webp");
     if accept_webp && cover_webp.is_file() {
@@ -274,9 +336,41 @@ async fn handle(
     }
     // Flask's converter creates WebP when no prebuilt copy exists.
     if accept_webp {
-        return proxy::fallback_reconstructed(state, &request_path, method, headers).await;
+        return flask(state, origin, &request_path, method, headers).await;
     }
     send_image(&cover_jpg, "cover.jpg", route, false, &method, &headers).await
+}
+
+/// `/opds/cover/<id>` (and `thumb_240_240`, `cover_240_240`, `cover_90_90`, which Flask maps to the same view). The id
+/// is a string there; only plain digits are looked up here, anything else (Flask answers those with the generic cover,
+/// or a 404 once the visibility filter applies) is left to Flask.
+async fn opds_cover(
+    State(state): State<Arc<AppState>>,
+    Path(book_id): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let id = Some(book_id.as_str())
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|v| v.parse::<i64>().ok());
+    let Some(id) = id else {
+        let path = uri
+            .path_and_query()
+            .map_or_else(|| uri.path().to_owned(), |v| v.as_str().to_owned());
+        return flask(state, Origin::Opds, &path, method, headers).await;
+    };
+    handle_as(
+        state,
+        Origin::Opds,
+        Subject::Book(id),
+        None,
+        CoverRoute::Cover,
+        uri,
+        method,
+        headers,
+    )
+    .await
 }
 
 #[derive(Debug)]

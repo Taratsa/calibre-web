@@ -1,0 +1,2781 @@
+//! OPDS 1.2 (Atom) feeds for the anonymous guest: a port of `cps/opds.py` and `cps/templates/{feed,index,osd}.xml`.
+//!
+//! Rust answers the feeds the anonymous visitor can open on an unrestricted library (no custom columns), with the bytes
+//! Flask produces: the same Atom skeleton (including the `urn:uuid:…` feed id, which Flask reuses for every feed), the
+//! same per-book entry body (TAGS/SERIES/RATING lines, Dublin Core language, BISAC categories, acquisition links), the
+//! same pagination links and the same translations from the app's gettext catalogs.
+//!
+//! Everything that needs an identity or has side effects stays Flask's: a cookie or `Authorization` header, reverse-proxy
+//! login, anonymous browsing off, Google Drive, a restricted column, custom columns (their values are printed in every
+//! entry), an identity with archived books, a locale Rust cannot translate, `/hot` (it deletes download rows whose book
+//! is gone), `/discover` (random), `/readbooks` / `/unreadbooks` and the shelf feeds (per-user rows), `/stats` and any
+//! error. All of those leave through [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth.
+//!
+//! `/opds/search/<q>` lives in [`crate::opds_search`].
+
+use crate::download::escape_html as e;
+use crate::{AppState, locale, mime, opds_guard, settings};
+use axum::Router;
+use axum::extract::{OriginalUri, Path, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use rusqlite::Connection;
+use std::collections::HashMap;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+
+pub const SIDEBAR_LANGUAGE: i64 = 1 << 1;
+pub const SIDEBAR_SERIES: i64 = 1 << 2;
+pub const SIDEBAR_CATEGORY: i64 = 1 << 3;
+pub const SIDEBAR_RANDOM: i64 = 1 << 5;
+pub const SIDEBAR_AUTHOR: i64 = 1 << 6;
+pub const SIDEBAR_BEST_RATED: i64 = 1 << 7;
+pub const SIDEBAR_READ_AND_UNREAD: i64 = 1 << 8;
+pub const SIDEBAR_PUBLISHER: i64 = 1 << 12;
+pub const SIDEBAR_RATING: i64 = 1 << 13;
+pub const SIDEBAR_FORMAT: i64 = 1 << 14;
+pub const SIDEBAR_HOT: i64 = 1 << 4;
+
+/// `feed.xml`: the whole-file id Flask gives every feed. Kept for client continuity; a per-feed id would be a format
+/// change of its own.
+pub const FEED_ID: &str = "urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2";
+const ATOM_NAV: &str = "application/atom+xml;profile=opds-catalog;type=feed;kind=navigation";
+const ATOM_FEED: &str = "application/atom+xml;profile=opds-catalog";
+const BISAC: &str = "http://www.bisg.org/standards/bisac_subject/index.html";
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/opds", get(root))
+        .route("/opds/", get(root))
+        .route("/opds/osd", get(osd))
+        .route("/opds/new", get(new_feed))
+        .route("/opds/books", get(books_index))
+        .route("/opds/books/letter/{letter}", get(books_letter))
+        .route("/opds/author", get(author_index))
+        .route("/opds/author/letter/{letter}", get(author_letter))
+        .route("/opds/author/{id}", get(author_dataset))
+        .route("/opds/publisher", get(publisher_index))
+        .route("/opds/publisher/{id}", get(publisher_dataset))
+        .route("/opds/category", get(category_index))
+        .route("/opds/category/letter/{letter}", get(category_letter))
+        .route("/opds/category/{id}", get(category_dataset))
+        .route("/opds/series", get(series_index))
+        .route("/opds/series/letter/{letter}", get(series_letter))
+        .route("/opds/series/{id}", get(series_dataset))
+        .route("/opds/formats", get(formats_index))
+        .route("/opds/formats/{format}", get(formats_dataset))
+        .route("/opds/search", get(search_redirect))
+        .route("/opds/search/{*query}", get(search_feed))
+}
+
+/// The feed a URL names; it decides the query, the pagination base and the sidebar bit that must be set.
+#[derive(Debug, Clone)]
+pub enum Feed {
+    Root,
+    Osd,
+    New,
+    BooksIndex,
+    BooksLetter(String),
+    AuthorIndex,
+    AuthorLetter(String),
+    AuthorDataset(i64),
+    PublisherIndex,
+    PublisherDataset(i64),
+    CategoryIndex,
+    CategoryLetter(String),
+    CategoryDataset(i64),
+    SeriesIndex,
+    SeriesLetter(String),
+    SeriesDataset(i64),
+    FormatsIndex,
+    FormatsDataset(String),
+    /// `/opds/search/<q>` (`None` when the path had no query at all): rendered by [`crate::opds_search`].
+    Search(String),
+}
+
+impl Feed {
+    /// The sidebar bit Flask's view checks, `0` for the always-available ones. `None` means "ask Flask": these views
+    /// either 404 for the guest here or are not ported.
+    fn visibility(&self) -> Option<i64> {
+        Some(match self {
+            Feed::Search(_) => 0,
+            Feed::Root | Feed::Osd | Feed::New | Feed::BooksIndex | Feed::BooksLetter(_) => 0,
+            Feed::AuthorIndex | Feed::AuthorLetter(_) | Feed::AuthorDataset(_) => SIDEBAR_AUTHOR,
+            Feed::PublisherIndex | Feed::PublisherDataset(_) => SIDEBAR_PUBLISHER,
+            Feed::CategoryIndex | Feed::CategoryLetter(_) | Feed::CategoryDataset(_) => {
+                SIDEBAR_CATEGORY
+            }
+            Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => SIDEBAR_SERIES,
+            Feed::FormatsIndex | Feed::FormatsDataset(_) => SIDEBAR_FORMAT,
+        })
+    }
+}
+
+async fn root(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::Root).await
+}
+
+async fn osd(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::Osd).await
+}
+
+async fn new_feed(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::New).await
+}
+
+async fn books_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::BooksIndex).await
+}
+
+async fn books_letter(
+    State(state): State<Arc<AppState>>,
+    Path(letter): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::BooksLetter(letter)).await
+}
+
+async fn author_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::AuthorIndex).await
+}
+
+async fn author_letter(
+    State(state): State<Arc<AppState>>,
+    Path(letter): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::AuthorLetter(letter)).await
+}
+
+async fn author_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::AuthorDataset(id)).await
+}
+
+async fn publisher_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::PublisherIndex).await
+}
+
+async fn publisher_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::PublisherDataset(id)).await
+}
+
+async fn category_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::CategoryIndex).await
+}
+
+async fn category_letter(
+    State(state): State<Arc<AppState>>,
+    Path(letter): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::CategoryLetter(letter)).await
+}
+
+async fn category_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::CategoryDataset(id)).await
+}
+
+async fn series_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::SeriesIndex).await
+}
+
+async fn series_letter(
+    State(state): State<Arc<AppState>>,
+    Path(letter): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::SeriesLetter(letter)).await
+}
+
+async fn series_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::SeriesDataset(id)).await
+}
+
+async fn formats_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::FormatsIndex).await
+}
+
+async fn formats_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(format): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::FormatsDataset(format)).await
+}
+
+fn request_path(uri: &axum::http::Uri) -> String {
+    uri.path_and_query()
+        .map_or_else(|| uri.path().to_owned(), |v| v.as_str().to_owned())
+}
+
+/// Everything one feed render needs, resolved once.
+pub struct Ctx {
+    pub settings: Arc<settings::Settings>,
+    pub access: settings::Access,
+    pub labels: Labels,
+    /// `current_time`: Flask formats "now" in the server's clock, which is UTC in the image.
+    pub now: String,
+}
+
+/// The translations Flask would render (`Babel.gettext`), for the two catalogs Rust answers.
+pub enum Labels {
+    English,
+    /// `cps/translations/<locale>/LC_MESSAGES/messages.mo`.
+    Catalog(Arc<Catalog>),
+}
+
+impl Labels {
+    pub fn get(&self, msgid: &'static str) -> &str {
+        match self {
+            Labels::English => msgid,
+            Labels::Catalog(catalog) => catalog.messages.get(msgid).map_or(msgid, String::as_str),
+        }
+    }
+}
+
+/// A gettext `.mo` catalog (`cps/translations/*/LC_MESSAGES/messages.mo`). Contextual msgids (separated by `\x04`) are
+/// dropped: the feeds use plain `_()` calls only.
+pub struct Catalog {
+    messages: HashMap<String, String>,
+}
+
+impl Catalog {
+    fn parse(data: &[u8]) -> Option<Catalog> {
+        if data.len() < 28 {
+            return None;
+        }
+        // 0x950412de in the file's own byte order: `de 12 04 95` is little-endian.
+        let little = data[..4] == [0xde, 0x12, 0x04, 0x95];
+        if !little && data[..4] != [0x95, 0x04, 0x12, 0xde] {
+            return None;
+        }
+        let word = |at: usize| -> Option<u32> {
+            data.get(at..at + 4).map(|b| {
+                if little {
+                    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+                } else {
+                    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+                }
+            })
+        };
+        let strings = word(8)? as usize;
+        let originals = word(12)? as usize;
+        let translations = word(16)? as usize;
+        if strings == 0
+            || originals + strings * 8 > data.len()
+            || translations + strings * 8 > data.len()
+        {
+            return None;
+        }
+        let mut messages = HashMap::with_capacity(strings);
+        for index in 0..strings {
+            let entry = originals + index * 8;
+            let translated = translations + index * 8;
+            let slice = |at: usize| -> Option<String> {
+                let length = word(at)? as usize;
+                let offset = word(at + 4)? as usize;
+                let bytes = data.get(offset..offset + length)?;
+                std::str::from_utf8(bytes).ok().map(str::to_owned)
+            };
+            let (Some(msgid), Some(text)) = (slice(entry), slice(translated)) else {
+                continue;
+            };
+            if msgid.is_empty() || msgid.contains('\u{4}') {
+                continue;
+            }
+            messages.insert(msgid, text);
+        }
+        Some(Catalog { messages })
+    }
+}
+
+/// Catalogs read from disk, by path, so a feed does not re-parse 50 KB every request.
+static CATALOGS: LazyLock<Mutex<HashMap<PathBuf, Arc<Catalog>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn catalog_at(path: &FsPath) -> Option<Arc<Catalog>> {
+    let mut catalogs = CATALOGS.lock().ok()?;
+    if let Some(found) = catalogs.get(path) {
+        return Some(found.clone());
+    }
+    let data = std::fs::read(path).ok()?;
+    let parsed = Arc::new(Catalog::parse(&data)?);
+    catalogs.insert(path.to_owned(), parsed.clone());
+    Some(parsed)
+}
+
+/// The gettext locale Flask renders for this request, and `None` when Rust cannot say (then Flask answers):
+/// `cw_babel.get_locale` uses the account's locale, but not for the Guest account, which follows `Accept-Language`;
+/// Babel negotiates among the shipped catalogs, and Rust only carries `en` and `id`.
+fn labels_for(
+    state: &AppState,
+    settings: &settings::Settings,
+    access: &settings::Access,
+    accept_language: Option<&str>,
+) -> Option<Labels> {
+    // `get_locale`: every account uses its own locale except the account literally named "Guest", which negotiates
+    // `Accept-Language` against the shipped catalogs.
+    let locale: String = if settings.guest_name == "Guest" {
+        locale::select(accept_language)?.to_owned()
+    } else {
+        let lower = access.locale.replace('-', "_").to_ascii_lowercase();
+        if lower.is_empty() {
+            "en".to_owned()
+        } else {
+            lower
+        }
+    };
+    match locale.as_str() {
+        "en" => Some(Labels::English),
+        "id" => {
+            let path = state
+                .static_directory
+                .parent()?
+                .join("translations/id/LC_MESSAGES/messages.mo");
+            catalog_at(&path).map(Labels::Catalog)
+        }
+        _ => None,
+    }
+}
+
+pub fn translate_pick(labels: &Labels, msgid: &'static str) -> String {
+    labels.get(msgid).to_owned()
+}
+
+/// The identity and settings a feed render needs, or `None` when Flask has to answer.
+pub async fn gate(state: &Arc<AppState>, headers: &HeaderMap, feed: &Feed) -> Option<Ctx> {
+    let settings = match state.settings().await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::error!("opds settings unavailable: {error}");
+            return None;
+        }
+    };
+    if headers.contains_key(header::COOKIE)
+        || headers.contains_key(header::AUTHORIZATION)
+        || settings.reverse_proxy_login
+        || !settings.anonymous_browse
+        || settings.use_google_drive
+        || settings.restricted_column != 0
+        || settings.custom_columns
+    {
+        return None;
+    }
+    let app_db = state.app_db.clone();
+    let access = tokio::task::spawn_blocking(move || settings::load_guest_access(&app_db))
+        .await
+        .ok()?
+        .ok()?;
+    if access.has_archived {
+        return None;
+    }
+    if let Some(bit) = feed.visibility()
+        && bit != 0
+        && access.sidebar_view & bit == 0
+    {
+        return None;
+    }
+    let accept_language = headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok());
+    let labels = labels_for(state, &settings, &access, accept_language)?;
+    Some(Ctx {
+        settings,
+        access,
+        labels,
+        now: flask_time(chrono::Utc::now()),
+    })
+}
+
+/// `datetime.now().strftime("%Y-%m-%dT%H:%M:%S+00:00")` for the UTC clock the image runs on.
+pub fn flask_time(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
+}
+
+/// A Calibre `TIMESTAMP` text as Flask's `strftime("%Y-%m-%dT%H:%M:%S+00:00")` prints it, or `None` when the value is
+/// not a shape this module models (then the feed goes to Flask rather than printing something else).
+pub fn atom_time(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    let normalised = value.trim();
+    let head: String = normalised
+        .chars()
+        .take(19)
+        .map(|c| if c == ' ' { 'T' } else { c })
+        .collect();
+    let bytes = head.as_bytes();
+    if bytes.len() != 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 4 | 7 | 10 | 13 | 16) || b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("{head}+00:00"))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Pagination {
+    pub page: i64,
+    pub per_page: i64,
+    pub total: i64,
+}
+
+impl Pagination {
+    pub fn new(page: i64, per_page: i64, total: i64) -> Self {
+        Pagination {
+            page,
+            per_page,
+            total,
+        }
+    }
+
+    fn pages(&self) -> i64 {
+        // `ceil(total / per_page)` on floats, as `cps/pagination.py` does.
+        (self.total as f64 / self.per_page as f64).ceil() as i64
+    }
+
+    fn has_prev(&self) -> bool {
+        self.page > 1
+    }
+
+    fn has_next(&self) -> bool {
+        self.page < self.pages()
+    }
+
+    fn next_offset(&self) -> i64 {
+        self.page * self.per_page
+    }
+
+    fn previous_offset(&self) -> i64 {
+        (self.page - 2) * self.per_page
+    }
+}
+
+/// `int(request.args.get("offset") or 0)`: anything Flask would fail to convert (`ValueError` → 500) is `None` here,
+/// and the caller proxies.
+pub fn offset_of(uri: &axum::http::Uri) -> Option<i64> {
+    let query = uri.query().unwrap_or("");
+    for pair in query.split('&') {
+        if let Some((name, value)) = pair.split_once('=')
+            && name == "offset"
+        {
+            let value = value.replace('+', " ");
+            if value.is_empty() {
+                return Some(0);
+            }
+            return value.trim().parse::<i64>().ok();
+        }
+    }
+    Some(0)
+}
+
+fn page_of(offset: i64, per_page: i64) -> i64 {
+    offset / per_page + 1
+}
+
+#[derive(Debug, Default)]
+pub struct Book {
+    pub id: i64,
+    pub title: String,
+    pub uuid: String,
+    pub updated: String,
+    pub published: String,
+    pub author_sort: String,
+    pub authors: Vec<String>,
+    pub publisher: Option<String>,
+    pub tags: Vec<String>,
+    pub series: Option<String>,
+    pub series_index: Option<f64>,
+    pub languages: Vec<String>,
+    pub rating: Option<i64>,
+    pub comment: Option<String>,
+    pub formats: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Element {
+    pub id: String,
+    pub name: String,
+}
+
+/// What a feed renders.
+pub enum Page {
+    Root,
+    Osd,
+    Books {
+        books: Vec<Book>,
+        pagination: Pagination,
+    },
+    Elements {
+        elements: Vec<Element>,
+        pagination: Pagination,
+        /// `render_element_index` (distinct letters) rather than an entity list.
+        letters: bool,
+    },
+    Search {
+        books: Vec<Book>,
+        pagination: Pagination,
+        /// `url_for('opds.feed_cc_search', query=term)`: the pagination base of a search.
+        link_query: String,
+    },
+}
+
+/// Why a render gave up; the request goes to Flask.
+#[derive(Debug)]
+pub struct Refuse(pub String);
+
+type Render = Result<Page, Refuse>;
+
+/// The SQL a feed runs: a `WHERE` tail over `books b`, its values, the order, and `None` for element indexes.
+struct Query {
+    filter: &'static str,
+    values: Vec<rusqlite::types::Value>,
+    order: &'static str,
+}
+
+fn book_query(feed: &Feed) -> Option<Query> {
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    let filter: &'static str = match feed {
+        Feed::New => "1 = 1",
+        Feed::BooksLetter(letter) if letter == "00" => "1 = 1",
+        Feed::BooksLetter(letter) => {
+            values.push(format!("{letter}%").into());
+            "UPPER(COALESCE(b.sort, '')) LIKE ?"
+        }
+        Feed::AuthorDataset(_) => {
+            "EXISTS (SELECT 1 FROM books_authors_link l WHERE l.book = b.id AND l.author = ?)"
+        }
+        Feed::PublisherDataset(_) => {
+            "EXISTS (SELECT 1 FROM books_publishers_link l WHERE l.book = b.id AND l.publisher = ?)"
+        }
+        Feed::CategoryDataset(_) => {
+            "EXISTS (SELECT 1 FROM books_tags_link l WHERE l.book = b.id AND l.tag = ?)"
+        }
+        Feed::SeriesDataset(_) => {
+            "EXISTS (SELECT 1 FROM books_series_link l WHERE l.book = b.id AND l.series = ?)"
+        }
+        Feed::FormatsDataset(format) => {
+            values.push(format.to_uppercase().into());
+            "EXISTS (SELECT 1 FROM data d WHERE d.book = b.id AND d.format = ?)"
+        }
+        _ => return None,
+    };
+    match feed {
+        Feed::AuthorDataset(id)
+        | Feed::PublisherDataset(id)
+        | Feed::CategoryDataset(id)
+        | Feed::SeriesDataset(id) => values.push((*id).into()),
+        _ => {}
+    }
+    let order = match feed {
+        Feed::BooksLetter(_) | Feed::BooksIndex => "b.sort ASC",
+        Feed::SeriesDataset(_) => "b.series_index ASC",
+        _ => "b.timestamp DESC",
+    };
+    Some(Query {
+        filter,
+        values,
+        order,
+    })
+}
+
+/// Builds the page inside `spawn_blocking`. `None` feeds are handled by [`Page::Root`]/[`Page::Osd`].
+pub fn build(
+    metadata_db: &FsPath,
+    feed: &Feed,
+    access: &settings::Access,
+    per_page: i64,
+    offset: i64,
+    all_label: &str,
+) -> Render {
+    match feed {
+        Feed::Root => return Ok(Page::Root),
+        Feed::Osd => return Ok(Page::Osd),
+        _ => {}
+    }
+    let conn = settings::open_read_only(metadata_db)
+        .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
+    let (visibility, mut values) =
+        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    if let Some(query) = book_query(feed) {
+        values.extend(query.values.clone());
+        return book_page(&conn, feed, query, &visibility, values, per_page, offset);
+    }
+    element_page(
+        &conn,
+        feed,
+        &visibility,
+        values,
+        per_page,
+        offset,
+        all_label,
+    )
+}
+
+fn book_page(
+    conn: &Connection,
+    feed: &Feed,
+    query: Query,
+    visibility: &str,
+    values: Vec<rusqlite::types::Value>,
+    per_page: i64,
+    offset: i64,
+) -> Render {
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM books b WHERE {}{visibility}",
+        query.filter
+    );
+    let total: i64 = conn
+        .query_row(
+            &count_sql,
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )
+        .map_err(|error| Refuse(format!("count: {error}")))?;
+    let sql = format!(
+        "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
+                b.series_index, COALESCE(b.author_sort, '')
+         FROM books b WHERE {}{visibility}
+         ORDER BY {} LIMIT ? OFFSET ?",
+        query.filter, query.order
+    );
+    let mut params = values;
+    params.push(per_page.into());
+    params.push(offset.max(0).into());
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("books: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<f64>>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|error| Refuse(format!("books: {error}")))?;
+    let mut books = Vec::new();
+    for row in rows {
+        let (id, title, uuid, last_modified, pubdate, series_index, author_sort) =
+            row.map_err(|error| Refuse(format!("books: {error}")))?;
+        let updated = atom_time(last_modified.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: last_modified {last_modified:?}")))?;
+        let published = atom_time(pubdate.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: pubdate {pubdate:?}")))?;
+        books.push(Book {
+            id,
+            title,
+            uuid,
+            updated,
+            published,
+            author_sort,
+            authors: Vec::new(),
+            publisher: None,
+            tags: Vec::new(),
+            series: None,
+            series_index,
+            languages: Vec::new(),
+            rating: None,
+            comment: None,
+            formats: Vec::new(),
+        });
+    }
+    if books.is_empty() {
+        let _ = feed;
+        return Ok(Page::Books {
+            books,
+            pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+        });
+    }
+    let ids: Vec<i64> = books.iter().map(|book| book.id).collect();
+    fill_relationships(conn, &mut books, &ids)?;
+    Ok(Page::Books {
+        books,
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+    })
+}
+
+fn in_list(ids: &[i64]) -> String {
+    ids.iter().map(|_| "?").collect::<Vec<_>>().join(",")
+}
+
+fn fill_relationships(conn: &Connection, books: &mut [Book], ids: &[i64]) -> Result<(), Refuse> {
+    let mut index: HashMap<i64, usize> = HashMap::with_capacity(ids.len());
+    for (position, book) in books.iter().enumerate() {
+        index.insert(book.id, position);
+    }
+    let list = in_list(ids);
+    let params: Vec<rusqlite::types::Value> = ids.iter().map(|id| (*id).into()).collect();
+    let collect = |sql: &str| -> Result<Vec<(i64, String)>, Refuse> {
+        let mut statement = conn
+            .prepare(sql)
+            .map_err(|error| Refuse(format!("{sql}: {error}")))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| Refuse(format!("{sql}: {error}")))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| Refuse(format!("{sql}: {error}")))
+    };
+    // authors, sorted afterwards with `order_authors`' rule (author_sort, then the rest by id)
+    let authors = collect(&format!(
+        "SELECT l.book, a.id || char(9) || a.name || char(9) || COALESCE(a.sort, '')
+         FROM books_authors_link l JOIN authors a ON a.id = l.author
+         WHERE l.book IN ({list}) ORDER BY l.id"
+    ))?;
+    for (book, authors) in group_authors(&books[..], authors) {
+        if let Some(position) = index.get(&book) {
+            books[*position].authors = authors;
+        }
+    }
+    let publishers = collect(&format!(
+        "SELECT l.book, p.name FROM books_publishers_link l JOIN publishers p ON p.id = l.publisher
+         WHERE l.book IN ({list}) ORDER BY l.id"
+    ))?;
+    for (book, name) in publishers {
+        if let Some(position) = index.get(&book) {
+            let entry = &mut books[*position];
+            if entry.publisher.is_none() {
+                entry.publisher = Some(name);
+            }
+        }
+    }
+    let tags = collect(&format!(
+        "SELECT l.book, t.name FROM books_tags_link l JOIN tags t ON t.id = l.tag
+         WHERE l.book IN ({list}) ORDER BY l.book, t.name, t.id"
+    ))?;
+    for (book, name) in tags {
+        if let Some(position) = index.get(&book) {
+            books[*position].tags.push(name);
+        }
+    }
+    let series = collect(&format!(
+        "SELECT l.book, s.name FROM books_series_link l JOIN series s ON s.id = l.series
+         WHERE l.book IN ({list}) ORDER BY l.id"
+    ))?;
+    for (book, name) in series {
+        if let Some(position) = index.get(&book) {
+            let entry = &mut books[*position];
+            if entry.series.is_none() {
+                entry.series = Some(name);
+            }
+        }
+    }
+    let languages = collect(&format!(
+        "SELECT l.book, lang.lang_code FROM books_languages_link l JOIN languages lang ON lang.id = l.lang_code
+         WHERE l.book IN ({list}) ORDER BY l.id"
+    ))?;
+    for (book, code) in languages {
+        if let Some(position) = index.get(&book) {
+            books[*position].languages.push(code);
+        }
+    }
+    let comments = collect(&format!(
+        "SELECT c.book, c.text FROM comments c WHERE c.book IN ({list}) ORDER BY c.id"
+    ))?;
+    for (book, text) in comments {
+        if let Some(position) = index.get(&book) {
+            let entry = &mut books[*position];
+            if entry.comment.is_none() {
+                entry.comment = Some(text);
+            }
+        }
+    }
+    let ratings = {
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT l.book, r.rating FROM books_ratings_link l JOIN ratings r ON r.id = l.rating
+                 WHERE l.book IN ({list}) ORDER BY l.id"
+            ))
+            .map_err(|error| Refuse(format!("ratings: {error}")))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+            })
+            .map_err(|error| Refuse(format!("ratings: {error}")))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| Refuse(format!("ratings: {error}")))?
+    };
+    for (book, rating) in ratings {
+        if let Some(position) = index.get(&book)
+            && let Some(rating) = rating
+        {
+            let entry = &mut books[*position];
+            if entry.rating.is_none() {
+                entry.rating = Some(rating);
+            }
+        }
+    }
+    let formats = {
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT d.book, d.format, d.uncompressed_size FROM data d
+                 WHERE d.book IN ({list}) ORDER BY d.id"
+            ))
+            .map_err(|error| Refuse(format!("data: {error}")))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })
+            .map_err(|error| Refuse(format!("data: {error}")))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| Refuse(format!("data: {error}")))?
+    };
+    for (book, format, size) in formats {
+        if let Some(position) = index.get(&book) {
+            let Some(size) = size else {
+                return Err(Refuse(format!("book {book}: format {format} has no size")));
+            };
+            books[*position].formats.push((format, size));
+        }
+    }
+    Ok(())
+}
+
+/// `order_authors`: sort by `author_sort` (`&`-separated, matched against `authors.sort`), then the remaining authors
+/// in link order. `rows` is `book\tauthor id\tname\tsort` in link order.
+fn group_authors(books: &[Book], rows: Vec<(i64, String)>) -> Vec<(i64, Vec<String>)> {
+    let mut by_book: Vec<(i64, Vec<(String, String)>)> = Vec::new();
+    for (book, packed) in rows {
+        let mut parts = packed.splitn(3, '\t');
+        let (Some(_id), Some(name), Some(sort)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        match by_book.last_mut() {
+            Some((current, list)) if *current == book => {
+                list.push((name.to_owned(), sort.to_owned()));
+            }
+            _ => by_book.push((book, vec![(name.to_owned(), sort.to_owned())])),
+        }
+    }
+    by_book
+        .into_iter()
+        .map(|(book, authors)| {
+            let author_sort = books
+                .iter()
+                .find(|entry| entry.id == book)
+                .map(|entry| entry.author_sort.clone())
+                .unwrap_or_default();
+            let mut ordered: Vec<String> = Vec::new();
+            let mut remaining: Vec<usize> = (0..authors.len()).collect();
+            for sort in author_sort.split('&') {
+                let wanted = strip_whitespace(sort);
+                // `authors_by_sort[author.sort] = author` keeps the LAST author carrying a sort value.
+                if let Some(position) = remaining.iter().rposition(|at| authors[*at].1 == wanted) {
+                    ordered.push(authors[remaining[position]].0.clone());
+                    remaining.remove(position);
+                }
+            }
+            for position in remaining {
+                ordered.push(authors[position].0.clone());
+            }
+            (book, ordered)
+        })
+        .collect()
+}
+
+/// `strip_whitespaces` (`cps/string_helper.py`): trim spaces and zero-width characters.
+fn strip_whitespace(text: &str) -> String {
+    text.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}')
+    })
+    .to_owned()
+}
+
+/// Python's `list[start:stop]` for the letter index slice (`render_element_index`).
+fn py_slice(len: usize, start: i64, stop: i64) -> (usize, usize) {
+    let len_i = len as i64;
+    let norm = |value: i64| {
+        if value < 0 {
+            (len_i + value).max(0)
+        } else {
+            value.min(len_i)
+        }
+    };
+    let start = norm(start);
+    let stop = norm(stop);
+    if stop < start {
+        (start as usize, start as usize)
+    } else {
+        (start as usize, stop as usize)
+    }
+}
+
+fn element_page(
+    conn: &Connection,
+    feed: &Feed,
+    visibility: &str,
+    values: Vec<rusqlite::types::Value>,
+    per_page: i64,
+    offset: i64,
+    all_label: &str,
+) -> Render {
+    match feed {
+        Feed::BooksIndex => letters(
+            conn, visibility, values, "b.sort", "books b", per_page, offset, all_label,
+        ),
+        Feed::AuthorIndex => letters(
+            conn,
+            visibility,
+            values,
+            "a.sort",
+            "authors a JOIN books_authors_link l ON l.author = a.id JOIN books b ON b.id = l.book",
+            per_page,
+            offset,
+            all_label,
+        ),
+        Feed::CategoryIndex => letters(
+            conn,
+            visibility,
+            values,
+            "t.name",
+            "tags t JOIN books_tags_link l ON l.tag = t.id JOIN books b ON b.id = l.book",
+            per_page,
+            offset,
+            all_label,
+        ),
+        Feed::SeriesIndex => letters(
+            conn,
+            visibility,
+            values,
+            "s.sort",
+            "series s JOIN books_series_link l ON l.series = s.id JOIN books b ON b.id = l.book",
+            per_page,
+            offset,
+            all_label,
+        ),
+        Feed::AuthorLetter(letter) => entities(
+            conn,
+            visibility,
+            values,
+            letter,
+            "authors a",
+            "authors a JOIN books_authors_link l ON l.author = a.id JOIN books b ON b.id = l.book",
+            "l.author",
+            "a.sort",
+            per_page,
+            offset,
+            None,
+        ),
+        Feed::CategoryLetter(letter) => entities(
+            conn,
+            visibility,
+            values,
+            letter,
+            "tags t",
+            "tags t JOIN books_tags_link l ON l.tag = t.id JOIN books b ON b.id = l.book",
+            "l.tag",
+            "t.name",
+            per_page,
+            offset,
+            None,
+        ),
+        Feed::SeriesLetter(letter) => entities(
+            conn,
+            visibility,
+            values,
+            letter,
+            "series s",
+            "series s JOIN books_series_link l ON l.series = s.id JOIN books b ON b.id = l.book",
+            "l.series",
+            "s.sort",
+            per_page,
+            offset,
+            None,
+        ),
+        // No letter route: one page of every publisher linked to a visible book, paginated by the count of ALL
+        // publishers (Flask counts `db.Publishers` unfiltered).
+        Feed::PublisherIndex => entities(
+            conn,
+            visibility,
+            values,
+            "",
+            "publishers p",
+            "publishers p JOIN books_publishers_link l ON l.publisher = p.id JOIN books b ON b.id = l.book",
+            "l.publisher",
+            "p.sort",
+            per_page,
+            offset,
+            Some("publishers"),
+        ),
+        Feed::FormatsIndex => formats(conn, visibility, values),
+        _ => Err(Refuse(format!("no element feed for {feed:?}"))),
+    }
+}
+
+/// `render_element_index`: distinct first letters, with the "All" element first on the first page.
+#[allow(clippy::too_many_arguments)]
+fn letters(
+    conn: &Connection,
+    visibility: &str,
+    values: Vec<rusqlite::types::Value>,
+    column: &str,
+    from: &str,
+    per_page: i64,
+    offset: i64,
+    all_label: &str,
+) -> Render {
+    let expression = format!("UPPER(SUBSTR({column}, 1, 1))");
+    let sql = format!(
+        "SELECT {expression} FROM {from} WHERE 1 = 1{visibility} GROUP BY {expression} ORDER BY {expression}"
+    );
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("letters: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .map_err(|error| Refuse(format!("letters: {error}")))?;
+    let mut found: Vec<String> = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| Refuse(format!("letters: {error}")))?
+        .into_iter()
+        .flatten()
+        .collect();
+    let total = found.len() as i64 + 1;
+    let mut elements = Vec::new();
+    let mut shift = 0_i64;
+    if offset == 0 && !found.is_empty() {
+        elements.push(Element {
+            id: "00".to_owned(),
+            name: all_label.to_owned(),
+        });
+        shift = 1;
+    }
+    let (start, stop) = py_slice(found.len(), offset + shift - 1, offset + per_page - shift);
+    for letter in found.drain(start..stop) {
+        elements.push(Element {
+            name: letter.clone(),
+            id: letter,
+        });
+    }
+    Ok(Page::Elements {
+        elements,
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+        letters: true,
+    })
+}
+
+/// The entity lists behind a letter route (and the publisher index).
+#[allow(clippy::too_many_arguments)]
+fn entities(
+    conn: &Connection,
+    visibility: &str,
+    values: Vec<rusqlite::types::Value>,
+    letter: &str,
+    table: &str,
+    from: &str,
+    link_column: &str,
+    order: &str,
+    per_page: i64,
+    offset: i64,
+    total_table: Option<&str>,
+) -> Render {
+    let filter = if letter.is_empty() || letter == "00" {
+        "1 = 1".to_owned()
+    } else {
+        // The letter filters the entity's sort/name column, which is what `render_element_index` paginates.
+        format!(
+            "UPPER({}) LIKE ?",
+            order.split_whitespace().next().unwrap_or(order)
+        )
+    };
+    let mut values = values;
+    if !(letter.is_empty() || letter == "00") {
+        values.push(format!("{letter}%").into());
+    }
+    let alias = table.split_whitespace().last().unwrap_or("a");
+    let total: i64 = if let Some(total_table) = total_table {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {total_table}"), [], |row| {
+            row.get(0)
+        })
+        .map_err(|error| Refuse(format!("count: {error}")))?
+    } else {
+        let count_sql =
+            format!("SELECT COUNT(DISTINCT {link_column}) FROM {from} WHERE {filter}{visibility}");
+        conn.query_row(
+            &count_sql,
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )
+        .map_err(|error| Refuse(format!("count: {error}")))?
+    };
+    let sql = format!(
+        "SELECT {alias}.id, {alias}.name FROM {from} WHERE {filter}{visibility}
+         GROUP BY {link_column} ORDER BY {order} LIMIT ? OFFSET ?"
+    );
+    let mut params = values;
+    params.push(per_page.into());
+    params.push(offset.max(0).into());
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("elements: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            Ok(Element {
+                id: row.get::<_, i64>(0)?.to_string(),
+                name: row.get::<_, String>(1)?,
+            })
+        })
+        .map_err(|error| Refuse(format!("elements: {error}")))?;
+    let elements = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| Refuse(format!("elements: {error}")))?;
+    Ok(Page::Elements {
+        elements,
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+        letters: false,
+    })
+}
+
+/// `feed_formatindex`: every format with a visible book, all on one page (Flask paginates the header only).
+fn formats(conn: &Connection, visibility: &str, values: Vec<rusqlite::types::Value>) -> Render {
+    let sql = format!(
+        "SELECT d.format FROM data d JOIN books b ON b.id = d.book WHERE 1 = 1{visibility}
+         GROUP BY d.format ORDER BY d.format"
+    );
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("formats: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|error| Refuse(format!("formats: {error}")))?;
+    let elements: Vec<Element> = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| Refuse(format!("formats: {error}")))?
+        .into_iter()
+        .map(|format| Element {
+            id: format.clone(),
+            name: format,
+        })
+        .collect();
+    let total = elements.len() as i64;
+    Ok(Page::Elements {
+        elements,
+        pagination: Pagination::new(1, 30, total),
+        letters: false,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `Semantics of `feed.xml`'s header, byte for byte.
+fn feed_header(
+    ctx: &Ctx,
+    self_href: &str,
+    pagination: Option<&Pagination>,
+    page_base: Option<&str>,
+) -> String {
+    let mut out = String::with_capacity(4096);
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out.push_str("<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:dc=\"http://purl.org/dc/terms/\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n");
+    out.push_str("  <icon>/static/favicon.ico</icon>\n");
+    out.push_str(&format!("  <id>{FEED_ID}</id>\n"));
+    out.push_str(&format!("  <updated>{}</updated>\n", ctx.now));
+    out.push_str(&format!(
+        "  <link rel=\"self\"\n        href=\"{}\"\n        type=\"{ATOM_NAV}\"/>\n",
+        e(self_href)
+    ));
+    out.push_str(&format!(
+        "  <link rel=\"start\"\n        href=\"/opds\"\n        type=\"{ATOM_NAV}\"/>\n"
+    ));
+    out.push_str(&format!(
+        "  <link rel=\"up\"\n        href=\"/opds\"\n        type=\"{ATOM_NAV}\"/>\n"
+    ));
+    // Line 15 (`{% set page_base … %}`) always emits its newline; each pagination block leaves its `{% if %}` line's
+    // newline inside the body and its `{% endif %}` line's newline outside (Jinja runs with trim_blocks off).
+    out.push('\n');
+    let base = page_base.map_or_else(|| self_page_base(self_href), str::to_owned);
+    let blocks: [Option<String>; 3] = [
+        match pagination {
+            Some(pagination) if pagination.has_prev() => Some(format!(
+                "  <link rel=\"first\"\n        href=\"{}\"\n        type=\"{ATOM_NAV}\"/>\n",
+                e(&base)
+            )),
+            _ => None,
+        },
+        match pagination {
+            Some(pagination) if pagination.has_next() => Some(format!(
+                "  <link rel=\"next\"\n        title=\"{}\"\n        href=\"{}?offset={}\"\n        type=\"{ATOM_NAV}\"/>\n",
+                e(ctx.labels.get("Next")),
+                e(&base),
+                pagination.next_offset()
+            )),
+            _ => None,
+        },
+        match pagination {
+            Some(pagination) if pagination.has_prev() => Some(format!(
+                "  <link rel=\"previous\"\n        href=\"{}?offset={}\"\n        type=\"{ATOM_NAV}\"/>\n",
+                e(&base),
+                pagination.previous_offset()
+            )),
+            _ => None,
+        },
+    ];
+    for block in blocks {
+        if let Some(link) = block {
+            out.push('\n');
+            out.push_str(&link);
+        }
+        out.push('\n');
+    }
+    out.push_str("    <link rel=\"search\"\n      href=\"/opds/osd\"\n      type=\"application/opensearchdescription+xml\"/>\n");
+    out.push_str(&format!(
+        "  <link type=\"application/atom+xml\" rel=\"search\" title=\"{}\" href=\"/opds/search/{{searchTerms}}\" />\n",
+        e(ctx.labels.get("Search"))
+    ));
+    out.push_str(&format!("  <title>{}</title>\n", e(&ctx.settings.title)));
+    out.push_str("  <author>\n");
+    out.push_str(&format!("    <name>{}</name>\n", e(&ctx.settings.title)));
+    out.push_str("    <uri>https://github.com/janeczku/calibre-web</uri>\n");
+    out.push_str("  </author>\n");
+    out
+}
+
+fn self_page_base(self_href: &str) -> String {
+    self_href.split('?').next().unwrap_or(self_href).to_owned()
+}
+
+/// One `{% for %}`/`{% if %}` block of `feed.xml`: the literal before the tag, the body repeated per item, the
+/// `{% endfor %}`/`{% endif %}` line's leading spaces (part of the body) and its trailing spaces plus newline.
+fn block(prefix: &str, items: &[String], _endif_leading: &str, suffix: &str) -> String {
+    let mut out = String::from(prefix);
+    for item in items {
+        out.push_str(item);
+    }
+    out.push_str(suffix);
+    out
+}
+
+pub fn book_entry(book: &Book) -> String {
+    let mut out = String::with_capacity(1536);
+    out.push_str("\n  <entry>\n");
+    out.push_str(&format!("    <title>{}</title>\n", e(&book.title)));
+    out.push_str(&format!("    <id>urn:uuid:{}</id>\n", e(&book.uuid)));
+    out.push_str(&format!("    <updated>{}</updated>\n", book.updated));
+    let authors: Vec<String> = book
+        .authors
+        .iter()
+        .map(|author| {
+            format!(
+                "\n      <author>\n        <name>{}</name>\n      </author>\n    ",
+                e(author)
+            )
+        })
+        .collect();
+    out.push_str(&block("    ", &authors, "    ", "\n"));
+    let publisher: Vec<String> = book
+        .publisher
+        .iter()
+        .map(|publisher| {
+            format!(
+                "\n      <publisher>\n        <name>{}</name>\n      </publisher>\n    ",
+                e(publisher)
+            )
+        })
+        .collect();
+    out.push_str(&block("    ", &publisher, "    ", "\n"));
+    out.push_str(&format!("    <published>{}</published>\n", book.published));
+    let languages: Vec<String> = book
+        .languages
+        .iter()
+        .map(|code| {
+            format!(
+                "\n      <dcterms:language>{}</dcterms:language>\n    ",
+                e(code)
+            )
+        })
+        .collect();
+    out.push_str(&block("    ", &languages, "    ", "\n"));
+    let tags: Vec<String> = book
+        .tags
+        .iter()
+        .map(|tag| {
+            format!(
+                "\n    <category scheme=\"{BISAC}\"\n              term=\"{}\"\n              label=\"{}\"/>\n    ",
+                e(tag),
+                e(tag)
+            )
+        })
+        .collect();
+    out.push_str(&block("    ", &tags, "    ", "\n"));
+    out.push_str("    <content type=\"xhtml\"><div xmlns=\"http://www.w3.org/1999/xhtml\">\n");
+    let rating: Vec<String> = book
+        .rating
+        .iter()
+        .map(|rating| {
+            let stars = "\u{2605}".repeat((rating / 2).max(0) as usize);
+            format!("\n      RATING: {stars}<br/>\n    ")
+        })
+        .collect();
+    out.push_str(&block("    ", &rating, "    ", "\n"));
+    let tags_line: Vec<String> = if book.tags.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "\n    TAGS: {}<br/>\n    ",
+            book.tags
+                .iter()
+                .map(|tag| e(tag))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )]
+    };
+    out.push_str(&block("    ", &tags_line, "    ", "\n"));
+    let series: Vec<String> = book
+        .series
+        .iter()
+        .map(|series| {
+            format!(
+                "\n    SERIES: {} [{}]<br/>\n    ",
+                e(series),
+                format_float(book.series_index, 2)
+            )
+        })
+        .collect();
+    out.push_str(&block("    ", &series, "    ", "\n"));
+    out.push('\n');
+    // Line 78: no custom columns (the gate refuses them), so the block is empty.
+    out.push_str("    \n");
+    out.push('\n');
+    let comment: Vec<String> = book
+        .comment
+        .iter()
+        .map(|comment| format!("\n        <p>{}</p>\n    ", e(comment)))
+        .collect();
+    out.push_str(&block("    ", &comment, "    ", "\n"));
+    out.push_str("    </div></content>\n");
+    out.push_str(&format!(
+        "    <link type=\"image/jpeg\" href=\"/opds/cover/{}\" rel=\"http://opds-spec.org/image\"/>\n",
+        book.id
+    ));
+    out.push_str(&format!(
+        "    <link type=\"image/jpeg\" href=\"/opds/cover/{}\" rel=\"http://opds-spec.org/image/thumbnail\"/>\n",
+        book.id
+    ));
+    let formats: Vec<String> = book
+        .formats
+        .iter()
+        .map(|(format, size)| {
+            let lower = format.to_lowercase();
+            format!(
+                "\n    <link rel=\"http://opds-spec.org/acquisition\" href=\"/opds/download/{}/{}/\"\n          length=\"{size}\" title=\"{}\" mtime=\"{}\" type=\"{}\"/>\n    ",
+                book.id,
+                e(&lower),
+                e(format),
+                book.updated,
+                mime::for_format(&lower)
+            )
+        })
+        .collect();
+    out.push_str(&block("    ", &formats, "    ", "\n"));
+    out.push_str("  </entry>\n  ");
+    out
+}
+
+/// `formatfloat(value, decimals)`: a fixed-point number whose all-zero fraction is dropped.
+pub fn format_float(value: Option<f64>, decimals: usize) -> String {
+    // `if not value: return value` prints Python's `0.0`/`None` through Jinja's `str()`.
+    let Some(value) = value else {
+        return "None".to_owned();
+    };
+    if value == 0.0 {
+        return "0.0".to_owned();
+    }
+    let formatted = format!("{value:.decimals$}");
+    let zeros = "0".repeat(decimals);
+    if formatted.ends_with(&format!(".{zeros}")) {
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    } else {
+        formatted
+    }
+}
+
+/// `request.path`: the path as werkzeug decodes it (`/opds/books/letter/%22` → `/opds/books/letter/"`).
+pub fn percent_decode(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' && at + 2 < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(high), Some(low)) = (hex(bytes[at + 1]), hex(bytes[at + 2])) {
+                out.push(((high << 4) | low) as u8);
+                at += 3;
+                continue;
+            }
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// werkzeug's `UnicodeConverter.to_url`: `quote(str(value), safe="!$&'()*+,/:;=@")` (UTF-8, upper-case escapes).
+pub fn werkzeug_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'.' | b'-' | b'~')
+            || b"!$&'()*+,/:;=@".contains(&byte);
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// `{% for entry in listelements %}`: an author/publisher/category/series index row.
+pub fn list_entry(element: &Element, folder: &str) -> String {
+    let url = format!("/opds/{folder}/{}", e(&werkzeug_quote(&element.id)));
+    format!(
+        "\n  <entry>\n    \n    <title>{}</title>\n    \n    <id>{url}</id>\n    <link rel=\"subsection\" type=\"{ATOM_FEED}\" href=\"{url}\"/>\n  </entry>\n  ",
+        e(&element.name)
+    )
+}
+
+/// `{% for entry in letterelements %}`: one letter of a letter index.
+pub fn letter_entry(element: &Element, folder: &str) -> String {
+    let url = format!("/opds/{folder}/{}", e(&werkzeug_quote(&element.id)));
+    format!(
+        "\n  <entry>\n    <title>{}</title>\n    <id>{url}</id>\n    <link rel=\"subsection\" type=\"{ATOM_FEED}\" href=\"{url}\"/>\n  </entry>\n  ",
+        e(&element.name)
+    )
+}
+
+fn json_response(body: String) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/opds+json"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Accept, Cookie"));
+    response
+}
+
+fn atom_response(body: String) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/atom+xml; charset=utf-8"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    response
+}
+
+async fn serve(
+    state: Arc<AppState>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+    feed: Feed,
+) -> Response {
+    let path = request_path(&uri.0);
+    let proxy = |state: Arc<AppState>, method: Method, headers: HeaderMap| {
+        let path = path.clone();
+        async move { opds_guard::forward(state, &path, method, headers).await }
+    };
+    if !matches!(method, Method::GET | Method::HEAD) {
+        return proxy(state, method, headers).await;
+    }
+    let Some(offset) = offset_of(&uri.0) else {
+        return proxy(state, method, headers).await;
+    };
+    let Some(ctx) = gate(&state, &headers, &feed).await else {
+        return proxy(state, method, headers).await;
+    };
+    if let Feed::Search(term) = &feed
+        && term.is_empty()
+    {
+        // `/opds/search` without a path: Flask's 302 to the path form.
+        if uri.0.path() == "/opds/search" {
+            return redirect_response(&search_location(&uri.0));
+        }
+        // `/opds/search/`: no route in Flask (404).
+        return proxy(state, method, headers).await;
+    }
+    let metadata_db = ctx.settings.metadata_db();
+    let app_db = state.app_db.clone();
+    let access = ctx.access.clone();
+    let per_page = ctx.settings.books_per_page;
+    let task = feed.clone();
+    let all_label = ctx.labels.get("All").to_owned();
+    let search_term = match &feed {
+        Feed::Search(term) => Some(term.clone()),
+        _ => None,
+    };
+    let built = tokio::task::spawn_blocking(move || match search_term {
+        Some(term) => {
+            let conn = settings::open_read_only(&metadata_db)
+                .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
+            let (visibility, values) = crate::library::visibility_clause(
+                &access.language,
+                &access.denied,
+                &access.allowed,
+            );
+            search_page(&conn, &app_db, &visibility, values, per_page, offset, &term)
+        }
+        None => build(&metadata_db, &task, &access, per_page, offset, &all_label),
+    })
+    .await;
+    let page = match built {
+        Ok(Ok(page)) => page,
+        Ok(Err(Refuse(reason))) => {
+            tracing::warn!("opds {path}: {reason}; asking Flask");
+            return proxy(state, method, headers).await;
+        }
+        Err(error) => {
+            tracing::error!("opds {path}: task failed: {error}");
+            return proxy(state, method, headers).await;
+        }
+    };
+    // `request.full_path`: the path, a `?` and the raw query (a `?` even when the query is empty).
+    let self_href = format!(
+        "{}?{}",
+        percent_decode(uri.0.path()),
+        uri.0.query().unwrap_or("")
+    );
+    let origin = origin_of(&headers);
+    if wants_json(&headers)
+        && let Some(body) = json_feed(&ctx, &feed, &page, &self_href, &origin)
+    {
+        return json_response(body);
+    }
+    match render(&ctx, &feed, &page, &self_href) {
+        Some(body) => atom_response(body),
+        None => proxy(state, method, headers).await,
+    }
+}
+
+fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String> {
+    match page {
+        Page::Root => Some(render_root(ctx)),
+        Page::Osd => Some(render_osd(ctx)),
+        Page::Books { books, pagination } => {
+            let mut out = feed_header(ctx, self_href, Some(pagination), None);
+            out.push('\n');
+            if books.is_empty() {
+                // `{% if entries and entries[0] %}` false: its own line only.
+                out.push_str("  \n");
+            } else {
+                out.push_str("  \n");
+                out.push_str("  ");
+                for book in books {
+                    out.push_str(&book_entry(book));
+                }
+                out.push('\n');
+                out.push_str("  \n");
+            }
+            // Both list loops are empty on a book feed; each still emits its `{% for %}` line's spaces and newline.
+            out.push_str("  \n");
+            out.push_str("  \n");
+            out.push_str("</feed>");
+            Some(out)
+        }
+        Page::Search {
+            books,
+            pagination,
+            link_query,
+        } => {
+            let mut out = feed_header(ctx, self_href, Some(pagination), Some(link_query));
+            out.push('\n');
+            if books.is_empty() {
+                out.push_str("  \n");
+            } else {
+                out.push_str("  \n");
+                out.push_str("  ");
+                for book in books {
+                    out.push_str(&book_entry(book));
+                }
+                out.push('\n');
+                out.push_str("  \n");
+            }
+            out.push_str("  \n");
+            out.push_str("  \n");
+            out.push_str("</feed>");
+            Some(out)
+        }
+        Page::Elements {
+            elements,
+            pagination,
+            letters,
+        } => {
+            let folder = match feed {
+                Feed::BooksIndex | Feed::BooksLetter(_) => "books",
+                Feed::AuthorIndex | Feed::AuthorLetter(_) | Feed::AuthorDataset(_) => "author",
+                Feed::PublisherIndex | Feed::PublisherDataset(_) => "publisher",
+                Feed::CategoryIndex | Feed::CategoryLetter(_) | Feed::CategoryDataset(_) => {
+                    "category"
+                }
+                Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => "series",
+                Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
+                _ => return None,
+            };
+            let mut out = feed_header(ctx, self_href, Some(pagination), None);
+            out.push('\n');
+            out.push_str("  \n");
+            if *letters {
+                out.push_str("  \n");
+                out.push_str("  ");
+                for element in elements {
+                    out.push_str(&letter_entry(element, &format!("{folder}/letter")));
+                }
+                out.push('\n');
+            } else {
+                out.push_str("  ");
+                for element in elements {
+                    out.push_str(&list_entry(element, folder));
+                }
+                out.push('\n');
+                out.push_str("  \n");
+            }
+            out.push_str("</feed>");
+            Some(out)
+        }
+    }
+}
+
+async fn search_redirect(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::Search(String::new())).await
+}
+
+async fn search_feed(
+    State(state): State<Arc<AppState>>,
+    Path(query): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    // Flask decodes `RAW_URI` after `/opds/search/` with `unquote_plus` (a `+` is a space) and strips it.
+    let _ = query;
+    let raw = percent_decode_plus(uri.0.path());
+    let term = raw
+        .split_once("/opds/search/")
+        .map_or_else(String::new, |(_, rest)| rest.to_owned());
+    serve(state, uri, method, headers, Feed::Search(term)).await
+}
+
+/// `urllib.parse.unquote_plus`: `%XX` first, then `+` as a space.
+pub fn percent_decode_plus(text: &str) -> String {
+    percent_decode(&text.replace('+', " "))
+}
+
+/// `feed_normal_search`: a 302 to the path form, `offset` carried over (default 0).
+fn search_location(uri: &axum::http::Uri) -> String {
+    let mut term = String::new();
+    let mut offset = "0".to_owned();
+    for pair in uri.query().unwrap_or("").split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match name {
+            "query" => term = percent_decode_plus(value).trim().to_owned(),
+            "offset" => offset = value.to_owned(),
+            _ => {}
+        }
+    }
+    format!("/opds/search/{}?offset={offset}", werkzeug_quote(&term))
+}
+
+/// werkzeug's `redirect()` body: the target appears (escaped) in the link and as its text.
+fn redirect_response(location: &str) -> Response {
+    let escaped = e(location);
+    let body = format!(
+        "<!doctype html>\n<html lang=en>\n<title>Redirecting...</title>\n<h1>Redirecting...</h1>\n<p>You should be redirected automatically to the target URL: <a href=\"{escaped}\">{escaped}</a>. If not, click the link.\n"
+    );
+    let mut response = (StatusCode::FOUND, body).into_response();
+    response.headers_mut().insert(
+        header::LOCATION,
+        HeaderValue::from_str(location).unwrap_or_else(|_| HeaderValue::from_static("/opds")),
+    );
+    response
+}
+
+fn register_lower(conn: &Connection) -> rusqlite::Result<()> {
+    // `calibre_db.create_functions` replaces SQLite's ASCII-only `lower` with Python's `str.lower`, so the search's
+    // `lower(...) LIKE lower(...)` folds non-ASCII letters too.
+    conn.create_scalar_function(
+        "lower",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let text = context.get_raw(0).as_str_or_null()?;
+            Ok(text.map(str::to_lowercase))
+        },
+    )
+}
+
+/// `_fts_match_expression`: an FTS5 MATCH expression, or `None` when the term cannot be prefiltered.
+fn fts_expression(term: &str) -> Option<String> {
+    if term.contains('%') || term.contains('_') || term.chars().any(|c| (c as u32) < 32) {
+        return None;
+    }
+    let words: Vec<&str> = term
+        .split([',', ' '])
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() || words.iter().any(|word| word.chars().count() < 3) {
+        return None;
+    }
+    Some(
+        words
+            .iter()
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// `_fts_prefilter` against the index Flask keeps in `app.db`, without the rebuild: a stale index is `None` here and
+/// the next Flask request refreshes it.
+fn fts_ids(conn: &Connection, app_db: &FsPath, term: &str) -> Option<Vec<i64>> {
+    let expression = fts_expression(term)?;
+    let fingerprint: String = conn
+        .query_row(
+            "SELECT COUNT(*) || '|' || COALESCE(MAX(last_modified), '') FROM books",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let index = settings::open_read_only(app_db).ok()?;
+    let stored: Option<String> = index
+        .query_row(
+            "SELECT fingerprint FROM books_fts_meta WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    if stored.as_deref() != Some(fingerprint.as_str()) {
+        return None;
+    }
+    let mut statement = index
+        .prepare("SELECT rowid FROM books_fts WHERE books_fts MATCH ?1")
+        .ok()?;
+    let rows = statement
+        .query_map([expression], |row| row.get::<_, i64>(0))
+        .ok()?;
+    let ids: Vec<i64> = rows.filter_map(Result::ok).collect();
+    let count = conn
+        .query_row("SELECT COUNT(*) FROM books", [], |row| row.get::<_, i64>(0))
+        .ok()?;
+    if !ids.is_empty() && ids.len() as i64 * 2 > count {
+        return None;
+    }
+    Some(ids)
+}
+
+/// `search_query` + `get_search_results` for the guest: LIKE over title, tags, series, publishers and all author words,
+/// narrowed by the trigram index when it is usable, ordered by `books.sort`.
+fn search_page(
+    conn: &Connection,
+    app_db: &FsPath,
+    visibility: &str,
+    values: Vec<rusqlite::types::Value>,
+    per_page: i64,
+    offset: i64,
+    term: &str,
+) -> Render {
+    register_lower(conn).map_err(|error| Refuse(format!("lower(): {error}")))?;
+    let term = strip_whitespace(term).to_lowercase();
+    let candidates = fts_ids(conn, app_db, &term);
+    if candidates.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Page::Search {
+            books: Vec::new(),
+            pagination: Pagination::new(offset / per_page + 1, per_page, 1),
+            link_query: format!("/opds/search/{}", werkzeug_quote(&term)),
+        });
+    }
+    let like = format!("%{term}%");
+    let mut params: Vec<rusqlite::types::Value> = values;
+    let mut filter = String::from(
+        " AND (EXISTS (SELECT 1 FROM books_tags_link l JOIN tags t ON t.id = l.tag WHERE l.book = b.id AND lower(t.name) LIKE ?) \
+           OR EXISTS (SELECT 1 FROM books_series_link l JOIN series s ON s.id = l.series WHERE l.book = b.id AND lower(s.name) LIKE ?) \
+           OR EXISTS (SELECT 1 FROM books_authors_link l JOIN authors a ON a.id = l.author WHERE l.book = b.id",
+    );
+    params.push(like.clone().into());
+    params.push(like.clone().into());
+    for word in term.split([',', ' ']).filter(|word| !word.is_empty()) {
+        filter.push_str(" AND lower(a.name) LIKE ?");
+        params.push(format!("%{word}%").into());
+    }
+    filter.push_str(
+        ")\
+           OR EXISTS (SELECT 1 FROM books_publishers_link l JOIN publishers p ON p.id = l.publisher WHERE l.book = b.id AND lower(p.name) LIKE ?) \
+           OR lower(b.title) LIKE ?)",
+    );
+    params.push(like.clone().into());
+    params.push(like.into());
+    if let Some(ids) = &candidates {
+        filter.push_str(&format!(" AND b.id IN ({})", in_list(ids)));
+        params.extend(ids.iter().map(|id| (*id).into()));
+    }
+    let sql = format!(
+        "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
+                b.series_index, COALESCE(b.author_sort, '')
+         FROM books b WHERE 1 = 1{visibility}{filter}
+         ORDER BY b.sort LIMIT ?",
+    );
+    let window = offset.max(0) + per_page + 1;
+    params.push(window.into());
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("search: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<f64>>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|error| Refuse(format!("search: {error}")))?;
+    let mut fetched = Vec::new();
+    for row in rows {
+        let (id, title, uuid, last_modified, pubdate, series_index, author_sort) =
+            row.map_err(|error| Refuse(format!("search: {error}")))?;
+        let updated = atom_time(last_modified.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: last_modified {last_modified:?}")))?;
+        let published = atom_time(pubdate.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: pubdate {pubdate:?}")))?;
+        fetched.push(Book {
+            id,
+            title,
+            uuid,
+            updated,
+            published,
+            author_sort,
+            series_index,
+            ..Book::default()
+        });
+    }
+    // `get_search_results`: one extra row tells whether more follow; the total is then an estimate.
+    let has_more = fetched.len() as i64 > offset.max(0) + per_page;
+    let total = if has_more {
+        offset.max(0) + per_page + 1
+    } else {
+        fetched.len() as i64
+    };
+    let start = (offset.max(0) as usize).min(fetched.len());
+    let end = (start + per_page as usize).min(fetched.len());
+    let mut books: Vec<Book> = fetched.drain(start..end).collect();
+    if !books.is_empty() {
+        let ids: Vec<i64> = books.iter().map(|book| book.id).collect();
+        fill_relationships(conn, &mut books, &ids)?;
+    }
+    Ok(Page::Search {
+        books,
+        pagination: Pagination::new(offset / per_page + 1, per_page, total.max(1)),
+        link_query: format!("/opds/search/{}", werkzeug_quote(&term)),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// OPDS 2.0 (`application/opds+json`), content-negotiated on the same URLs
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `application/opds+json` beats the Atom type in the `Accept` header. A bare `*/*` (or no header) keeps Atom, the
+/// format this catalog has always served. Parameters and `q=0` are honoured the way a client means them.
+pub fn wants_json(headers: &HeaderMap) -> bool {
+    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    match (
+        media_score(accept, "application/opds+json"),
+        media_score(accept, "application/atom+xml"),
+    ) {
+        (Some(json), Some(atom)) => json > atom,
+        (Some(json), None) => json > 0.0,
+        _ => false,
+    }
+}
+
+fn media_score(accept: &str, target: &str) -> Option<f64> {
+    let (want_type, want_subtype) = target.split_once('/')?;
+    let mut best: Option<f64> = None;
+    for item in accept.split(',') {
+        let mut pieces = item.split(';');
+        let range = pieces.next().unwrap_or("").trim();
+        let (range_type, range_subtype) = match range.split_once('/') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let mut quality = 1.0;
+        for parameter in pieces {
+            let (name, value) = parameter.split_once('=').unwrap_or((parameter, ""));
+            if name.trim().eq_ignore_ascii_case("q") {
+                match value.trim().parse::<f64>() {
+                    Ok(q) if (0.0..=1.0).contains(&q) => quality = q,
+                    _ => {
+                        quality = 0.0;
+                    }
+                }
+            }
+        }
+        let matches = (range_type == "*" || range_type.eq_ignore_ascii_case(want_type))
+            && (range_subtype == "*" || range_subtype.eq_ignore_ascii_case(want_subtype));
+        if matches && quality > 0.0 {
+            best = Some(best.map_or(quality, |current: f64| current.max(quality)));
+        }
+    }
+    best
+}
+
+/// `rel` of a free download: the OPDS 1.x `open-access` alias of the spec's `download`, which the published
+/// publication schema's enum lists and `download` itself does not.
+pub const OPDS_OPEN_ACCESS: &str = "http://opds-spec.org/acquisition/open-access";
+
+/// Calibre stores ISO 639-2/T (`ind`); Readium metadata wants a BCP47 tag. The codes this library uses map to their
+/// 639-1 twin; anything else keeps Calibre's code (a valid 639-2 code, not a fabricated tag).
+pub fn language_tag(code: &str) -> &str {
+    match code {
+        "ind" => "id",
+        "eng" => "en",
+        "msa" => "ms",
+        "jav" => "jv",
+        "sun" => "su",
+        "nld" => "nl",
+        "ara" => "ar",
+        "deu" => "de",
+        "fra" => "fr",
+        "ita" => "it",
+        "spa" => "es",
+        other => other,
+    }
+}
+
+fn rfc3339(atom: &str) -> String {
+    atom.replace("+00:00", "Z")
+}
+
+fn origin_of(headers: &HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|v| *v == "http" || *v == "https")
+        .unwrap_or("http");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    format!("{scheme}://{host}")
+}
+
+fn absolute(origin: &str, href: &str) -> String {
+    format!("{origin}{href}")
+}
+
+struct Json<'a> {
+    ctx: &'a Ctx,
+    origin: &'a str,
+    self_href: &'a str,
+    page_base: &'a str,
+    pagination: &'a Pagination,
+}
+
+impl Json<'_> {
+    fn links(&self) -> Vec<serde_json::Value> {
+        let mut links = vec![
+            serde_json::json!({"rel": "self", "href": absolute(self.origin, self.self_href), "type": "application/opds+json"}),
+            serde_json::json!({"rel": "start", "href": absolute(self.origin, "/opds"), "type": "application/opds+json"}),
+            serde_json::json!({"rel": "up", "href": absolute(self.origin, "/opds"), "type": "application/opds+json"}),
+            serde_json::json!({
+                "rel": "search",
+                "href": absolute(self.origin, "/opds/search{?query}"),
+                "type": "application/opds+json",
+                "templated": true
+            }),
+        ];
+        let pagination = self.pagination;
+        if pagination.total > 0 {
+            if pagination.has_prev() {
+                links.push(serde_json::json!({
+                    "rel": ["first", "previous"],
+                    "href": format!("{}{}?offset={}", self.origin, self.page_base, pagination.previous_offset()),
+                    "type": "application/opds+json"
+                }));
+            } else {
+                links.push(serde_json::json!({
+                    "rel": "first",
+                    "href": format!("{}{}?offset=0", self.origin, self.page_base),
+                    "type": "application/opds+json"
+                }));
+            }
+            if pagination.has_next() {
+                links.push(serde_json::json!({
+                    "rel": "next",
+                    "href": format!("{}{}?offset={}", self.origin, self.page_base, pagination.next_offset()),
+                    "type": "application/opds+json"
+                }));
+            }
+            let pages = pagination.pages().max(1);
+            links.push(serde_json::json!({
+                "rel": "last",
+                "href": format!("{}{}?offset={}", self.origin, self.page_base, (pages - 1) * pagination.per_page),
+                "type": "application/opds+json"
+            }));
+        }
+        links
+    }
+
+    fn metadata(&self, title: &str) -> serde_json::Value {
+        serde_json::json!({
+            "title": title,
+            "modified": rfc3339(&self.ctx.now),
+            "numberOfItems": self.pagination.total,
+            "itemsPerPage": self.pagination.per_page,
+            "currentPage": self.pagination.page
+        })
+    }
+
+    fn publication(&self, book: &Book) -> serde_json::Value {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert("@type".into(), "http://schema.org/Book".into());
+        metadata.insert(
+            "identifier".into(),
+            format!("urn:uuid:{}", book.uuid).into(),
+        );
+        metadata.insert("title".into(), book.title.clone().into());
+        let authors: Vec<serde_json::Value> = book
+            .authors
+            .iter()
+            .map(|name| serde_json::json!({"name": name}))
+            .collect();
+        match authors.len() {
+            0 => {}
+            1 => {
+                metadata.insert("author".into(), authors[0].clone());
+            }
+            _ => {
+                metadata.insert("author".into(), authors.into());
+            }
+        }
+        if let Some(publisher) = &book.publisher {
+            metadata.insert("publisher".into(), publisher.clone().into());
+        }
+        if let Some(language) = book.languages.first() {
+            metadata.insert("language".into(), language_tag(language).into());
+        }
+        metadata.insert("modified".into(), rfc3339(&book.updated).into());
+        metadata.insert("published".into(), rfc3339(&book.published).into());
+        if !book.tags.is_empty() {
+            metadata.insert("subject".into(), book.tags.clone().into());
+        }
+        if let Some(series) = &book.series {
+            let mut belongs = serde_json::Map::new();
+            let mut entry = serde_json::json!({"name": series});
+            if let Some(position) = book.series_index
+                && let Some(object) = entry.as_object_mut()
+            {
+                object.insert("position".into(), position.into());
+            }
+            belongs.insert("series".into(), entry);
+            metadata.insert("belongsTo".into(), belongs.into());
+        }
+        if let Some(comment) = &book.comment {
+            metadata.insert("description".into(), comment.clone().into());
+        }
+        let mut links = Vec::new();
+        for (format, _size) in &book.formats {
+            let lower = format.to_lowercase();
+            links.push(serde_json::json!({
+                "rel": OPDS_OPEN_ACCESS,
+                "href": absolute(self.origin, &format!("/opds/download/{}/{}/", book.id, lower)),
+                "type": mime::for_format(&lower)
+            }));
+        }
+        if links.is_empty() {
+            links.push(serde_json::json!({
+                "rel": OPDS_OPEN_ACCESS,
+                "href": absolute(self.origin, &format!("/opds/download/{}/pdf/", book.id)),
+                "type": "application/pdf"
+            }));
+        }
+        serde_json::json!({
+            "metadata": metadata,
+            "links": links,
+            "images": [{"href": absolute(self.origin, &format!("/opds/cover/{}", book.id)), "type": "image/jpeg"}]
+        })
+    }
+
+    fn navigation(&self, items: Vec<serde_json::Value>) -> serde_json::Value {
+        serde_json::json!({"metadata": self.metadata(&self.metadata_title()), "links": self.links(), "navigation": items})
+    }
+
+    fn metadata_title(&self) -> String {
+        self.ctx.settings.title.clone()
+    }
+}
+
+/// The OPDS 2.0 document for a page, or `None` when the URL has no 2.0 form (`/opds/osd`).
+pub fn json_feed(
+    ctx: &Ctx,
+    feed: &Feed,
+    page: &Page,
+    self_href: &str,
+    origin: &str,
+) -> Option<String> {
+    let base = self_href.split('?').next().unwrap_or(self_href).to_owned();
+    match page {
+        Page::Osd => None,
+        Page::Root => {
+            let json = Json {
+                ctx,
+                origin,
+                self_href,
+                page_base: "/opds",
+                pagination: &Pagination::new(1, 1, 0),
+            };
+            let view = ctx.access.sidebar_view;
+            let mut items = vec![];
+            let link = |title: &str, href: &str, items: &mut Vec<serde_json::Value>| {
+                items.push(serde_json::json!({
+                    "href": absolute(origin, href),
+                    "title": title,
+                    "type": "application/opds+json"
+                }));
+            };
+            link(
+                ctx.labels.get("Alphabetical Books"),
+                "/opds/books",
+                &mut items,
+            );
+            if view & SIDEBAR_HOT != 0 {
+                link(ctx.labels.get("Hot Books"), "/opds/hot", &mut items);
+            }
+            if view & SIDEBAR_BEST_RATED != 0 {
+                link(ctx.labels.get("Top Rated Books"), "/opds/rated", &mut items);
+            }
+            link(
+                ctx.labels.get("Recently added Books"),
+                "/opds/new",
+                &mut items,
+            );
+            if view & SIDEBAR_RANDOM != 0 {
+                link(ctx.labels.get("Random Books"), "/opds/discover", &mut items);
+            }
+            if view & SIDEBAR_AUTHOR != 0 {
+                link(ctx.labels.get("Authors"), "/opds/author", &mut items);
+            }
+            if view & SIDEBAR_PUBLISHER != 0 {
+                link(ctx.labels.get("Publishers"), "/opds/publisher", &mut items);
+            }
+            if view & SIDEBAR_CATEGORY != 0 {
+                link(ctx.labels.get("Categories"), "/opds/category", &mut items);
+            }
+            if view & SIDEBAR_SERIES != 0 {
+                link(ctx.labels.get("Series"), "/opds/series", &mut items);
+            }
+            if view & SIDEBAR_FORMAT != 0 {
+                link(ctx.labels.get("File formats"), "/opds/formats", &mut items);
+            }
+            Some(json.navigation(items).to_string())
+        }
+        Page::Books { books, pagination } => {
+            let json = Json {
+                ctx,
+                origin,
+                self_href,
+                page_base: &base,
+                pagination,
+            };
+            let publications: Vec<serde_json::Value> =
+                books.iter().map(|book| json.publication(book)).collect();
+            // An empty `publications` array is outside the schema (it needs one non-empty collection): point back at the
+            // catalog root instead.
+            let body = if publications.is_empty() {
+                serde_json::json!({
+                    "metadata": json.metadata(&ctx.settings.title),
+                    "links": json.links(),
+                    "navigation": [{
+                        "href": absolute(origin, "/opds"),
+                        "title": ctx.settings.title,
+                        "type": "application/opds+json"
+                    }]
+                })
+            } else {
+                serde_json::json!({
+                    "metadata": json.metadata(&ctx.settings.title),
+                    "links": json.links(),
+                    "publications": publications
+                })
+            };
+            Some(body.to_string())
+        }
+        Page::Search {
+            books,
+            pagination,
+            link_query,
+        } => {
+            let json = Json {
+                ctx,
+                origin,
+                self_href,
+                page_base: link_query,
+                pagination,
+            };
+            let publications: Vec<serde_json::Value> =
+                books.iter().map(|book| json.publication(book)).collect();
+            // A feed must contain a non-empty `publications` or `navigation` collection; with no hit, the search link
+            // is the one useful thing to offer.
+            let body = if publications.is_empty() {
+                serde_json::json!({
+                    "metadata": json.metadata(&ctx.settings.title),
+                    "links": json.links(),
+                    "navigation": [{
+                        "href": absolute(origin, "/opds/search{?query}"),
+                        "title": ctx.labels.get("Search"),
+                        "type": "application/opds+json",
+                        "templated": true
+                    }]
+                })
+            } else {
+                serde_json::json!({
+                    "metadata": json.metadata(&ctx.settings.title),
+                    "links": json.links(),
+                    "publications": publications
+                })
+            };
+            Some(body.to_string())
+        }
+        Page::Elements {
+            elements,
+            pagination,
+            letters,
+        } => {
+            let folder = match feed {
+                Feed::BooksIndex | Feed::BooksLetter(_) => "books",
+                Feed::AuthorIndex | Feed::AuthorLetter(_) | Feed::AuthorDataset(_) => "author",
+                Feed::PublisherIndex | Feed::PublisherDataset(_) => "publisher",
+                Feed::CategoryIndex | Feed::CategoryLetter(_) | Feed::CategoryDataset(_) => {
+                    "category"
+                }
+                Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => "series",
+                Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
+                _ => return None,
+            };
+            let json = Json {
+                ctx,
+                origin,
+                self_href,
+                page_base: &base,
+                pagination,
+            };
+            let url_folder = if *letters {
+                format!("{folder}/letter")
+            } else {
+                folder.to_owned()
+            };
+            let items: Vec<serde_json::Value> = elements
+                .iter()
+                .map(|element| {
+                    serde_json::json!({
+                        "href": absolute(origin, &format!("/opds/{url_folder}/{}", werkzeug_quote(&element.id))),
+                        "title": element.name,
+                        "type": "application/opds+json"
+                    })
+                })
+                .collect();
+            Some(json.navigation(items).to_string())
+        }
+    }
+}
+
+fn render_root(ctx: &Ctx) -> String {
+    let title = e(&ctx.settings.title);
+    let mut out = String::with_capacity(4096);
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n");
+    out.push_str("  <icon>/static/favicon.ico</icon>\n");
+    out.push_str(&format!("  <id>{FEED_ID}</id>\n"));
+    out.push_str(&format!("  <updated>{}</updated>\n", ctx.now));
+    out.push_str("  <link rel=\"self\" href=\"/opds\" type=\"application/atom+xml;profile=opds-catalog;kind=navigation\"/>\n");
+    out.push_str(&format!(
+        "  <link rel=\"start\" title=\"{}\" href=\"/opds\"\n        type=\"application/atom+xml;profile=opds-catalog;kind=navigation\"/>\n",
+        e(ctx.labels.get("Start"))
+    ));
+    out.push_str("  <link rel=\"search\"\n      href=\"/opds/osd\"\n      type=\"application/opensearchdescription+xml\"/>\n");
+    out.push_str(&format!(
+        "  <link type=\"application/atom+xml\" rel=\"search\" title=\"{}\" href=\"/opds/search/{{searchTerms}}\" />\n",
+        e(ctx.labels.get("Search"))
+    ));
+    out.push_str(&format!("  <title>{title}</title>\n  <author>\n    <name>{title}</name>\n    <uri>https://github.com/janeczku/calibre-web</uri>\n  </author>\n"));
+    // Lines 18-24: the one unconditional entry.
+    out.push_str(&format!(
+        "  <entry>\n    <title>{}</title>\n    <link href=\"/opds/books\" type=\"{ATOM_FEED}\"/>\n    <id>/opds/books</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n",
+        e(ctx.labels.get("Alphabetical Books")),
+        ctx.now,
+        e(ctx.labels.get("Books sorted alphabetically"))
+    ));
+    let view = ctx.access.sidebar_view;
+    // (bit, text before `{% if %}`, text after the entry and before `{% endif %}` = the endif line's leading
+    // spaces, text after `{% endif %}`, the entry, shown). Jinja emits every line's literal text, so a skipped block
+    // leaves its prefix and suffix on one line and the endif line's leading spaces belong to the body.
+    struct Block {
+        prefix: &'static str,
+        endif_leading: &'static str,
+        suffix: &'static str,
+        entry: Option<(&'static str, &'static str, &'static str)>,
+        shown: bool,
+    }
+    let blocks = [
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "  \n",
+            entry: Some((
+                "Hot Books",
+                "Popular publications from this catalog based on Downloads.",
+                "/opds/hot",
+            )),
+            shown: view & SIDEBAR_HOT != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: Some((
+                "Top Rated Books",
+                "Popular publications from this catalog based on Rating.",
+                "/opds/rated",
+            )),
+            shown: view & SIDEBAR_BEST_RATED != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: Some(("Recently added Books", "The latest Books", "/opds/new")),
+            shown: true,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "  \n",
+            entry: Some(("Random Books", "Show Random Books", "/opds/discover")),
+            shown: view & SIDEBAR_RANDOM != 0,
+        },
+        // `SIDEBAR_READ_AND_UNREAD and not current_user.is_anonymous`: never for the guest, which is all Rust serves.
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: None,
+            shown: false,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: Some(("Authors", "Books ordered by Author", "/opds/author")),
+            shown: view & SIDEBAR_AUTHOR != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            // Line 87 of `index.xml` indents this `<entry>` by three spaces.
+            entry: Some((
+                "Publishers",
+                "Books ordered by publisher",
+                "/opds/publisher",
+            )),
+            shown: view & SIDEBAR_PUBLISHER != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: Some(("Categories", "Books ordered by category", "/opds/category")),
+            shown: view & SIDEBAR_CATEGORY != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: Some(("Series", "Books ordered by series", "/opds/series")),
+            shown: view & SIDEBAR_SERIES != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: Some(("Languages", "Books ordered by Languages", "/opds/language")),
+            shown: view & SIDEBAR_LANGUAGE != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: "  ",
+            suffix: "\n",
+            entry: Some(("Ratings", "Books ordered by Rating", "/opds/ratings")),
+            shown: view & SIDEBAR_RATING != 0,
+        },
+        Block {
+            prefix: "  ",
+            endif_leading: " ",
+            suffix: "\n",
+            entry: Some((
+                "File formats",
+                "Books ordered by file formats",
+                "/opds/formats",
+            )),
+            shown: view & SIDEBAR_FORMAT != 0,
+        },
+    ];
+    for block in blocks {
+        out.push_str(block.prefix);
+        if let (true, Some((label, content, href))) = (block.shown, block.entry) {
+            let indent = if href == "/opds/publisher" {
+                "   "
+            } else {
+                "  "
+            };
+            out.push_str(&format!(
+                "\n{indent}<entry>\n    <title>{}</title>\n    <link href=\"{href}\" type=\"{ATOM_FEED}\"/>\n    <id>{href}</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n",
+                e(ctx.labels.get(label)),
+                ctx.now,
+                e(ctx.labels.get(content))
+            ));
+        }
+        if block.shown {
+            out.push_str(block.endif_leading);
+        }
+        out.push_str(block.suffix);
+    }
+    // Lines 140-148: the shelf entry (`g.allow_anonymous`, which the gate requires); its link has two spaces and its
+    // body starts with the two spaces that end the `{% if %}` line.
+    out.push_str(&format!(
+        "   \n  <entry>\n    <title>{}</title>\n    <link  href=\"/opds/shelfindex\" type=\"{ATOM_FEED}\"/>\n    <id>/opds/shelfindex</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n  \n</feed>",
+        e(ctx.labels.get("Shelves")),
+        ctx.now,
+        e(ctx.labels.get("Books organized in shelves"))
+    ));
+    out
+}
+
+fn render_osd(ctx: &Ctx) -> String {
+    let title = e(&ctx.settings.title);
+    format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\">\n",
+            "   <LongName>{title}</LongName>\n",
+            "   <ShortName>{title}</ShortName>\n",
+            "   <Description>{description}</Description>\n",
+            "   <Developer>Janeczku</Developer>\n",
+            "   <Contact>https://github.com/janeczku/calibre-web</Contact>\n",
+            "   <Url type=\"text/html\"\n        template=\"/opds/search/{{searchTerms}}\"/>\n",
+            "   <Url type=\"application/atom+xml\"\n        template=\"/opds/search?query={{searchTerms}}\"/>\n",
+            "   <SyndicationRight>open</SyndicationRight>\n",
+            "   <Language>en-EN</Language>\n",
+            "   <OutputEncoding>UTF-8</OutputEncoding>\n",
+            "   <InputEncoding>UTF-8</InputEncoding>\n",
+            "</OpenSearchDescription>"
+        ),
+        title = title,
+        description = e(ctx
+            .labels
+            .get("Indonesian rare books, zine, and open access ebook archive"))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Catalog, Pagination, atom_time, format_float, fts_expression, language_tag, media_score,
+        percent_decode, percent_decode_plus, py_slice, wants_json, werkzeug_quote,
+    };
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    fn accepts(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    #[test]
+    fn opds_json_wins_only_when_the_client_ranks_it_first() {
+        assert!(wants_json(&accepts(
+            "application/opds+json;q=1.0, application/atom+xml;profile=opds-catalog;q=0.9, */*;q=0.3"
+        )));
+        assert!(wants_json(&accepts("application/opds+json")));
+        assert!(!wants_json(&accepts("*/*")));
+        assert!(!wants_json(&accepts(
+            "application/atom+xml;profile=opds-catalog;q=1.0, application/opds+json;q=0.5"
+        )));
+        assert!(!wants_json(&accepts("application/opds+json;q=0")));
+        assert_eq!(
+            media_score("application/*;q=0.4", "application/opds+json"),
+            Some(0.4)
+        );
+        assert_eq!(media_score("text/html", "application/opds+json"), None);
+    }
+
+    #[test]
+    fn the_fts_expression_matches_flasks_rules() {
+        assert_eq!(
+            fts_expression("buku sekolah").as_deref(),
+            Some("\"buku\" \"sekolah\"")
+        );
+        assert!(fts_expression("100%").is_none());
+        assert!(fts_expression("a_b").is_none());
+        assert!(
+            fts_expression("ab").is_none(),
+            "trigram needs three characters"
+        );
+        assert_eq!(
+            fts_expression("buku,sekolah").as_deref(),
+            Some("\"buku\" \"sekolah\"")
+        );
+        assert_eq!(
+            fts_expression("say \"hi\"").as_deref(),
+            Some("\"say\" \"\"\"hi\"\"\"")
+        );
+        assert!(fts_expression("a\u{1}b").is_none());
+    }
+
+    #[test]
+    fn atom_timestamps_and_float_formatting_follow_flask() {
+        assert_eq!(
+            atom_time(Some("2026-11-29 15:15:20.155143+00:00")).as_deref(),
+            Some("2026-11-29T15:15:20+00:00")
+        );
+        assert!(atom_time(Some("not a date")).is_none());
+        assert!(atom_time(None).is_none());
+        assert_eq!(format_float(Some(4.0), 2), "4");
+        assert_eq!(format_float(Some(4.5), 2), "4.50");
+        assert_eq!(format_float(Some(1.25), 2), "1.25");
+        assert_eq!(format_float(Some(0.0), 2), "0.0");
+        assert_eq!(format_float(None, 2), "None");
+    }
+
+    #[test]
+    fn paths_and_letters_are_quoted_like_werkzeug() {
+        assert_eq!(werkzeug_quote("A"), "A");
+        assert_eq!(werkzeug_quote("\""), "%22");
+        assert_eq!(werkzeug_quote("#"), "%23");
+        assert_eq!(werkzeug_quote("a b"), "a%20b");
+        assert_eq!(werkzeug_quote("&'()*+,/:;=@"), "&'()*+,/:;=@");
+        assert_eq!(
+            percent_decode("/opds/books/letter/%22"),
+            "/opds/books/letter/\""
+        );
+        assert_eq!(percent_decode_plus("buku+sekolah"), "buku sekolah");
+    }
+
+    #[test]
+    fn pagination_follows_the_flask_object() {
+        let pagination = Pagination::new(2, 30, 61);
+        assert!(pagination.has_prev());
+        assert!(pagination.has_next());
+        assert_eq!(pagination.next_offset(), 60);
+        assert_eq!(pagination.previous_offset(), 0);
+        assert!(Pagination::new(1, 30, 60).has_next(), "page 2 of 60 exists");
+        assert!(!Pagination::new(1, 30, 30).has_next());
+        assert!(!Pagination::new(1, 30, 0).has_next());
+        assert_eq!(py_slice(5, 0, 3), (0, 3));
+        assert_eq!(py_slice(5, 3, 9), (3, 5));
+        assert_eq!(py_slice(5, 9, 12), (5, 5));
+        assert_eq!(py_slice(5, -1, 3), (4, 4));
+    }
+
+    #[test]
+    fn language_tags_map_calibre_codes() {
+        assert_eq!(language_tag("ind"), "id");
+        assert_eq!(language_tag("msa"), "ms");
+        assert_eq!(
+            language_tag("rus"),
+            "rus",
+            "an unmapped code is kept, never invented"
+        );
+    }
+
+    #[test]
+    fn a_gettext_catalog_is_read_from_both_byte_orders() {
+        fn mo(entries: &[(&str, &str)], little: bool) -> Vec<u8> {
+            let header_size = 28;
+            let data_start = header_size + entries.len() * 16;
+            let mut original_table = Vec::new();
+            let mut translated_table = Vec::new();
+            let mut payload = Vec::new();
+            for (id, text) in entries {
+                let id_offset = data_start + payload.len();
+                payload.extend_from_slice(id.as_bytes());
+                payload.push(0);
+                let text_offset = data_start + payload.len();
+                payload.extend_from_slice(text.as_bytes());
+                payload.push(0);
+                let (id_length, text_length) = (id.len(), text.len());
+                for (table, length, offset) in [
+                    (&mut original_table, id_length, id_offset),
+                    (&mut translated_table, text_length, text_offset),
+                ] {
+                    let word = |v: u32| {
+                        if little {
+                            v.to_le_bytes()
+                        } else {
+                            v.to_be_bytes()
+                        }
+                    };
+                    table.extend_from_slice(&word(length as u32));
+                    table.extend_from_slice(&word(offset as u32));
+                }
+            }
+            let mut out = Vec::new();
+            let word = |v: u32| {
+                if little {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                }
+            };
+            let originals_offset = header_size;
+            let translations_offset = originals_offset + original_table.len();
+            out.extend_from_slice(&if little {
+                [0xde, 0x12, 0x04, 0x95]
+            } else {
+                [0x95, 0x04, 0x12, 0xde]
+            });
+            // magic, revision, nstrings, originals offset, translations offset, hash size, hash offset
+            for value in [
+                0,
+                entries.len() as u32,
+                originals_offset as u32,
+                translations_offset as u32,
+                0,
+                0,
+            ] {
+                out.extend_from_slice(&word(value));
+            }
+            out.extend_from_slice(&original_table);
+            out.extend_from_slice(&translated_table);
+            out.extend_from_slice(&payload);
+            out
+        }
+        for little in [true, false] {
+            let data = mo(&[("Next", "Selanjutnya"), ("Search", "Telusuri")], little);
+            let catalog = Catalog::parse(&data).expect("parses");
+            assert_eq!(
+                catalog.messages.get("Next").map(String::as_str),
+                Some("Selanjutnya")
+            );
+            assert_eq!(catalog.messages.get("Missing").map(String::as_str), None);
+        }
+        assert!(Catalog::parse(b"not a catalog").is_none());
+    }
+}

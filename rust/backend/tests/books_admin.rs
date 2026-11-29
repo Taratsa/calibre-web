@@ -81,10 +81,11 @@ fn fixture() -> Fixture {
             config_trustedhosts TEXT, config_calibre_web_title TEXT, config_anonbrowse INTEGER,
             config_restricted_column INTEGER, config_allow_reverse_proxy_header_login INTEGER,
             config_reverse_proxy_login_header_name TEXT, config_login_type INTEGER,
-            config_remote_login INTEGER, mail_server TEXT);
+            config_remote_login INTEGER, mail_server TEXT, config_books_per_page INTEGER);
          CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password TEXT, role INTEGER,
             default_language TEXT, denied_tags TEXT, allowed_tags TEXT,
-            twofa_secret TEXT, twofa_last_step INTEGER, twofa_recovery TEXT, twofa_enabled_at TEXT);
+            twofa_secret TEXT, twofa_last_step INTEGER, twofa_recovery TEXT, twofa_enabled_at TEXT,
+            sidebar_view INTEGER, locale TEXT);
          CREATE TABLE user_session (id INTEGER PRIMARY KEY, user_id INTEGER, session_key VARCHAR,
             random VARCHAR, expiry INTEGER);
          CREATE TABLE archived_book (id INTEGER PRIMARY KEY, user_id INTEGER, book_id INTEGER, is_archived BOOLEAN, last_modified DATETIME);
@@ -95,13 +96,13 @@ fn fixture() -> Fixture {
             resource_type VARCHAR(64) NOT NULL, resource_id VARCHAR, details VARCHAR, ip_address VARCHAR,
             created DATETIME);
          CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB);
-         INSERT INTO settings VALUES (0, 0, 0, '', '', '{library}', 0, '', 'https://stats.example', 'Pustaka', 1, 0, 0, '', 0, 0, 'mail.example.org');
+         INSERT INTO settings VALUES (0, 0, 0, '', '', '{library}', 0, '', 'https://stats.example', 'Pustaka', 1, 0, 0, '', 0, 0, 'mail.example.org', 30);
          INSERT INTO flask_settings (flask_session_key) VALUES (x'{key}');
-         INSERT INTO user VALUES (1, 'adminzxc', 'a@example.org', '{hash}', 479, 'all', '', '', NULL, NULL, NULL, NULL);
-         INSERT INTO user VALUES (4, 'hermes', 'h@example.org', '{hash}', 260, 'all', '', '', NULL, NULL, NULL, NULL);
-         INSERT INTO user VALUES (2, 'Guest', '', '', 290, 'id', '', '', NULL, NULL, NULL, NULL);
-         INSERT INTO user VALUES (6, 'plain', 'p@example.org', '{hash}', 2, 'id', '', '', NULL, NULL, NULL, NULL);
-         INSERT INTO user VALUES (7, 'editor', 'e@example.org', '{hash}', 8, 'all', '', '', NULL, NULL, NULL, NULL);",
+         INSERT INTO user VALUES (1, 'adminzxc', 'a@example.org', '{hash}', 479, 'all', '', '', NULL, NULL, NULL, NULL, 0, '');
+         INSERT INTO user VALUES (4, 'hermes', 'h@example.org', '{hash}', 260, 'all', '', '', NULL, NULL, NULL, NULL, 0, '');
+         INSERT INTO user VALUES (2, 'Guest', '', '', 290, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');
+         INSERT INTO user VALUES (6, 'plain', 'p@example.org', '{hash}', 2, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');
+         INSERT INTO user VALUES (7, 'editor', 'e@example.org', '{hash}', 8, 'all', '', '', NULL, NULL, NULL, NULL, 0, '');",
         library = library.display(),
         key = hex::encode(KEY),
         hash = PASSWORD_HASH,

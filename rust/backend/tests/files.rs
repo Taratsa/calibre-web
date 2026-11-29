@@ -62,8 +62,8 @@ fn fixture(embed_metadata: bool) -> Fixture {
             config_trustedhosts TEXT, config_calibre_web_title TEXT, config_anonbrowse INTEGER,
             config_restricted_column INTEGER, config_allow_reverse_proxy_header_login INTEGER,
             config_reverse_proxy_login_header_name TEXT, config_login_type INTEGER,
-            config_remote_login INTEGER, mail_server TEXT);
-         CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT, role INTEGER, default_language TEXT, denied_tags TEXT, allowed_tags TEXT);
+            config_remote_login INTEGER, mail_server TEXT, config_books_per_page INTEGER);
+         CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT, role INTEGER, default_language TEXT, denied_tags TEXT, allowed_tags TEXT, sidebar_view INTEGER, locale TEXT);
          CREATE TABLE downloads (id INTEGER NOT NULL, book_id INTEGER, user_id INTEGER,
             hit_count INTEGER NOT NULL DEFAULT 1, last_hit DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
             PRIMARY KEY (id), FOREIGN KEY(user_id) REFERENCES user (id));
@@ -75,7 +75,7 @@ fn fixture(embed_metadata: bool) -> Fixture {
     )
     .unwrap();
     app.execute(
-        "INSERT INTO settings VALUES (0, ?1, 0, '/nonexistent-binaries', '', ?2, 0, '', 'https://stats.example', 'Fixture', 1, 0, 0, '', 0, 0, '')",
+        "INSERT INTO settings VALUES (0, ?1, 0, '/nonexistent-binaries', '', ?2, 0, '', 'https://stats.example', 'Fixture', 1, 0, 0, '', 0, 0, '', 30)",
         rusqlite::params![embed_metadata as i64, library.to_str().unwrap()],
     )
     .unwrap();
@@ -85,7 +85,7 @@ fn fixture(embed_metadata: bool) -> Fixture {
     )
     .unwrap();
     app.execute(
-        "INSERT INTO user VALUES (0, '__anonymous__', 0, 'all', '', ''), (1, 'Guest', 34, 'all', '', '')",
+        "INSERT INTO user VALUES (0, '__anonymous__', 0, 'all', '', '', 0, ''), (1, 'Guest', 34, 'all', '', '', 0, '')",
         [],
     )
     .unwrap();
@@ -1941,6 +1941,65 @@ async fn opds_download_leaves_identity_and_failures_to_flask_without_counting() 
     let (status, _, _) = opds(&f, "/opds/download/7/pdf/", &[("range", "bytes=9999-")]).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(hits(&f).is_empty(), "nothing may be counted");
+}
+
+#[tokio::test]
+async fn opds_covers_are_the_original_jpeg_whatever_the_client_accepts() {
+    let f = fixture(false);
+    // Flask's `feed_get_cover` calls `get_book_cover(book_id)`: no resolution and no WebP negotiation, so a client that
+    // accepts WebP still gets `cover.jpg` (the same `/cover/7` answers WebP).
+    for uri in [
+        "/opds/cover/7",
+        "/opds/thumb_240_240/7",
+        "/opds/cover_240_240/7",
+        "/opds/cover_90_90/7",
+    ] {
+        for accept in [None, Some("image/webp,*/*"), Some("image/*")] {
+            let (status, headers, body) = fetch_image(&f, uri, accept, "GET").await;
+            assert_eq!(status, StatusCode::OK, "{uri} {accept:?}");
+            assert_eq!(body, b"jpeg-fixture", "{uri} {accept:?}");
+            assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg", "{uri}");
+            assert_eq!(
+                headers[header::CONTENT_DISPOSITION],
+                "inline; filename=cover.jpg"
+            );
+            assert_eq!(headers[header::CACHE_CONTROL], "no-cache", "{uri}");
+            assert_eq!(headers[header::VARY], "Cookie", "{uri}");
+        }
+    }
+    let (status, headers, body) = fetch_image(&f, "/opds/cover/7", None, "HEAD").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_LENGTH], "12");
+    assert!(body.is_empty());
+    // an unknown book is Flask's generic cover
+    let (status, _, body) = fetch_image(&f, "/opds/cover/99", None, "GET").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"generic");
+}
+
+#[tokio::test]
+async fn opds_cover_leaves_identity_and_odd_ids_to_flask() {
+    let f = fixture(false);
+    // a coverless book's card is only served once Flask has rendered it for this format: the OPDS route asks for the
+    // original JPEG card (1020 px), which the fixture has
+    let (status, headers, body) = fetch_image(&f, "/opds/cover/8", Some("image/webp"), "GET").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"card-1020-jpeg");
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    for uri in ["/opds/cover/abc", "/opds/cover/-1", "/opds/cover/7.5"] {
+        let (status, _, _) = fetch_image(&f, uri, None, "GET").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{uri} must proxy");
+    }
+    for extra in [("cookie", "session=abc"), ("authorization", "Basic eDp5")] {
+        let request = Request::builder()
+            .uri("/opds/cover/7")
+            .header(header::HOST, "pustaka.example")
+            .header(extra.0, extra.1)
+            .body(Body::empty())
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{extra:?}");
+    }
 }
 
 /// A stand-in `calibredb` that writes `EXPORTED` where the real one would put the book.

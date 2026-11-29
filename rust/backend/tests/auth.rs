@@ -48,10 +48,11 @@ fn fixture(hermes_twofa_secret: Option<&str>) -> Fixture {
             config_trustedhosts TEXT, config_calibre_web_title TEXT, config_anonbrowse INTEGER,
             config_restricted_column INTEGER, config_allow_reverse_proxy_header_login INTEGER,
             config_reverse_proxy_login_header_name TEXT, config_login_type INTEGER,
-            config_remote_login INTEGER, mail_server TEXT);
+            config_remote_login INTEGER, mail_server TEXT, config_books_per_page INTEGER);
          CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password TEXT, role INTEGER,
             default_language TEXT, denied_tags TEXT, allowed_tags TEXT,
-            twofa_secret TEXT, twofa_last_step INTEGER, twofa_recovery TEXT, twofa_enabled_at TEXT);
+            twofa_secret TEXT, twofa_last_step INTEGER, twofa_recovery TEXT, twofa_enabled_at TEXT,
+            sidebar_view INTEGER, locale TEXT);
          CREATE TABLE user_session (id INTEGER PRIMARY KEY, user_id INTEGER, session_key VARCHAR,
             random VARCHAR, expiry INTEGER);
          CREATE TABLE archived_book (id INTEGER PRIMARY KEY, user_id INTEGER, book_id INTEGER, is_archived INTEGER);
@@ -60,11 +61,11 @@ fn fixture(hermes_twofa_secret: Option<&str>) -> Fixture {
             resource_type VARCHAR(64) NOT NULL, resource_id VARCHAR, details VARCHAR, ip_address VARCHAR,
             created DATETIME);
          CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB);
-         INSERT INTO settings VALUES (0, 0, 0, '', '', '/library', 0, '', 'https://stats.example', 'Pustaka', 1, 0, 0, '', 0, 0, 'mail.example.org');
+         INSERT INTO settings VALUES (0, 0, 0, '', '', '/library', 0, '', 'https://stats.example', 'Pustaka', 1, 0, 0, '', 0, 0, 'mail.example.org', 30);
          INSERT INTO flask_settings (flask_session_key) VALUES (x'{key}');
-         INSERT INTO user VALUES (1, 'adminzxc', 'a@example.org', '{hash}', 479, 'id', '', '', NULL, NULL, NULL, NULL);
-         INSERT INTO user VALUES (4, 'hermes', 'h@example.org', '{hash}', 260, 'id', '', '', NULL, NULL, NULL, NULL);
-         INSERT INTO user VALUES (2, 'Guest', '', '', 290, 'id', '', '', NULL, NULL, NULL, NULL);",
+         INSERT INTO user VALUES (1, 'adminzxc', 'a@example.org', '{hash}', 479, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');
+         INSERT INTO user VALUES (4, 'hermes', 'h@example.org', '{hash}', 260, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');
+         INSERT INTO user VALUES (2, 'Guest', '', '', 290, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');",
         key = hex::encode(KEY),
         hash = PASSWORD_HASH,
     ))
@@ -484,6 +485,43 @@ async fn opds_basic_auth_is_refused_for_an_account_with_2fa_and_proxied_otherwis
         .unwrap();
     let response = f.app.clone().oneshot(wrong).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+/// The routes Rust answers itself reach Flask only through the guard: a Basic-auth request for an account with 2FA is
+/// refused on a cover and on a download too, not proxied to Flask (where it would open a session past the second factor).
+#[tokio::test]
+async fn opds_covers_and_downloads_refuse_basic_auth_for_an_account_with_2fa() {
+    let f = fixture(Some("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));
+    let basic = |user: &str| {
+        format!(
+            "Basic {}",
+            taratsa_backend::session::base64_encode(format!("{user}:correct horse").as_bytes())
+        )
+    };
+    for path in [
+        "/opds/cover/7",
+        "/opds/thumb_240_240/7",
+        "/opds/cover_240_240/7",
+        "/opds/cover_90_90/7",
+        "/opds/cover/abc",
+        "/opds/download/7/pdf/",
+    ] {
+        for (user, expected) in [
+            ("hermes", StatusCode::FORBIDDEN),
+            // no second factor: handed to Flask unchanged (the closed proxy port answers 502 here)
+            ("adminzxc", StatusCode::BAD_GATEWAY),
+        ] {
+            let request = Request::builder()
+                .uri(path)
+                .header(header::HOST, "pustaka.example")
+                .header(header::USER_AGENT, "Moon+Reader")
+                .header(header::AUTHORIZATION, basic(user))
+                .body(Body::empty())
+                .unwrap();
+            let response = f.app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected, "{path} as {user}");
+        }
+    }
 }
 
 #[tokio::test]
