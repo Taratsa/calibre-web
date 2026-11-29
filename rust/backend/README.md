@@ -27,7 +27,9 @@ backend answers. Nothing moves until its Rust version has been compared against 
 | `/opds/download/<id>/<fmt>/` | `src/opds_download.rs` | anonymous guest only: streams the file (a fresh `calibredb export` when metadata embedding is on, through `src/export.rs`, so it is Calibre's own export), counts the download for user 0; cookies, `Authorization`, Kobo, `kepub`, 404s, 416 and a locked library go to Flask. Live (Caddy `@rust_download`, `@rust_paths`) |
 | `/login`, `/login/2fa` | `src/login.rs`, `src/auth_page.rs` | the password step (Flask-WTF CSRF, Turnstile, werkzeug scrypt) and the second step (TOTP or a recovery code); mints Flask's `session`/`remember_token` cookies and the `user_session` row; LDAP/OAuth and `forgot` proxy to Flask |
 | `/me/2fa[/start|/confirm|/disable]` | `src/twofa.rs` | enrolment (QR + secret), the one-time recovery codes, and disabling with a current code; `src/secretbox.rs` seals the secret with the app's `.key` |
-| `/opds`, `/opds/*` | `src/opds_guard.rs` | answers nothing: refuses Basic auth for an account with 2FA enabled (403), proxies every other request to Flask |
+| `/opds`, `/opds/`, `/opds/{osd,new,books,books/letter/<x>,author[…],publisher[…],category[…],series[…],formats[…],search…}` | `src/opds.rs` | the OPDS 1.2 Atom feeds for the anonymous guest, byte-identical to Flask on 50 real URLs in both shipped locales; OPDS 2.0 (`application/opds+json`) when the client ranks it above Atom. Identity, custom columns, restricted/Drive libraries and the unported feeds go to Flask through `src/opds_guard.rs` |
+| `/opds/cover/<id>`, `/opds/thumb_240_240/<id>`, `/opds/cover_240_240/<id>`, `/opds/cover_90_90/<id>` | `src/cover.rs` | Flask's `get_book_cover(book_id)` shape: the original JPEG, no `Accept` negotiation, no resolution; same visibility and fallbacks as `/cover` |
+| `/opds/*` (the rest) | `src/opds_guard.rs` | refuses Basic auth for an account with 2FA enabled (403) and proxies to Flask |
 | `/static/<path>` | `src/static_files.rs` | GET/HEAD of an existing plain file under `cps/static`: werkzeug's ETag, `Last-Modified`, `no-cache`, 304 and single-range 206; a miss, odd path, symlink out, unknown type, other method, 412 or 416 goes to Flask |
 
 ### `/admin/books/bulk` and `/api/webhook/upload`
@@ -88,6 +90,37 @@ answers it like `/cover/<book id>`. If such rows ever appear, `Settings.series_t
 Flask again, so a generated series thumbnail is never bypassed. Checked against live Flask for all 23 series plus an
 unknown id at original/`og`/`sm`/`md`/`lg`/unknown resolution, WebP and JPEG (288 requests): status, headers and body
 identical, as are HEAD, `Range` and `If-None-Match`. The route is NOT yet sent to Rust by Caddy.
+
+### OPDS feeds and 2.0 (`src/opds.rs`, written 2026-11-29)
+
+The feeds are a transcription of `cps/opds.py` and `cps/templates/{feed,index,osd}.xml`: the same Atom skeleton (feed
+id, `updated`, self/start/up/search/pagination links), the same per-book entry body (authors in `author_sort` order,
+publisher, Dublin Core language, BISAC categories, TAGS/SERIES/RATING lines, comment, cover and acquisition links) and
+the same Jinja white space, which is why a comparison on the live library is byte-for-byte equal rather than merely
+equivalent. The gettext strings come from the app's own catalogs (`cps/translations/<locale>/LC_MESSAGES/messages.mo`,
+read with a small MO reader), so the Indonesian feed is identical too. Flask's renderer escapes with MarkupSafe and
+quotes path segments with werkzeug's `UnicodeConverter`, both reproduced here.
+
+The guard is `opds::gate`: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google Drive, a
+restricted column, any custom column (its value is printed in every entry) or an identity with archived books leaves the
+request to Flask, as does a locale outside `en`/`id` and every feed that is not ported (`/opds/hot` deletes rows,
+`/opds/discover` is random, `/opds/{readbooks,unreadbooks,shelfindex}` are per-user, `/opds/stats`, `/opds/language`,
+`/opds/ratings`, and the four 404s a guest's sidebar produces). Every fallback goes through `opds_guard::forward`, which
+keeps the 2FA refusal for Basic auth; `opds_download` and the OPDS cover route use the same door.
+
+`/opds/search/<q>` is `search_query` + `get_search_results`: LIKE over title, every author word, tags, series and
+publishers, ordered by `books.sort`, narrowed by the trigram FTS index Flask keeps in `app.db` (read-only here; a stale
+fingerprint means the request goes to Flask, which rebuilds it). The window and total follow Flask's `limit+1`
+estimate. Warm latency: ~15 ms against Flask's ~220 ms on the same box.
+
+OPDS 2.0 is content negotiation on the same URLs: when `Accept` ranks `application/opds+json` above
+`application/atom+xml` (a bare `*/*` stays Atom), the same page is rendered as an OPDS 2.0 catalog (navigation for
+index/letter/entity feeds, `publications` for book and search feeds, Readium metadata with `identifier`, BCP47
+`language`, `modified`, `subject`, `belongsTo.series`, `images` and an acquisition link with
+`http://opds-spec.org/acquisition/open-access` - the spec's `download` relation is missing from the published
+publication schema's enum). Every JSON feed validates against `specs.opds.io/schema/feed.schema.json`; an empty result
+has no `publications` item to show, so it offers the search link as `navigation` instead (the schema requires one
+non-empty collection).
 
 ### `/static/<path>` (LIVE since 2026-11-27 ~18:29 WIB)
 

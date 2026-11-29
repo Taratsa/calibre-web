@@ -176,6 +176,45 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 - Supports pagination (next/previous links)
 - Supports OpenSearch
 - Conforms to OPDS 1.2 specification
+- OPDS 2.0 (`application/opds+json`) is served by Rust through content negotiation on the same URLs (see "OPDS in Rust")
+
+### OPDS in Rust (2026-11-29, written: deploy pending)
+- `rust/backend/src/opds.rs` serves the anonymous guest's feeds: `/opds`, `/opds/`, `/opds/osd`, `/opds/new`,
+  `/opds/books[?offset]`, `/opds/books/letter/<x>`, `/opds/author[?offset]`, `/opds/author/letter/<x>`,
+  `/opds/author/<id>`, `/opds/publisher`, `/opds/publisher/<id>`, `/opds/category[+letter]`, `/opds/category/<id>`,
+  `/opds/series[+letter]`, `/opds/series/<id>`, `/opds/formats`, `/opds/formats/<fmt>` and `/opds/search…`; the four
+  `/opds/cover…` aliases go through `cover.rs` (Flask's `get_book_cover(book_id)`: always the original JPEG, no `Accept`
+  negotiation). Everything else under `/opds/` stays on Flask through `opds_guard.rs`, which keeps the 2FA refusal.
+- **Byte parity, not just equivalence**: the Atom output copies the templates' Jinja white space (block tags at column 0,
+  `trim_blocks` off), MarkupSafe escaping and werkzeug path quoting; gettext strings come from the app's own catalogs
+  (`messages.mo`, read by a small MO parser, `en`/`id` only; any other negotiated locale goes to Flask). Compared
+  against live Flask on 50 URLs (root, osd, new + offsets, letters incl. `%22`/`%23`, author/publisher/category/series/
+  formats indexes and datasets, covers, proxied feeds), 0 body or status differences, with and without
+  `Accept-Language: id-…`. On the search feed: same bytes on 16 queries (multi-word, wildcards, `+`, quotes, empty).
+- The guest gate (`opds::gate`) refuses: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google
+  Drive, a restricted column, **any custom column** (Flask prints it in every entry), a guest with archived books, a
+  locale outside `en`/`id`, and the feeds not ported (`hot` deletes download rows, `discover` is random,
+  `readbooks`/`unreadbooks`/`shelfindex` are per-user, `stats`, `language`, `ratings`). A failed query or an odd offset
+  (`?offset=abc`, Flask 500) goes to Flask too.
+- **Search** ports `search_query` + `get_search_results`: LIKE over title, every author word, tags, series, publishers,
+  ordered by `books.sort`, with `limit+1` total estimate. It reads Flask's trigram index (`books_fts` in `app.db`)
+  read-only and only when `books_fts_meta.fingerprint` matches `COUNT(*)|MAX(last_modified)`; a stale index means the
+  request goes to Flask, which rebuilds it (Rust never writes `app.db` for this). A Rust `lower()` (Unicode, like
+  `create_functions`' `lcase`) is registered on the metadata connection. Warm: ~15 ms vs Flask ~220 ms.
+- **OPDS 2.0** answers the same URLs when `Accept` ranks `application/opds+json` above `application/atom+xml` (a bare
+  `*/*` stays Atom): `navigation` for index/letter/entity feeds, `publications` for book and search feeds, Readium
+  metadata (`@type` Book, `identifier` urn:uuid, `author`, `language` as BCP47 via the 11-code Calibre map,
+  `modified`/`published` in RFC3339, `subject`, `belongsTo.series`, `description`), `images` and an acquisition link
+  with `http://opds-spec.org/acquisition/open-access` (the spec's short `download` relation is absent from the published
+  schema's enum). Pagination is `numberOfItems`/`itemsPerPage`/`currentPage` plus first/previous/next/last links. Every
+  Rust JSON feed validated with ajv against `specs.opds.io/schema/feed.schema.json` (and the Readium graph it
+  references). An empty result has no publication to list, so the feed offers the templated search link as `navigation`
+  (the schema requires one non-empty collection). `/opds/osd` has no 2.0 form and stays Atom.
+- Capability limits (documented, not worked around): `/opds/hot`, `/opds/rated`, `/opds/discover` are not ported even for
+  a guest whose sidebar shows them, and a guest with the language/rating/series sidebar bits set still gets Flask's
+  feeds for those URLs. OPDS 2.0 is Rust-only output: Flask never produced it, so there is no parity baseline.
+- The production Caddyfile already sends `/opds /opds/*` to Rust first with Flask as failover (its comment there still
+  says "OPDS feeds and downloads stay Flask's" — stale, update on the next Caddy edit).
 
 ## Search
 
