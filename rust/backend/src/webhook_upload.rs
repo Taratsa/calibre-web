@@ -14,7 +14,8 @@ use crate::bookedit::title_regex;
 use crate::meta::{self, UNKNOWN_AUTHOR};
 use crate::{AppState, authdb, authors, filename, session, settings};
 use axum::Router;
-use axum::extract::{Multipart, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -22,11 +23,15 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
-
 const ROLE_UPLOAD: i64 = 1 << 2;
 
+/// Flask compatibility limit for the webhook body, including multipart framing. Axum's default is only a few MiB.
+const MAX_UPLOAD_BYTES: usize = 180 * 1024 * 1024;
+
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/webhook/upload", post(upload))
+    Router::new()
+        .route("/api/webhook/upload", post(upload))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -457,7 +462,7 @@ async fn upload(
         return failure(StatusCode::FORBIDDEN, "Upload permission required");
     }
     // The bot posts one file in `file`; Flask rejects anything but PDF and EPUB.
-    let mut uploaded: Option<(String, Vec<u8>)> = None;
+    let mut uploaded: Option<(String, Bytes)> = None;
     loop {
         match form.next_field().await {
             Ok(Some(field)) => {
@@ -466,7 +471,7 @@ async fn upload(
                 }
                 let name = field.file_name().unwrap_or("").to_owned();
                 match field.bytes().await {
-                    Ok(bytes) => uploaded = Some((name, bytes.to_vec())),
+                    Ok(bytes) => uploaded = Some((name, bytes)),
                     Err(error) => {
                         return failure(
                             StatusCode::BAD_REQUEST,
@@ -507,7 +512,7 @@ async fn upload(
         crate::random::hex(8),
         extension
     ));
-    if let Err(error) = std::fs::write(&temporary, &bytes) {
+    if let Err(error) = std::fs::write(&temporary, bytes) {
         return failure(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("cannot store the upload: {error}"),

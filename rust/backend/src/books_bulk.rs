@@ -1,10 +1,8 @@
-//! Bulk actions of the book manager: tick rows, then archive, unarchive or set one field directly or after a confirm
-//! step. Port of `bulk_preview` / `bulk_run` in `cps/editbooks.py`.
+//! Bulk actions of the book manager, ported from `cps/editbooks.py`.
 //!
-//! Left to Flask on purpose: read/unread (they create Kobo reading-state rows), merge and delete. Those cascade into
-//! state only Flask holds (the debounced duplicate-index scan, the thumbnail task queue, shelves, the Kobo tables), so
-//! each of them is proxied with the request untouched until the task worker itself is ported. A bare POST can never
-//! change data here: `set` refuses without `confirm=yes`.
+//! Rust handles archive/unarchive, set, delete and merge. Read/unread remain Flask-owned because they mutate Kobo
+//! reading-state tables. Set, delete and merge require confirmation; merge copies only missing formats, then deletes
+//! each source through the shared delete path.
 
 use crate::bookedit::Field;
 use crate::books_admin::{
@@ -179,10 +177,10 @@ pub async fn preview(
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
     let action = value_of(&form, "action").to_owned();
-    if matches!(action.as_str(), "merge" | "delete") {
+    if action == "delete" {
         return flask(&state, "/admin/books/bulk/preview", headers, body).await;
     }
-    if action != "set" {
+    if !matches!(action.as_str(), "set" | "merge") {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let l = editor.locale;
@@ -191,6 +189,18 @@ pub async fn preview(
     };
     if books.is_empty() {
         return message(l, "error", select_one(l));
+    }
+    if action == "merge" {
+        if !editor.can_delete() {
+            return message(l, "error", missing_delete_permission(l));
+        }
+        if books.len() < 2 {
+            return message(l, "error", select_two(l));
+        }
+        return page(
+            merge_confirm_html(&editor, &books, skipped).await,
+            StatusCode::OK,
+        );
     }
     let Some(field) = Field::parse(value_of(&form, "field")).filter(|f| SET_FIELDS.contains(f))
     else {
@@ -293,6 +303,111 @@ fn confirm_html(
     )
 }
 
+fn missing_delete_permission(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "You are missing permissions to delete books"
+    } else {
+        "Anda tidak memiliki izin menghapus buku"
+    }
+}
+
+fn select_two(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "Select at least two books to merge."
+    } else {
+        "Pilih setidaknya dua buku untuk digabungkan."
+    }
+}
+
+fn choose_keep(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "Choose the book to keep."
+    } else {
+        "Pilih buku yang akan dipertahankan."
+    }
+}
+
+fn merge_gdrive(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "Merging is not supported for Google Drive libraries."
+    } else {
+        "Penggabungan tidak didukung untuk pustaka Google Drive."
+    }
+}
+
+async fn merge_confirm_html(editor: &Editor, books: &[(i64, String)], skipped: usize) -> String {
+    let locale = editor.locale;
+    let english = locale.starts_with("en");
+    let ids: String = books
+        .iter()
+        .map(|(id, _)| format!("<input type=\"hidden\" name=\"ids\" value=\"{id}\">"))
+        .collect();
+    let mut rows = String::new();
+    let settings = editor.settings.clone();
+    let ids_only: Vec<i64> = books.iter().map(|(id, _)| *id).collect();
+    let formats: std::collections::BTreeMap<i64, Vec<String>> =
+        tokio::task::spawn_blocking(move || {
+            let conn = crate::settings::open_read_only(&settings.metadata_db()).ok()?;
+            let mut out = std::collections::BTreeMap::new();
+            for id in ids_only {
+                let mut st = conn
+                    .prepare("SELECT format FROM data WHERE book = ?1 ORDER BY format")
+                    .ok()?;
+                let fmts = st
+                    .query_map([id], |r| r.get::<_, String>(0))
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .collect::<Vec<_>>();
+                out.insert(id, fmts);
+            }
+            Some(out)
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    for (index, (id, title)) in books.iter().enumerate() {
+        let fmts = formats.get(id).cloned().unwrap_or_default().join(", ");
+        rows.push_str(&format!(
+            "<label class=\"plain-inline\"><input type=\"radio\" name=\"keep\" value=\"{id}\"{} required> #{} {}{}</label><br>",
+            if index == 0 { " checked" } else { "" }, id, e(title),
+            if fmts.is_empty() { String::new() } else { format!(" ({})", e(&fmts)) }
+        ));
+    }
+    let skipped_text = if skipped == 0 {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"plain-muted\">{}</p>",
+            if english {
+                format!("{skipped} selected books are not available and were left out.")
+            } else {
+                format!("{skipped} buku terpilih tidak tersedia dan dilewati.")
+            }
+        )
+    };
+    format!(
+        "<form class=\"flash flash-warning\" hx-post=\"/admin/books/bulk/run\" hx-target=\"#bulk-result\" hx-swap=\"innerHTML\" hx-disabled-elt=\"find button\">
+  \
+         <input type=\"hidden\" name=\"action\" value=\"merge\">
+  <input type=\"hidden\" name=\"confirm\" value=\"yes\">
+  {ids}
+  \
+         <p><strong>{}</strong></p>
+  <fieldset><legend>{}</legend>{rows}</fieldset>
+  {skipped_text}
+  \
+         <div class=\"plain-actions\"><button type=\"submit\" class=\"plain-danger\">{}</button> \
+         <button type=\"button\" onclick=\"this.closest('form').remove()\">{}</button></div>
+</form>",
+        e(&if english { format!("Merge {} books into one. The other books are deleted after their formats are copied over.",books.len()) }
+        else { format!("Gabungkan {} buku menjadi satu. Buku lain dihapus setelah formatnya disalin.", books.len()) }),
+        e(if english { "Keep this book" } else { "Pertahankan buku ini" }),
+        if english { "Merge" } else { "Gabungkan" },
+        e(text(locale,"cancel")),
+    )
+}
+
 pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
     let editor = match editor(&state, &headers, "/admin/books").await {
         Ok(editor) => editor,
@@ -300,12 +415,14 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
     let action = value_of(&form, "action").to_owned();
-    // Read/unread (Kobo reading state) and merge still go to Flask with the request as it came; delete is answered
-    // here because Flask's path took 91 s for one selection (2026-11-28).
-    if matches!(action.as_str(), "read" | "unread" | "merge") {
+    // Kobo reading state is still Flask-owned. Delete and merge use the Rust catalogue/app.db cleanup paths.
+    if matches!(action.as_str(), "read" | "unread") {
         return flask(&state, "/admin/books/bulk/run", headers, body).await;
     }
-    if !matches!(action.as_str(), "archive" | "unarchive" | "set" | "delete") {
+    if !matches!(
+        action.as_str(),
+        "archive" | "unarchive" | "set" | "delete" | "merge"
+    ) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let header_token = headers
@@ -322,7 +439,8 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
         return (StatusCode::BAD_REQUEST, text(l, "csrf")).into_response();
     }
     let english = l.starts_with("en");
-    if matches!(action.as_str(), "set" | "delete") && value_of(&form, "confirm") != "yes" {
+    if matches!(action.as_str(), "set" | "delete" | "merge") && value_of(&form, "confirm") != "yes"
+    {
         return message(
             l,
             "error",
@@ -341,6 +459,83 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
     }
     let ids: Vec<i64> = books.iter().map(|(id, _)| *id).collect();
     let mut lines: Vec<(&str, String)> = Vec::new();
+    if action == "merge" {
+        if !editor.can_delete() {
+            return message(l, "error", missing_delete_permission(l));
+        }
+        let Some(keep) = value_of(&form, "keep").parse::<i64>().ok() else {
+            return message(l, "error", choose_keep(l));
+        };
+        if !ids.contains(&keep) || ids.len() < 2 {
+            return message(l, "error", choose_keep(l));
+        }
+        if editor.settings.use_google_drive {
+            return message(l, "error", merge_gdrive(l));
+        }
+        let sources: Vec<i64> = ids.iter().copied().filter(|id| *id != keep).collect();
+        let (settings, app_db) = (editor.settings.clone(), state.app_db.clone());
+        let manticore = std::env::var("MANTICORE_URL")
+            .ok()
+            .filter(|url| !url.is_empty());
+        let (ip, actor) = (client_ip(&headers), editor.access.id);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let metadata_db = settings.metadata_db();
+            let cx = crate::books_merge::Context {
+                library: settings.book_path(),
+                metadata_db: &metadata_db,
+                app_db: &app_db,
+                manticore: manticore.as_deref(),
+                unicode: settings.unicode_filename,
+                actor,
+                ip: &ip,
+            };
+            crate::books_merge::merge_books(&cx, keep, &sources)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(done)) => {
+                let mut lines: Vec<(&str, String)> = Vec::new();
+                if done.count > 0 {
+                    lines.push((
+                        "success",
+                        if english {
+                            format!("Merged {} books into #{}.", done.count, done.target)
+                        } else {
+                            format!("{} buku digabungkan ke #{}.", done.count, done.target)
+                        },
+                    ));
+                }
+                lines.extend(
+                    done.errors
+                        .into_iter()
+                        .map(|(title, error)| ("error", format!("{title}: {error}"))),
+                );
+                if skipped > 0 {
+                    lines.push((
+                        "error",
+                        if english {
+                            format!("{skipped} selected books were not available and were skipped.")
+                        } else {
+                            format!("{skipped} buku terpilih tidak tersedia dan dilewati.")
+                        },
+                    ));
+                }
+                if !done.sources.is_empty() {
+                    let mut response = page(lines_html(&lines), StatusCode::OK);
+                    response
+                        .headers_mut()
+                        .insert("hx-trigger", HeaderValue::from_static("books-changed"));
+                    return response;
+                }
+                return page(lines_html(&lines), StatusCode::OK);
+            }
+            Ok(Err(error)) => return message(l, "error", &error),
+            Err(error) => {
+                tracing::error!("bulk merge task failed: {error}");
+                return message(l, "error", "Error");
+            }
+        }
+    }
     if action == "delete" {
         if !editor.can_delete() {
             return message(

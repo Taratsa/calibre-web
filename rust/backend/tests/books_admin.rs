@@ -1,6 +1,5 @@
-//! The book manager (`/admin/books`) end to end through the router: access, search and paging, saving one field in place
-//! (with the folder move), CSRF, the audit row, the bulk set/archive path and the actions that stay with Flask. The
-//! library is a throwaway folder with a `metadata.db` of the real shape, so nothing here touches `library/`.
+//! The book manager (`/admin/books`) through the router: access, search, save, bulk actions including merge/delete, CSRF
+//! and audit rows. All database and library fixtures are temporary; nothing here touches the production `library/`.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -101,7 +100,8 @@ fn fixture() -> Fixture {
          INSERT INTO user VALUES (1, 'adminzxc', 'a@example.org', '{hash}', 479, 'all', '', '', NULL, NULL, NULL, NULL);
          INSERT INTO user VALUES (4, 'hermes', 'h@example.org', '{hash}', 260, 'all', '', '', NULL, NULL, NULL, NULL);
          INSERT INTO user VALUES (2, 'Guest', '', '', 290, 'id', '', '', NULL, NULL, NULL, NULL);
-         INSERT INTO user VALUES (6, 'plain', 'p@example.org', '{hash}', 2, 'id', '', '', NULL, NULL, NULL, NULL);",
+         INSERT INTO user VALUES (6, 'plain', 'p@example.org', '{hash}', 2, 'id', '', '', NULL, NULL, NULL, NULL);
+         INSERT INTO user VALUES (7, 'editor', 'e@example.org', '{hash}', 8, 'all', '', '', NULL, NULL, NULL, NULL);",
         library = library.display(),
         key = hex::encode(KEY),
         hash = PASSWORD_HASH,
@@ -509,7 +509,7 @@ async fn bulk_set_needs_confirmation_and_archive_runs_directly() {
 }
 
 #[tokio::test]
-async fn merge_and_read_still_go_to_flask_but_delete_is_answered_here() {
+async fn read_actions_still_go_to_flask_but_delete_is_answered_here() {
     let f = fixture();
     let admin = login(&f, "adminzxc").await;
     let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
@@ -523,7 +523,7 @@ async fn merge_and_read_still_go_to_flask_but_delete_is_answered_here() {
         .unwrap()
         .to_owned();
     // Flask is down in the fixture: a proxied request answers 502, a locally answered one does not.
-    for (action, extra) in [("merge", "&keep=10"), ("read", ""), ("unread", "")] {
+    for (action, extra) in [("read", ""), ("unread", "")] {
         let body = format!("action={action}&confirm=yes&ids=10&ids=11{extra}&csrf_token={token}");
         let reply = call(
             &f,
@@ -575,6 +575,267 @@ async fn merge_and_read_still_go_to_flask_but_delete_is_answered_here() {
 }
 
 #[tokio::test]
+async fn merge_copies_only_missing_formats_then_deletes_sources_and_audits() {
+    let f = fixture();
+    // book #11 has EPUB; #10 has PDF, so keep #10 and copy Second.epub over first.
+    let admin = login(&f, "adminzxc").await;
+    let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
+    let token = page
+        .body
+        .split("X-CSRFToken")
+        .nth(1)
+        .unwrap()
+        .split(['"', '\\'])
+        .find(|s| s.len() > 20)
+        .unwrap()
+        .to_owned();
+    let preview = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/preview",
+        Some(&admin),
+        Some("action=merge&ids=10&ids=11&ids=999".into()),
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert!(preview.body.contains("name=\"keep\""), "{}", preview.body);
+    assert!(
+        preview.body.contains("value=\"10\" checked")
+            || preview.body.contains("value=\"10\" required checked"),
+        "first selected book is the default keep choice"
+    );
+    assert!(
+        preview.body.contains("name=\"confirm\" value=\"yes\""),
+        "the merge preview carries the confirmation field"
+    );
+    assert!(
+        preview.body.contains("1 buku terpilih tidak tersedia"),
+        "{}",
+        preview.body
+    );
+    assert_eq!(
+        call(
+            &f,
+            "POST",
+            "/admin/books/bulk/run",
+            Some(&admin),
+            Some(format!(
+                "action=merge&ids=10&ids=11&keep=10&csrf_token={token}"
+            ))
+        )
+        .await
+        .status,
+        StatusCode::OK,
+        "bare merge is refused in the response body"
+    );
+
+    let invalid_keep = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!(
+            "action=merge&confirm=yes&ids=10&ids=11&keep=12&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert!(
+        invalid_keep.body.contains("buku yang akan dipertahankan"),
+        "the kept book must be one of the selected books: {}",
+        invalid_keep.body
+    );
+    assert!(lib_file(&f, "abc/Second (11)/Second.epub"));
+    assert!(!lib_file(&f, "abc/Solo (10)/Solo _b_ - abc.epub"));
+
+    let merged = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!(
+            "action=merge&confirm=yes&ids=10&ids=11&keep=10&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert!(
+        merged.body.contains("1 buku digabungkan ke #10"),
+        "{}",
+        merged.body
+    );
+    assert_eq!(merged.headers["hx-trigger"], "books-changed");
+    assert!(
+        !lib_file(&f, "abc/Solo (10)/Second - Solo.pdf"),
+        "same-format source file is NOT copied"
+    );
+    assert!(
+        lib_file(&f, "abc/Solo (10)/Solo _b_ - abc.epub"),
+        "missing EPUB was copied to the target"
+    );
+    assert!(
+        !f.metadata
+            .parent()
+            .unwrap()
+            .join("abc/Second (11)")
+            .exists(),
+        "source folder deleted after copy"
+    );
+    let conn = Connection::open(&f.metadata).unwrap();
+    let formats: Vec<(String, String)> = conn
+        .prepare("SELECT format, name FROM data WHERE book=10 ORDER BY format")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        formats,
+        vec![
+            ("EPUB".into(), "Solo _b_ - abc".into()),
+            ("PDF".into(), "Solo".into())
+        ]
+    );
+    let source: i64 = conn
+        .query_row("SELECT count(*) FROM books WHERE id=11", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(source, 0);
+    let audit: (String, String, String) = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT action, resource_type, details FROM audit_log WHERE action='merge'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        audit,
+        (
+            "merge".into(),
+            "book".into(),
+            "Merged book 11 into 10".into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_merge_source_with_a_missing_format_is_not_deleted() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
+    let token = page
+        .body
+        .split("X-CSRFToken")
+        .nth(1)
+        .unwrap()
+        .split(['"', '\\'])
+        .find(|s| s.len() > 20)
+        .unwrap()
+        .to_owned();
+    // source #11 has a data row naming `Second.epub`; remove only the file. It must remain when the copy fails.
+    std::fs::remove_file(
+        f.metadata
+            .parent()
+            .unwrap()
+            .join("abc/Second (11)/Second.epub"),
+    )
+    .unwrap();
+    let merged = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!(
+            "action=merge&confirm=yes&ids=10&ids=11&keep=10&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert!(merged.body.contains("No such file"), "{}", merged.body);
+    let conn = Connection::open(&f.metadata).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM books WHERE id=11", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1,
+        "source row left"
+    );
+    assert!(
+        f.metadata
+            .parent()
+            .unwrap()
+            .join("abc/Second (11)")
+            .exists(),
+        "source folder left"
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM data WHERE book=10 AND format='EPUB'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0,
+        "no dangling target format"
+    );
+}
+#[tokio::test]
+async fn a_merge_partial_copy_failure_removes_only_files_created_by_that_merge() {
+    let f = fixture();
+    let target = f.metadata.parent().unwrap().join("abc/Solo (10)");
+    std::fs::write(target.join("Solo _b_ - abc.epub"), b"stale target").unwrap();
+    let admin = login(&f, "adminzxc").await;
+    let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
+    let token = page
+        .body
+        .split("X-CSRFToken")
+        .nth(1)
+        .unwrap()
+        .split(['"', '\\'])
+        .find(|s| s.len() > 20)
+        .unwrap()
+        .to_owned();
+
+    let merged = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!(
+            "action=merge&confirm=yes&ids=10&ids=11&keep=10&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert!(merged.body.contains("File exists"), "{}", merged.body);
+    assert_eq!(
+        std::fs::read(target.join("Solo _b_ - abc.epub")).unwrap(),
+        b"stale target"
+    );
+    assert!(
+        std::fs::read(
+            f.metadata
+                .parent()
+                .unwrap()
+                .join("abc/Second (11)/Second.epub")
+        )
+        .is_ok()
+    );
+    let conn = Connection::open(&f.metadata).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM books WHERE id=11", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM data WHERE book=10 AND format='EPUB'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_delete_without_the_role_or_the_confirmation_changes_nothing() {
     let f = fixture();
     verify_delete_guards(&f).await;
@@ -603,8 +864,18 @@ async fn verify_delete_guards(f: &Fixture) {
     .await;
     assert!(bare.body.contains("dikonfirmasi"), "{}", bare.body);
     assert!(lib_file(f, "abc/Solo (10)/Solo.pdf"));
-    // an account without ROLE_DELETE_BOOKS (plain = 2) is refused
-    let plain = login(f, "plain").await;
+    // An editor without ROLE_DELETE_BOOKS is refused even when confirmed.
+    let plain = login(f, "editor").await;
+    let page = call(f, "GET", "/admin/books", Some(&plain), None).await;
+    let token = page
+        .body
+        .split("X-CSRFToken")
+        .nth(1)
+        .unwrap()
+        .split(['"', '\\'])
+        .find(|s| s.len() > 20)
+        .unwrap()
+        .to_owned();
     let denied = call(
         f,
         "POST",
@@ -617,4 +888,21 @@ async fn verify_delete_guards(f: &Fixture) {
     .await;
     assert!(denied.body.contains("izin"), "{}", denied.body);
     assert!(lib_file(f, "abc/Solo (10)/Solo.pdf"));
+    let invalid_merge = call(
+        f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&plain),
+        Some(format!(
+            "action=merge&confirm=yes&ids=10&ids=11&keep=10&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert!(
+        invalid_merge.body.contains("izin"),
+        "{}",
+        invalid_merge.body
+    );
+    assert!(lib_file(f, "abc/Solo (10)/Solo.pdf"));
+    assert!(lib_file(f, "abc/Second (11)/Second.epub"));
 }

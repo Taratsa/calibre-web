@@ -216,8 +216,8 @@ async fn login(f: &Fixture, user: &str) -> String {
     reply.cookie_pair().expect("the logged-in session")
 }
 
-/// A minimal but valid EPUB with the given OPF metadata values, zipped the way the uploader reads it.
-fn epub_bytes(title: &str, creator: &str) -> Vec<u8> {
+/// A minimal valid EPUB; optional stored padding keeps its request body above Axum's former extractor limit.
+fn epub_bytes_with_padding(title: &str, creator: &str, padding: usize) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buffer);
@@ -239,9 +239,17 @@ fn epub_bytes(title: &str, creator: &str) -> Vec<u8> {
 </metadata></package>"#
         );
         std::io::Write::write_all(&mut zip, opf.as_bytes()).unwrap();
+        if padding > 0 {
+            zip.start_file("OEBPS/padding.bin", stored).unwrap();
+            std::io::Write::write_all(&mut zip, &vec![b'x'; padding]).unwrap();
+        }
         zip.finish().unwrap();
     }
     buffer.into_inner()
+}
+
+fn epub_bytes(title: &str, creator: &str) -> Vec<u8> {
+    epub_bytes_with_padding(title, creator, 0)
 }
 
 fn multipart(filename: &str, bytes: &[u8]) -> (String, Vec<u8>) {
@@ -377,4 +385,55 @@ async fn the_route_refuses_what_flask_refuses() {
     let editor = login(&f, "plain").await;
     let denied = upload(&f, Some(&editor), "uji.epub", &epub_bytes("X", "Y")).await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_multipart_file_larger_than_axums_default_limit_reaches_the_file_parser() {
+    let f = fixture();
+    let hermes = login(&f, "hermes").await;
+    // A malformed PDF deliberately reaches lopdf and fails there. Before the body-limit fix, Multipart rejected this
+    // 4 MiB body itself with "Error parsing multipart/form-data request" instead.
+    let body = vec![b'x'; 4 * 1024 * 1024];
+    let reply = upload(&f, Some(&hermes), "large.pdf", &body).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("cannot read the file:"),
+        "multipart did not reach the parser: {}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("cannot read the form:"),
+        "the multipart parser rejected the request: {}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn a_valid_epub_upload_larger_than_axums_default_limit_is_stored() {
+    let f = fixture();
+    let hermes = login(&f, "hermes").await;
+    let epub = epub_bytes_with_padding("Large EPUB", "Doe, John", 4 * 1024 * 1024);
+    assert!(epub.len() > 4 * 1024 * 1024);
+    let reply = upload(&f, Some(&hermes), "large.epub", &epub).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let value: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    let book_id = value["book_id"].as_i64().unwrap();
+    let connection = Connection::open(&f.metadata).unwrap();
+    let path: String = connection
+        .query_row("SELECT path FROM books WHERE id = ?1", [book_id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let stored = f
+        .metadata
+        .parent()
+        .unwrap()
+        .join(path)
+        .join("Large EPUB - John Doe.epub");
+    assert_eq!(std::fs::metadata(stored).unwrap().len(), epub.len() as u64);
 }

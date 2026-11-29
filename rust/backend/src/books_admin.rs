@@ -1,10 +1,9 @@
 //! The plain book manager (`/admin/books`): search the catalogue, page through it and edit one field of a book in
 //! place. A Rust port of `manage_books*` in `cps/editbooks.py`; the saves are `bookedit::save_field`.
 //!
-//! What Rust does not reproduce goes to Flask unchanged: an account with a language filter on a library that has a
-//! restricted custom column or searchable custom columns, and the bulk actions that need Flask-owned state (delete and
-//! merge cascade into shelves, downloads and Kobo tables; see `bulk`). The listing follows Flask's visibility rules
-//! (`common_filters`): the account's allowed and denied tags and its language filter.
+//! What Rust does not reproduce goes to Flask unchanged: language filters on libraries with a restricted custom column
+//! or searchable custom columns. The listing follows Flask's visibility rules (`common_filters`): allowed/denied tags
+//! and language. Bulk delete and merge are Rust-owned; read/unread remain Flask-owned because they mutate Kobo state.
 
 use crate::bookedit::{Env, Field, SaveError};
 use crate::download::escape_html as e;

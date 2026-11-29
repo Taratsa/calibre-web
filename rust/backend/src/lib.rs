@@ -1,6 +1,6 @@
-//! Rust side of the Pustaka backend. It serves the routes ported so far, reading the same `app.db` and
-//! `metadata.db` as the Flask app (which stays the owner and only writer of both); Caddy sends everything
-//! else to Flask. See `rust/backend/README.md`.
+//! Rust side of the Pustaka backend. It serves the routes ported so far and reads the same `app.db` and `metadata.db`
+//! as Flask; the database schemas and worker-owned tasks remain Flask's. Rust writes only on explicitly ported paths
+//! (downloads, authentication, book-manager delete/merge and webhook upload). Caddy sends every other route to Flask.
 
 pub mod accept;
 pub mod auth_page;
@@ -11,6 +11,7 @@ pub mod bookedit;
 pub mod books_admin;
 pub mod books_bulk;
 pub mod books_delete;
+pub mod books_merge;
 pub mod cover;
 pub mod download;
 pub mod epub_page;
