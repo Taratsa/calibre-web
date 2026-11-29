@@ -1,0 +1,23 @@
+{% extends "plain_layout.html" %}
+{% block body %}
+<h1 class="plain-title">{{ _('Administration') }}</h1>
+<p class="plain-subtitle">{{ _('You are signed in as %(name)s. These are the tools your account can use.', name=current_user.name) }}</p>
+
+<section class="plain-section">
+  <h2>{{ _('Your tools') }}</h2>
+  <div class="plain-links">
+    {% if current_user.role_edit() %}
+    <a class="button" href="{{ url_for('edit-book.manage_books') }}">{{ _('Manage Books') }}</a>
+    <a class="button" href="{{ url_for('duplicates.show_duplicates') }}">{{ _('Duplicates') }}</a>
+    {% endif %}
+    <a class="button" href="{{ url_for('tasks.get_tasks_status') }}">{{ _('Tasks') }}</a>
+    <a class="button" href="{{ url_for('web.profile') }}">{{ _('Profile') }}</a>
+    <a class="button" href="/me/2fa">{{ _('Two-step verification') }}</a>
+  </div>
+  {% if not current_user.role_edit() %}
+  <p class="plain-muted">{{ _('Your account has no editing role, so book management is not available.') }}</p>
+  {% endif %}
+</section>
+
+<p class="plain-muted">{{ _('Users, library settings and the audit log are limited to administrators.') }}</p>
+{% endblock %}

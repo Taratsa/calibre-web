@@ -158,10 +158,12 @@ def before_request():
 @admi.route("/admin")
 @admi.route("/admin/")
 @user_login_required
-@admin_required
 def admin_root():
     # Stock Calibre-Web had no page here (a commented-out route answered 403); the dashboard is /admin/view.
-    return redirect(url_for("admin.admin"))
+    # Anyone else gets a short page listing what their roles allow, not a bare 403.
+    if current_user.role_admin():
+        return redirect(url_for("admin.admin"))
+    return render_title_template("plain_admin_limited.html", title=_("Administration"), page="admin")
 
 
 @admi.route("/shutdown", methods=["POST"])

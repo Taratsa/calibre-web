@@ -838,9 +838,12 @@ Two live search systems (plus the legacy advanced-search form):
   follows the JSON `location` Flask returns
 - `/admin` and `/admin/` redirect an admin to the dashboard `/admin/view` (`admin.admin_root`, `cps/admin.py`). Stock
   Calibre-Web had no page at that URL (a commented-out route would have answered 403) and this fork answered 404, which
-  looked like a broken admin. Anonymous visitors go to `/login`, a user without the admin role gets 403. Checked on the
-  sandbox (anonymous 302 to login, admin 302 to `/admin/view` then 200, `hermes` 403); production needs a Flask image
-  rebuild to pick it up
+  looked like a broken admin. Anonymous visitors go to `/login`; any other signed-in user gets `plain_admin_limited.html`
+  (200, 2026-11-30, replacing a bare 403 "Forbidden" page): links only to what the account's roles allow (Manage Books
+  and Duplicates need the edit role; Tasks, Profile and `/me/2fa` for everyone). The admin-only pages themselves
+  (`/admin/view`, users, config, audit log, clippings) still answer 403. Rendered per role against copies of the
+  databases (admin 302 to `/admin/view`; Guest, `yarasiju` edit role, `hermes`, `AAA` 200 with the right links); needs
+  a Flask image rebuild to go live
 - Jinja filters `formatfloat`, `last_modified`, `shortentitle` and `formatdateinput` exist only inside the running app
   (`cps/jinjia.py`); compiling these templates with a bare `jinja2.Environment` fails on them. Check a template by
   rendering the route. Flask caches templates when not in debug, so restart the process after editing one
