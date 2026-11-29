@@ -46,7 +46,9 @@ const SITE = 'https://pustaka.taratsa.id';
 async function writeJson(relPath, data) {
   const full = join(OUT, relPath);
   await mkdir(dirname(full), { recursive: true });
-  await writeFile(full, JSON.stringify(data, null, 2), 'utf8');
+  // Minified on purpose: pretty-printing put every number on its own line, so a reseed changed ~50k lines
+  // and made omp's commit.draft() line attribution run for 5-15 minutes (see AGENTS.md).
+  await writeFile(full, JSON.stringify(data), 'utf8');
 }
 
 async function readJsonIfExists(relPath, fallback) {

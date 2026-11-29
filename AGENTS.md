@@ -1196,14 +1196,18 @@ Two live search systems (plus the legacy advanced-search form):
 - NOT verified: the change DETECTION on a real edit (testing it would mean writing `library/metadata.db`, which is off
   limits); the debounce, the watch of `metadata.db`'s WAL and the dirty-tree guard are covered by unit tests and the dry
   runs, the build path by the real run above
-- **`frontend/src/data/*.json` is marked `binary` in `.git/info/attributes`** (local, untracked, so a fresh clone does
-  not inherit it): the seed rewrites those files wholesale and `rebuildd` leaves them dirty permanently, so any
-  `commit.draft()` called with a reseeded snapshot line-attributes ~50k changed lines. On 2026-11-28 that blocked the
-  agent loop for 285 s and then grew RSS ~10 MB/s until it was killed. The attribute makes git treat each file as
-  binary (`git diff`/`git show` print `Bin N -> N bytes`), and `commit.draft()`'s documented rule is one whole-file
-  unit instead of line attribution. The files stay tracked (only `book-slugs.json` is needed by the Flask image build,
-  the rest let the Astro image build without the live DBs); commit data with `git add frontend/src/data && git commit`
-  and code with `commit.draft()`
+- **Why `commit.draft()` hung on reseeded data (diagnosed 2026-11-30)**: omp's `commit.draft()` line-attributes every
+  changed text file itself and ignores `.git/info/attributes`, so the `binary` attribute used earlier did nothing. Cost
+  is superlinear in changed lines: `popular.json` alone (1.3 MB, ~40k changed lines) took 666 s in a clean throwaway
+  repo, the 11 reseed files together 963 s; the same files minified to one line drafted in 0.26 s. `seed.mjs`'s
+  `writeJson()` therefore writes MINIFIED JSON (`JSON.stringify(data)`, no indent): a reseed changes about one line per
+  file. The first commit after the switch still shows each pretty-printed file as one huge deletion (measured 0.7 s,
+  because the new side is one line). A file above omp's size cut-off (`books.json`) is a single whole-file unit anyway.
+  If a draft ever stalls again, check `~/.omp/logs/omp.<date>.<pid>.log` for `ui.loop-blocked` with `cgt`/`y2e` at 100%
+  and `git status` for pretty-printed data files. Escape hatch for old pretty-printed snapshots:
+  `git update-index --skip-worktree frontend/src/data/<file>.json` (undo with `--no-skip-worktree` before committing data).
+  The files stay tracked (only `book-slugs.json` is needed by the Flask image build, the rest let the Astro image build
+  without the live DBs); commit data with `git add frontend/src/data && git commit` and code with `commit.draft()`
 
 ### Clippings Admin (`/admin/clippings`)
 - Admin-only dashboard (sidebar "Clippings", `role_admin`) for old newsletter / press clippings ("kliping"). Each
