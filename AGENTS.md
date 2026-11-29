@@ -702,14 +702,12 @@ Two live search systems (plus the legacy advanced-search form):
 
 - Strangler rewrite, not a big bang: Flask stays the live backend and Caddy switches routes one at a time. The crate
   is `rust/backend/` (axum + tokio + rusqlite), see its `README.md` for the design and the environment variables.
-- **It writes exactly one thing: the anonymous download counter.** `app.db` and Calibre's `metadata.db` are opened
-  read-only, except that `/download` (`src/download.rs`) upserts the `downloads` row of user 0 like
-  `ub.update_download` (same SQL, `PRAGMA foreign_keys=ON`, so the `__anonymous__` sentinel row must exist; a failed
-  write is logged and never fails the download). `library/` is only read. Schemas,
-  accounts, password hashes and the signing key stay Flask's, so Calibre desktop and the Flask UI keep working and a
-  rollback is a Caddy edit. Settings are re-read from `app.db` at most once per second, so an admin change applies
-  without a restart. Rust counts only requests it answers itself; anything it proxies to Flask is counted by Flask,
-  so a download is never counted twice. Rust sends the Umami event in the background (`UMAMI_URL=off` disables it).
+- **Rust writes only on explicitly ported routes.** `app.db` and Calibre's `metadata.db` remain Flask-owned, but Rust
+  writes the anonymous download counter (`downloads` user 0), authentication session/recovery state, book-manager
+  delete/merge metadata and cleanup state, and book rows/files from `/api/webhook/upload`. It does not alter Calibre's
+  schemas or password hashes. Other database and library operations remain Flask-owned. Settings are re-read from
+  `app.db` at most once per second; Rust counts only downloads it answers itself, so Flask fallback requests do not
+  double-count. Umami events run in the background (`UMAMI_URL=off` disables them).
 - **Signed URLs stay byte-identical to three other copies**: `_file_signature` in `cps/helper.py`,
   `frontend/scripts/seed.mjs` and `src/signing.rs`. `version` is `last_modified` as UTC (the first
   `YYYY-MM-DD HH:MM:SS` of the stored text; a `+00:00` suffix is ignored, as SQLAlchemy's `TIMESTAMP` does) plus the
@@ -1043,8 +1041,10 @@ Two live search systems (plus the legacy advanced-search form):
   (unidecode), so "cafe" finds "Café". Visibility is `common_filters(allow_show_archived=True)`: allowed/denied tags and
   the language filter. A library with ANY custom column, or a restricted column configured, goes to Flask (the search
   and the visibility rules there are not modelled).
-- **Bulk**: archive/unarchive, set-one-field and DELETE are Rust (with the confirm step and `confirm=yes`); read/unread and
-  merge stay Flask (Kobo reading-state rows). `audit_log` rows are written for every save, archive and delete.
+- **Bulk**: archive/unarchive, set-one-field, delete and merge are Rust (with `confirm=yes` and permission checks); read/unread
+  stay Flask-owned because they update Kobo reading-state rows. Merge copies only formats missing from the kept book,
+  commits the target `data` rows, then deletes each source through the shared Rust cleanup path. A failed source copy leaves
+  that source intact and removes only files created for that source. Audit rows cover save, archive, delete and merge.
 - **Multi-book delete is Rust because Flask's was unusably slow** (measured 2026-11-28: `POST /admin/books/bulk/run`
   took **91 s** in Flask for one selection; the browser gave up at 18 s (Caddy 499) and the previews behind it waited
   15-33 s). `books_delete.rs` removes the folder (refusing a folder with sub folders, which Flask half-deletes), the
@@ -1071,10 +1071,12 @@ Two live search systems (plus the legacy advanced-search form):
   with no searchable word sets `partial` and filters nothing, `is_duplicate` comes from `duplicate_book_key` with the
   fingerprint of the last scan.
 - **`POST /api/webhook/upload` is Rust too** (`webhook_upload.rs`, readers in `meta.rs`). PDF and EPUB only, as Flask's
-  own validation says. The readers are Rust (`zip` + the `readium` XML tree for the OPF, `lopdf` + XMP for PDF):
-  `ebook-meta` is not in the image. Compared with Flask's `uploader.process` on 20 real library files: title, author,
-  series, series_id, languages, pubdate 20/20; description 20/20; tags and publisher 19/20 (only a whitespace-only or
-  trailing-space value differs).
+  own validation says. Rust parses each multipart body with a route-local 180 MiB cap; Caddy allows 500 MB. Axum's
+  default extractor cap rejected uploads above a few MiB before file parsing. Integration tests pass a 4 MiB malformed PDF
+  through multipart into PDF parsing and store a valid 4 MiB+ EPUB on an isolated fixture library. The readers are Rust
+  (`zip` + the `readium` XML tree for the OPF, `lopdf` + XMP for PDF); `ebook-meta` is not in the image. Compared with
+  Flask's `uploader.process` on 20 real library files: title, author, series, series_id, languages, pubdate 20/20;
+  description 20/20; tags and publisher 19/20 (only a whitespace-only or trailing-space value differs).
 - **Upload parity on the real flow** (same EPUB and PDF through Flask and Rust on two copies): the `books` row (title,
   sort, author_sort, path, pubdate incl. `.000000`, series_index, has_cover), the authors, the `bookid` identifier, the
   `data` row, the comments, the `cover.jpg` and `cover.webp` (byte sizes equal) and the folder tree were identical.

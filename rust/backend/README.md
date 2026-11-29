@@ -7,9 +7,9 @@ Rust (axum) side of the Pustaka backend. Branch `rewrite/rust-backend`.
 Flask (`cps/`) stays in production. This service takes over routes one at a time; Caddy decides, per path, which
 backend answers. Nothing moves until its Rust version has been compared against Flask on real data.
 
-- **Same databases, Flask owns them.** The service opens `app.db` and Calibre's `metadata.db` **read-only** and
-  never writes to either, or to `library/`. Schemas, accounts, password hashes and the signing key are untouched, so
-  Calibre desktop and the Flask UI keep working, and a rollback is a Caddy edit.
+- **Shared databases, explicit Rust writers.** Flask owns the `app.db` and Calibre `metadata.db` schemas and worker tasks.
+  Rust writes only on ported paths: anonymous download counters, authentication state, book-manager delete/merge state and
+  webhook-upload book/files. Every other database and library operation remains Flask-owned.
 - **Settings are re-read from `app.db`** (at most once per second), so an admin change in the Flask UI applies here
   too.
 - **Same signing key.** `flask_settings.flask_session_key` (or `SECRET_KEY`, as in `cps/__init__.py`) signs the
@@ -29,6 +29,17 @@ backend answers. Nothing moves until its Rust version has been compared against 
 | `/me/2fa[/start|/confirm|/disable]` | `src/twofa.rs` | enrolment (QR + secret), the one-time recovery codes, and disabling with a current code; `src/secretbox.rs` seals the secret with the app's `.key` |
 | `/opds`, `/opds/*` | `src/opds_guard.rs` | answers nothing: refuses Basic auth for an account with 2FA enabled (403), proxies every other request to Flask |
 | `/static/<path>` | `src/static_files.rs` | GET/HEAD of an existing plain file under `cps/static`: werkzeug's ETag, `Last-Modified`, `no-cache`, 304 and single-range 206; a miss, odd path, symlink out, unknown type, other method, 412 or 416 goes to Flask |
+
+### `/admin/books/bulk` and `/api/webhook/upload`
+
+`src/books_bulk.rs` handles archive/unarchive, set-one-field, delete and merge. Merge validates a selected keep-book and
+confirmation, copies only missing formats to the kept folder, inserts the target format rows, then deletes each source
+through `src/books_delete.rs`. A missing/unreadable source format leaves that source intact and removes any files copied
+for it. Read/unread remain with Flask because those actions update Kobo reading-state tables.
+
+`src/webhook_upload.rs` sets a route-local 180 MiB multipart body limit for `/api/webhook/upload`; the proxy's Caddy
+limit is 500 MB. This avoids Axum's default small body cap while keeping the larger allowance off unrelated routes.
+
 
 Everything else remains Flask. The cover route serves an existing local source
 JPEG or prebuilt WebP, or an existing Flask thumbnail-cache file. On cache miss (including requested WebP without
