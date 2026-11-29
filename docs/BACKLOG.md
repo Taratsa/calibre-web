@@ -3,10 +3,37 @@
 Open work that is decided but not done. Permanent behaviour lives in `AGENTS.md`; this file is for what is pending,
 why, and how to finish it. Remove an item when it ships (and move what is permanent into `AGENTS.md`).
 
-## 7-class Indonesian emotion model (waiting on GPU training)
+## 7-class Indonesian emotion model (v7 delivered, NOT adopted)
 
-**Status (2026-11-26):** the training prompt is written and handed to a GPU machine; nothing is running here.
-Prompt: [`docs/backlog/indonesian-emotion-7class-training-prompt.md`](backlog/indonesian-emotion-7class-training-prompt.md).
+**Status (2026-11-30):** the GPU run came back as `emotion_id_v7` (`/tmp/emotion_id_v7_handback.tar.gz`, 410 MB, SHA-256
+of the three model files verified, class order as specified) and was re-scored here. **Decision: do not integrate.**
+The tarball is not in the repo; keep it only if the retrain below is wanted. Prompt:
+[`docs/backlog/indonesian-emotion-7class-training-prompt.md`](backlog/indonesian-emotion-7class-training-prompt.md).
+
+### Fair re-score (2026-11-30)
+Both models were scored in Rust on the production inference path (`ort` 2.0.0-rc.15, `tokenizers`, the image's
+`libonnxruntime.so`, 4 threads, batch 16), BRIGHTER `ind` test (851) and dev (156), same protocol. The harness
+reproduced both published results (v7 AUC to three decimals, 509 vs the reported 510 hits of 762; shipped 59.3% vs the
+published 59%). Findings:
+- **The headline 66.9% vs 59% is not like for like.** v7's 762 excludes the 89 texts it calls *contempt* (BRIGHTER has no
+  such label); the 59% baseline counts all 851. On all 851 (contempt = miss, what the page would show): shipped
+  505/851 = 59.3%, v7 509/851 = 59.8%, paired bootstrap 95% CI for v7 minus shipped **[-2.9, +4.1] points**: noise. On
+  v7's 762: 60.8% vs 66.8%; if the shipped model also keeps only its 762 most confident texts: 62.5% vs 66.8%. The
+  shipped model is right on only 47.2% of the 89 texts v7 abstains on, so they are harder than average. Dev (156):
+  53.2% vs 58.3%, CI [-2.6, +12.8], too small to conclude.
+- **AUC, v7 minus shipped (95% CI):** sadness **+0.042 [+0.007, +0.078]** (the only difference excluding zero), anger
+  +0.007 [-0.033, +0.046], joy -0.010 [-0.038, +0.017], fear 0.000 [-0.058, +0.053]. v7's "joy and fear fall short" is
+  noise, and so is its "anger beats". Disgust 0.593 and surprise 0.606 are above chance but weak; v7 predicts disgust on
+  only 6 of 851 texts, so the page would almost never show it.
+- **Costs not in the delivered report:** only the classifier layer is int8 (full int8 fell to 72% label agreement), so
+  the file is 442 MB (shipped: 125 MB) and runs 31-34 sentences/s against 70-86/s here, so the tone pass restart would
+  take well over the 22 hours estimated below. It needs IndoBERTweet's tweet normalisation (demojize, lower-case,
+  `@mention` -> `@USER`); without it test precision on all 851 falls to 56.1% and joy AUC to 0.777, so a Rust port of that
+  step would be part of any integration. The shipped model gets 58.5% with the same normalisation (no gain).
+- **Retrain if wanted:** more human-labelled Indonesian data (not just the 2,243 EmoTweetID rows) is what could lift
+  disgust and surprise; MALEO (gated) is the candidate. Judge by this same paired comparison, on all 851 texts.
+
+### Original plan (kept for the retrain)
 
 **Why:** the shipped Indonesian emotion model (`StevenLimcorn/indonesian-roberta-base-emotion-classifier`, EmoT, 5
 classes: sadness, anger, love, fear, happy) cannot answer *surprise* or *disgust*. On BRIGHTER's 851 human-labelled
