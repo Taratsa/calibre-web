@@ -178,10 +178,20 @@ if prometheus_available:
     )
 
 
+def _reload_after_rust_write():
+    """Pick up settings the Rust backend wrote (its admin pages bump `rust_changes`).
+
+    `config.reload()` drops the cached row; `create_functions` re-registers `title_sort` with the current title regex,
+    which Flask would otherwise only refresh at the next upload or restart.
+    """
+    config.reload()
+    calibre_db.create_functions(config)
+
+
 @app.before_request
 def before_request_recover_session():
     ub.recover_session()
-    ub.refresh_after_external_write(config.load)
+    ub.refresh_after_external_write(_reload_after_rust_write)
 
 
 @app.before_request

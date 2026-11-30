@@ -466,6 +466,16 @@ class ConfigSQL:
                 storage[k] = v
         return storage
 
+    def reload(self):
+        """Reload after another process wrote the settings row (the Rust backend's admin pages).
+
+        ``load()`` alone is not enough: ``_read_from_storage`` keeps the ``_Settings`` instance it first queried, and
+        after ``session.expire_all()`` that instance's ``__dict__`` is empty, so the copy loop would set nothing.
+        Dropping the cached instance makes the next query read the row again.
+        """
+        self._settings = None
+        self.load()
+
     def load(self):
         """Load all configuration values from the underlying storage."""
         s = self._read_from_storage()  # type: _Settings
