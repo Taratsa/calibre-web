@@ -28,6 +28,7 @@ pub mod files;
 pub mod fulltext;
 pub mod fulltext_index;
 pub mod health;
+pub mod jobs;
 pub mod legacy;
 pub mod library;
 pub mod locale;
@@ -104,6 +105,8 @@ pub struct AppState {
     /// Failed-password and second-factor limits, in memory.
     pub limits: crate::ratelimit::RateLimiter,
     cached: Mutex<Option<(Instant, Arc<Settings>)>>,
+    /// The background job queue (`jobs`), started on first use so a state built outside a Tokio runtime still works.
+    queue: std::sync::OnceLock<jobs::Queue>,
 }
 
 impl AppState {
@@ -152,7 +155,13 @@ impl AppState {
             turnstile: crate::turnstile::Turnstile::from_env(),
             limits: crate::ratelimit::RateLimiter::new(),
             cached: Mutex::new(None),
+            queue: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The process-wide job queue; the first call starts its worker on the current runtime.
+    pub fn queue(&self) -> &jobs::Queue {
+        self.queue.get_or_init(jobs::Queue::start)
     }
 
     pub async fn settings(&self) -> Result<Arc<Settings>, String> {

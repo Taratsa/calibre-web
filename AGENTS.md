@@ -1394,6 +1394,31 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
+### Job queue (`rust/backend/src/jobs.rs`, written 2026-11-30; not wired to any route yet)
+- Decision (2026-11-30): **a thin in-process queue, not a queue library.** What `/tasks` and every task rely on is Flask's
+  own semantics, which no library provides: the six `STAT_*` codes (Waiting 0, Fail 1, Started 2, Success 3, Ended 4,
+  Cancelled 5), a progress fraction, a message, `hidden`/`self_cleanup`, a cancel that works on a waiting AND a running
+  task, and "keep the newest 20 finished". The schedule is bespoke too (a start hour plus a duration window, and an
+  "end scheduled task" job that cancels whatever is still running). A library would be wrapped in those ~300 lines
+  anyway; `apalis` with SQLite adds a second SQLite driver, Redis/Postgres-backed queues add a service this stack does not
+  have, all for about two jobs a day.
+- `jobs::Queue` (`AppState::queue()`, started on first use): one worker, tasks run in order on `spawn_blocking`; a panic fails
+  the task with a message and the worker continues; `cancel()` marks a waiting task `Cancelled` (it never starts) and a
+  running cancellable one `Ended`, raising the flag the task polls with `Ctx::cancelled()`; `cancel_scheduled()` is
+  `schedule.end_scheduled_tasks`. Nothing is persisted: every job it is for is idempotent and re-runnable (thumbnails,
+  metadata backup, OCR cache, corpus rebuild, full-text index), so a restart costs a re-run, not data.
+- What production actually runs (checked 2026-11-30, not assumed): the nightly window is 04:00 for 10 minutes with cover
+  thumbnails and the metadata backup on; reconnect, series covers and OCR scan are off; the duplicate scan schedule is off;
+  no user has a Kindle address (mail/convert are unused). The 48 h container log shows only a thumbnail run and a clean-up.
+  So of Flask's 23 `WorkerThread.add` sites about six jobs matter: cover thumbnails, metadata backup, temp clean, OCR scan,
+  corpus rebuild, duplicate scan/resolve. `TaskEmail`, `TaskConvert`, `TaskUpload` and `TaskReconnectDatabase` have no
+  Rust equivalent on purpose.
+- State of the production thumbnail cache: 13,445 books have a cover; 1,234 are missing at least one JPEG resolution, and
+  there are no rows for deleted books. The next piece is the thumbnail job, which has to produce files byte-compatible with
+  what Flask and `cover.rs` read (`cache/thumbnails/<uuid>.jpg|webp`, rows in `app.db`'s `thumbnail` table).
+- Tests: 7 in `jobs.rs` (order and users, cancel of a waiting and a running task, a panic, hidden and self-cleaning
+  tasks, the retained-dead limit, the window's end cancelling only scheduled tasks).
+
 ### Basic configuration page (`/admin/config`, Rust, LIVE since 2026-11-30 ~15:35 UTC)
 - `rust/backend/src/config_admin.rs` serves `GET`/`POST /admin/config`: server port, cert/key files, update channel,
   trusted hosts; log level, logfile, access log and its file; feature flags (unicode filenames, embedded metadata,
