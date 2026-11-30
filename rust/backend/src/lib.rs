@@ -21,6 +21,8 @@ pub mod config_admin;
 pub mod cover;
 pub mod dbconfig_admin;
 pub mod download;
+pub mod duplicate_index;
+pub mod duplicates_admin;
 pub mod epub_page;
 pub mod export;
 pub mod filename;
@@ -221,6 +223,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::viewconfig::routes())
         .merge(crate::config_admin::routes())
         .merge(crate::dbconfig_admin::routes())
+        .merge(crate::duplicates_admin::routes())
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
         .merge(crate::schedule_admin::routes())

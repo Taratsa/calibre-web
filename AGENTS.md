@@ -1235,6 +1235,16 @@ Two live search systems (plus the legacy advanced-search form):
   author link and audit row (0.3 s and ~2 s), a `.exe` refused with its message. In headless Chromium: the panel showed
   "66%" mid-flight, then "Upload done: <title>" with a link, the refusal text, "1 of 2 uploaded" and Close.
 
+### Duplicate subsystem (analysis, 2026-12-01)
+- Duplicate detection is active and must be ported, not retired: production has 24,526 indexed book keys, 132 cached groups and
+  275 historical `duplicate_resolution` audit rows. The duplicate-scan schedule is currently off, but manual scan and
+  resolution remain used features.
+- Port order: Rust status/page/dismiss/undismiss and scan enqueue first; the scan will reproduce the existing key contract
+  (`duplicate-index-v1`, lowercase title/primary author/language/series/publisher, sorted lowercase formats, SHA-256 of the
+  enabled `(field,value)` list) and write the existing `duplicate_book_key`/`duplicate_index_cache` rows. Resolution stays
+  behind Flask until its preview and backup/delete semantics are characterized against the already Rust-owned book cleanup;
+  no destructive resolution route is being switched by the first patch.
+
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the
   exact Flask/Wand local-cover recipe: `convert <cover.jpg> -filter Lanczos -resize <even_width>x<height>! -define
