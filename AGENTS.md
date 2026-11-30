@@ -1394,7 +1394,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
-### Job queue (`rust/backend/src/jobs.rs`, written 2026-11-30; not wired to any route yet)
+### Job queue (`rust/backend/src/jobs.rs`, written 2026-11-30; tasks page wired, jobs pending)
 - Decision (2026-11-30): **a thin in-process queue, not a queue library.** What `/tasks` and every task rely on is Flask's
   own semantics, which no library provides: the six `STAT_*` codes (Waiting 0, Fail 1, Started 2, Success 3, Ended 4,
   Cancelled 5), a progress fraction, a message, `hidden`/`self_cleanup`, a cancel that works on a waiting AND a running
@@ -1418,6 +1418,10 @@ Two live search systems (plus the legacy advanced-search form):
   what Flask and `cover.rs` read (`cache/thumbnails/<uuid>.jpg|webp`, rows in `app.db`'s `thumbnail` table).
 - Tests: 7 in `jobs.rs` (order and users, cancel of a waiting and a running task, a panic, hidden and self-cleaning
   tasks, the retained-dead limit, the window's end cancelling only scheduled tasks).
+- `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` are now Rust (`tasks_admin.rs`): same 5-second polling, admin/all
+  versus user/own visibility, six statuses, progress, runtime and CSRF-protected admin cancel. Tests cover the page,
+  fragment, cancel, anonymous 303 and non-admin 403. The cancel controls are ordinary POST forms; htmx can still swap
+  the returned `<tbody>` later when the remaining Rust task pages use it.
 
 ### Basic configuration page (`/admin/config`, Rust, LIVE since 2026-11-30 ~15:35 UTC)
 - `rust/backend/src/config_admin.rs` serves `GET`/`POST /admin/config`: server port, cert/key files, update channel,

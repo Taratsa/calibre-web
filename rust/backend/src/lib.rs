@@ -60,6 +60,7 @@ pub mod settings;
 pub mod signing;
 pub mod static_files;
 pub mod suggest;
+pub mod tasks_admin;
 pub mod totp;
 pub mod turnstile;
 pub mod twofa;
@@ -220,6 +221,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
         .merge(crate::suggest::routes())
+        .merge(crate::tasks_admin::routes())
         .merge(crate::opds::routes())
         .merge(crate::opds_guard::routes())
         .layer(axum::middleware::from_fn_with_state(
