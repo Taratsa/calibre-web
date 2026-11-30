@@ -28,10 +28,6 @@ def get_locale():
     return negotiate_locale(preferred or ["en"], get_available_translations())
 
 
-def get_user_locale_language(user_language):
-    return Locale.parse(user_language).get_language_name(get_locale())
-
-
 def get_available_locale():
     return sorted(babel.list_translations(), key=lambda x: x.display_name.lower())
 

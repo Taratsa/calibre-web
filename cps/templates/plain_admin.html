@@ -19,7 +19,6 @@
   </div>
   {% endif %}
   <div class="plain-links">
-    {% if not simple %}<a class="button" id="admin_user_table" href="{{ url_for('admin.edit_user_table') }}">{{ _('Edit Users') }}</a>{% endif %}
     <a class="button" id="admin_new_user" href="{{ url_for('admin.new_user') }}">{{ _('Add New User') }}</a>
     {% if config.config_login_type == 1 %}<form action="{{ url_for('admin.import_ldap_users') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" id="import_ldap_users">{{ _('Import LDAP Users') }}</button></form>{% endif %}
   </div>

@@ -870,6 +870,16 @@ Two live search systems (plus the legacy advanced-search form):
   (`cps/jinjia.py`); compiling these templates with a bare `jinja2.Environment` fails on them. Check a template by
   rendering the route. Flask caches templates when not in debug, so restart the process after editing one
 - Not carried over from the old book editor: metadata-provider swaps and the Kobo token modal
+- **The bulk user table was retired (2026-11-30, user decision)**: `/admin/usertable` and its AJAX (`/ajax/listusers`,
+  `/ajax/editlistusers/<param>`, `/ajax/deleteuser`, `/ajax/getlocale`, `/ajax/getdefaultlanguage`,
+  `/ajax/user_table_settings`), `prepare_tags()`, `cw_babel.get_user_locale_language()`, `user_table.html`, the
+  "Edit Users" button of both dashboards and the `#user-table` code of `static/js/table.js` were deleted. Nothing was
+  ported: the library has 6 accounts, so inline and bulk editing across users was not worth a second UI. Users are
+  edited one at a time at `/admin/user/<id>` (roles, sidebar, locale, default language, tag/column restrictions, delete,
+  reset password) and created at `/admin/user/new`; `_delete_user()` keeps its last-admin and Guest guards for that
+  editor. `table.js` stays because the legacy book table (`/table`) and four other legacy templates still load it. The
+  per-field audit rows (`action="edit"`) the bulk editor wrote are now written only by the per-user editor. Needs a
+  Flask image rebuild to go live; until then the running image still serves the old routes.
 - **htmx in the admin UI** (2026-11-28): `plain_layout.html` loads the vendored `static/js/libs/htmx.min.js` (2.0.4, 0BSD,
   50.9 KB, 16.4 KB gzip) ONLY for logged-in users, so an anonymous visit to a Flask page carries no extra script, and sets
   the CSRF token once as `<body hx-headers='{"X-CSRFToken": ...}'>` (Flask-WTF accepts that header; a POST without it is a

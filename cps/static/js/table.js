@@ -830,115 +830,8 @@ $(function() {
 
     $("#restrictModal").on("show.bs.modal", function(e) {
          var target = $(e.relatedTarget).attr('id');
-         var dataId;
-         $(e.relatedTarget).one('focus', function(e){$(this).blur();});
-         if ($(e.relatedTarget).hasClass("button_head")) {
-             dataId = $('#user-table').bootstrapTable('getSelections').map(a => a.id);
-         } else {
-             dataId = $(e.relatedTarget).data("id");
-         }
+         var dataId = $(e.relatedTarget).data("id");
          startTable(target, dataId);
-    });
-
-    // User table handling
-    var user_column = [];
-    $("#user-table > thead > tr > th").each(function() {
-        var element = {};
-        if ($(this).attr("data-edit")) {
-            element = {
-                editable: {
-                    mode: "inline",
-                    emptytext: "<span class='glyphicon glyphicon-plus'></span>",
-                    error: function(response) {
-                        return response.responseText;
-                    }
-                }
-            };
-        }
-        var validateText = $(this).attr("data-edit-validate");
-        if (validateText) {
-            element.editable.validate = function (value) {
-                if ($.trim(value) === "") return validateText;
-            };
-        }
-        user_column.push(element);
-    });
-
-    $("#user-table").bootstrapTable({
-        sidePagination: "server",
-        queryParams: queryParams,
-        pagination: true,
-        paginationLoop: false,
-        paginationDetailHAlign: " hidden",
-        paginationHAlign: "left",
-        idField: "id",
-        uniqueId: "id",
-        search: true,
-        showColumns: true,
-        searchAlign: "left",
-        showSearchButton : true,
-        searchOnEnterKey: true,
-        checkboxHeader: true,
-        maintainMetaData: true,
-        responseHandler: responseHandler,
-        columns: user_column,
-        formatNoMatches: function () {
-            return "";
-        },
-        onPostBody () {
-            // Remove all checkboxes from Headers for showing the texts in the column selector
-            $('.columns [data-field]').each(function(){
-                var elText = $(this).next().text();
-                $(this).next().empty();
-                var index = elText.lastIndexOf('\n', elText.length - 2);
-                if ( index > -1) {
-                    elText = elText.substr(index);
-                }
-                $(this).next().text(elText);
-            });
-        },
-        onPostHeader () {
-            move_header_elements();
-        },
-        onLoadSuccess: function () {
-            loadSuccess();
-        },
-        onColumnSwitch: function () {
-            var visible = $("#user-table").bootstrapTable("getVisibleColumns");
-            var hidden  = $("#user-table").bootstrapTable("getHiddenColumns");
-            var st = "";
-            visible.forEach(function(item) {
-                st += "\"" + item.name + "\":\"" + "true" + "\",";
-            });
-            hidden.forEach(function(item) {
-                st += "\"" + item.name + "\":\"" + "false" + "\",";
-            });
-            st = st.slice(0, -1);
-            $.ajax({
-                method:"post",
-                contentType: "application/json; charset=utf-8",
-                dataType: "json",
-                url: getPath() + "/ajax/user_table_settings",
-                data: "{" + st + "}",
-            });
-            handle_header_buttons();
-        },
-    });
-
-    $("#user-table").on("check.bs.table check-all.bs.table uncheck.bs.table uncheck-all.bs.table",
-    function (e, rowsAfter, rowsBefore) {
-        var rows = rowsAfter;
-
-        if (e.type === "uncheck-all") {
-            selections = [];
-        } else {
-	        var ids = $.map(!$.isArray(rows) ? [rows] : rows, function (row) {
-	            return row.id;
-	        });
-	        var func = $.inArray(e.type, ["check", "check-all"]) > -1 ? "union" : "difference";
-            selections = window._[func](selections, ids);
-        }
-        handle_header_buttons();
     });
 });
 
@@ -1002,15 +895,6 @@ function EbookActions (value, row) {
     ].join("");
 }
 
-/* Function for deleting Users */
-function UserActions (value, row) {
-    return [
-        "<div class=\"user-remove\" data-value=\"delete\" onclick=\"deleteUser(this, '" + row.id + "')\" data-pk=\"" + row.id + "\" title=\"Remove\">",
-        "<i class=\"glyphicon glyphicon-trash\"></i>",
-        "</div>"
-    ].join("");
-}
-
 /* Function for cancelling tasks */
 function TaskActions (value, row) {
     var cancellableStats = [0, 2];
@@ -1032,29 +916,11 @@ function responseHandler(res) {
     return res;
 }
 
-function singleUserFormatter(value, row) {
-    return '<a class="btn btn-default" onclick="storeLocation()" href="' + window.location.pathname + '/../../admin/user/' + row.id + '">' + this.buttontext + '</a>'
-}
-
-function checkboxFormatter(value, row){
-    if (value & this.column)
-        return '<input type="checkbox" class="chk" data-pk="' + row.id + '" data-name="' + this.field + '" checked onchange="checkboxChange(this, ' + row.id + ', \'' + this.name + '\', ' + this.column + ')">';
-    else
-        return '<input type="checkbox" class="chk" data-pk="' + row.id + '" data-name="' + this.field + '" onchange="checkboxChange(this, ' + row.id + ', \'' + this.name + '\', ' + this.column + ')">';
-}
 function bookCheckboxFormatter(value, row){
     if (value)
         return '<input type="checkbox" class="chk" data-pk="' + row.id + '" data-name="' + this.field + '" checked onchange="BookCheckboxChange(this, ' + row.id + ', \'' + this.name + '\')">';
     else
         return '<input type="checkbox" class="chk" data-pk="' + row.id + '" data-name="' + this.field + '" onchange="BookCheckboxChange(this, ' + row.id + ', \'' + this.name + '\')">';
-}
-
-
-function singlecheckboxFormatter(value, row){
-    if (value)
-        return '<input type="checkbox" class="chk" data-pk="' + row.id + '" data-name="' + this.field + '" checked onchange="checkboxChange(this, ' + row.id + ', \'' + this.name + '\', 0)">';
-    else
-        return '<input type="checkbox" class="chk" data-pk="' + row.id + '" data-name="' + this.field + '" onchange="checkboxChange(this, ' + row.id + ', \'' + this.name + '\', 0)">';
 }
 
 function ratingFormatter(value, row) {
@@ -1075,133 +941,6 @@ function seriesIndexFormatter(value, row) {
     return formated_value;
 }
 
-
-/* Do some hiding disabling after user list is loaded */
-function loadSuccess() {
-    var guest = $(".editable[data-name='name'][data-value='Guest']");
-    guest.editable("disable");
-    $("input:radio.check_head:checked").each(function() {
-        $(this).prop('checked', false);
-    });
-    $(".header_select").each(function() {
-        $(this).prop("selectedIndex", 0);
-    });
-    $(".header_select").each(function() {
-        $(this).prop("selectedIndex", 0);
-    });
-    $('.multi_selector').selectpicker('deselectAll');
-    $('.multi_selector').selectpicker('refresh');
-    $(".editable[data-name='locale'][data-pk='"+guest.data("pk")+"']").editable("disable");
-    $(".editable[data-name='locale'][data-pk='"+guest.data("pk")+"']").hide();
-    $("input[data-name='admin_role'][data-pk='"+guest.data("pk")+"']").prop("disabled", true);
-    $("input[data-name='passwd_role'][data-pk='"+guest.data("pk")+"']").prop("disabled", true);
-    $("input[data-name='edit_shelf_role'][data-pk='"+guest.data("pk")+"']").prop("disabled", true);
-    $("input[data-name='sidebar_read_and_unread'][data-pk='"+guest.data("pk")+"']").prop("disabled", true);
-    $(".user-remove[data-pk='" + guest.data("pk") + "']").hide();
-}
-
-function move_header_elements() {
-    $(".header_select").each(function () {
-        var item = $(this).parent();
-        var parent = item.parent().parent();
-        if (parent.prop('nodeName') === "TH") {
-            item.prependTo(parent);
-        }
-    });
-    $(".form-check").each(function () {
-        var item = $(this).parent();
-        var parent = item.parent().parent();
-        if (parent.prop('nodeName') === "TH") {
-            item.prependTo(parent);
-        }
-    });
-    $(".multi_select").each(function () {
-        var item = $(this);
-        var parent = item.parent().parent();
-        if (parent.prop('nodeName') === "TH") {
-            item.prependTo(parent);
-            item.addClass("myselect");
-        }
-    });
-    $(".multi_selector").selectpicker();
-    if ($(".multi_head").length) {
-        if (!$._data($(".multi_head").get(0), "events")) {
-            // Functions have to be here, otherwise the callbacks are not fired if visible columns are changed
-            $(".multi_head").on("click", function () {
-                var val = $(this).data("set");
-                var field = $(this).data("name");
-                var result = $('#user-table').bootstrapTable('getSelections').map(a => a.id);
-                var values = $("#" + field).val();
-                confirmDialog(
-                    "restrictions",
-                    "GeneralChangeModal",
-                    0,
-                    function () {
-                        $.ajax({
-                            method: "post",
-                            url: getPath() + "/ajax/editlistusers/" + field,
-                            data: {"pk": result, "value": values, "action": val},
-                            success: function (data) {
-                                handleListServerResponse(data);
-                            },
-                            error: function (data) {
-                                handleListServerResponse([{type: "danger", message: data.responseText}])
-                            },
-                        });
-                    }
-                );
-            });
-        }
-    }
-    $("#user_delete_selection").click(function () {
-        $("#user-table").bootstrapTable("uncheckAll");
-    });
-    $("#select_locale").on("change", function () {
-        selectHeader(this, "locale");
-    });
-    $("#select_default_language").on("change", function () {
-        selectHeader(this, "default_language");
-    });
-    if ($(".check_head").length) {
-        if (!$._data($(".check_head").get(0), "events")) {
-            $(".check_head").on("change", function () {
-                var val = $(this).data("set");
-                var name = $(this).data("name");
-                var data = $(this).data("val");
-                checkboxHeader(val, name, data);
-            });
-        }
-    }
-    if ($(".button_head").length) {
-        if (!$._data($(".button_head").get(0), "events")) {
-            $(".button_head").on("click", function () {
-                var result = $('#user-table').bootstrapTable('getSelections').map(a => a.id);
-                confirmDialog(
-                    "btndeluser",
-                    "GeneralDeleteModal",
-                    0,
-                    function () {
-                        $.ajax({
-                            method: "post",
-                            url: getPath() + "/ajax/deleteuser",
-                            contentType: "application/json; charset=utf-8",
-                            dataType: "json",
-                            data: JSON.stringify({"userid": result}),
-                            success: function (data) {
-                                selections = selections.filter((el) => !result.includes(el));
-                                handleListServerResponse(data);
-                            },
-                            error: function (data) {
-                                handleListServerResponse([{type: "danger", message: data.responseText}])
-                            },
-                        });
-                    }
-                );
-            });
-        }
-    }
-}
-
 function handleListServerResponse (data) {
     $("#flash_success").remove();
     $("#flash_danger").remove();
@@ -1213,18 +952,6 @@ function handleListServerResponse (data) {
         });
     }
     $(".table.table-striped").bootstrapTable("refresh");
-}
-
-function checkboxChange(checkbox, userId, field, field_index) {
-    $.ajax({
-        method: "post",
-        url: getPath() + "/ajax/editlistusers/" + field,
-        data: {"pk": userId, "field_index": field_index, "value": checkbox.checked},
-        error: function(data) {
-            handleListServerResponse([{type:"danger", message:data.responseText}])
-        },
-        success: handleListServerResponse
-    });
 }
 
 function BookCheckboxChange(checkbox, bookId, field) {
@@ -1242,25 +969,6 @@ function BookCheckboxChange(checkbox, bookId, field) {
         },
         success: handleListServerResponse
     });
-}
-
-function selectHeader(element, field) {
-    if (element.value !== "None") {
-        confirmDialog(element.id, "GeneralChangeModal", 0, function () {
-            var result = $('#user-table').bootstrapTable('getSelections').map(a => a.id);
-            $.ajax({
-                method: "post",
-                url: getPath() + "/ajax/editlistusers/" + field,
-                data: {"pk": result, "value": element.value},
-                error: function (data) {
-                    handleListServerResponse([{type:"danger", message:data.responseText}])
-                },
-                success: handleListServerResponse,
-            });
-        },function() {
-            $(element).prop("selectedIndex", 0);
-        });
-    }
 }
 
 function bookCheckboxHeader(CheckboxState, text, field_index) {
@@ -1286,71 +994,10 @@ function bookCheckboxHeader(CheckboxState, text, field_index) {
     });
 }
 
-function checkboxHeader(CheckboxState, field, field_index) {
-    confirmDialog(field, "GeneralChangeModal", 0, function() {
-        var result = $('#user-table').bootstrapTable('getSelections').map(a => a.id);
-        $.ajax({
-            method: "post",
-            url: getPath() + "/ajax/editlistusers/" + field,
-            data: {"pk": result, "field_index": field_index, "value": CheckboxState},
-            error: function (data) {
-                handleListServerResponse([{type:"danger", message:data.responseText}])
-            },
-            success: function (data) {
-                handleListServerResponse (data, true)
-            },
-        });
-    },function() {
-        $("input:radio.check_head:checked").each(function() {
-            $(this).prop('checked', false);
-        });
-    });
-}
-
-function deleteUser(a, id){
-    confirmDialog(
-    "btndeluser",
-        "GeneralDeleteModal",
-        0,
-        function() {
-            $.ajax({
-                method:"post",
-                url: getPath() + "/ajax/deleteuser",
-                contentType: "application/json; charset=utf-8",
-                dataType: "json",
-                data: JSON.stringify({"userid": [id]}),
-                success: function (data) {
-                    userId = parseInt(id, 10);
-                    selections = selections.filter(item => item !== userId);
-                    handleListServerResponse(data);
-                },
-                error: function (data) {
-                    handleListServerResponse([{type:"danger", message:data.responseText}])
-                },
-            });
-        }
-    );
-}
-
 function queryParams(params)
 {
     params.state = JSON.stringify(selections);
     return params;
-}
-
-function storeLocation() {
-    window.sessionStorage.setItem("back", window.location.pathname);
-}
-
-function user_handle (userId) {
-    $.ajax({
-        method:"post",
-        contentType: "application/json; charset=utf-8",
-        dataType: "json",
-        data: JSON.stringify({"userid": [userId]}),
-        url: getPath() + "/ajax/deleteuser",
-    });
-    $("#user-table").bootstrapTable("refresh");
 }
 
 function shorten_html(value, response) {
