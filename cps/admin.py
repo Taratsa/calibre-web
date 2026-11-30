@@ -49,7 +49,6 @@ from . import (
     debug_info,
     gdriveutils,
     helper,
-    kobo_sync_status,
     logger,
     schedule,
     services,
@@ -63,14 +62,9 @@ from .embed_helper import get_calibre_binarypath
 from .gdriveutils import gdrive_support, is_gdrive_ready
 from .helper import (
     check_email,
-    check_username,
-    check_valid_domain,
-    generate_password_hash,
-    reset_password,
     send_test_mail,
-    valid_email,
 )
-from .render_template import get_sidebar_config, render_title_template
+from .render_template import render_title_template
 from .services.worker import WorkerThread
 from .string_helper import strip_whitespaces
 from .usermanagement import user_login_required
@@ -1243,44 +1237,6 @@ def simulatedbchange():
     return make_response(jsonify(change=db_change, valid=db_valid))
 
 
-@admi.route("/admin/user/new", methods=["GET", "POST"])
-@user_login_required
-@admin_required
-def new_user():
-    content = ub.User()
-    languages = calibre_db.speaking_language()
-    translations = get_available_locale()
-    kobo_support = feature_support["kobo"] and config.config_kobo_sync
-    if request.method == "POST":
-        to_save = request.form.to_dict()
-        _handle_new_user(to_save, content, languages, translations, kobo_support)
-        ub.create_audit_log_entry(
-            user_id=current_user.id,
-            action="create",
-            resource_type="user",
-            resource_id=content.id,
-            details=f"Created user: {content.name}",
-            ip_address=helper.get_client_ip(),
-        )
-    else:
-        content.role = config.config_default_role
-        content.sidebar_view = config.config_default_show
-        content.locale = config.config_default_locale
-        content.default_language = config.config_default_language
-    return render_title_template(
-        "plain_user_edit.html",
-        new_user=1,
-        content=content,
-        config=config,
-        translations=translations,
-        languages=languages,
-        title=_("Add New User"),
-        page="newuser",
-        kobo_support=kobo_support,
-        registered_oauth=oauth_check,
-    )
-
-
 @admi.route("/admin/mailsettings", methods=["GET"])
 @user_login_required
 @admin_required
@@ -1444,71 +1400,6 @@ def update_scheduledtasks():
             flash(_("Settings DB is not Writeable"), category="error")
 
     return edit_scheduledtasks()
-
-
-@admi.route("/admin/user/<int:user_id>", methods=["GET", "POST"])
-@user_login_required
-@admin_required
-def edit_user(user_id):
-    content = ub.session.query(ub.User).filter(ub.User.id == int(user_id)).first()  # type: ub.User  # pyright: ignore[reportArgumentType]
-    if not content or (not config.config_anonbrowse and content.name == "Guest"):
-        flash(_("User not found"), category="error")
-        return redirect(url_for("admin.admin"))
-    languages = calibre_db.speaking_language(return_all_languages=True)
-    translations = get_available_locale()
-    kobo_support = feature_support["kobo"] and config.config_kobo_sync
-    if request.method == "POST":
-        to_save = request.form.to_dict()
-        resp = _handle_edit_user(to_save, content, languages, translations, kobo_support)
-        if resp:
-            return resp
-        ub.create_audit_log_entry(
-            user_id=current_user.id,
-            action="edit",
-            resource_type="user",
-            resource_id=user_id,
-            details=f"Edited user: {content.name}",
-            ip_address=helper.get_client_ip(),
-        )
-    return render_title_template(
-        "plain_user_edit.html",
-        translations=translations,
-        languages=languages,
-        new_user=0,
-        content=content,
-        config=config,
-        registered_oauth=oauth_check,
-        mail_configured=config.get_mail_server_configured(),
-        kobo_support=kobo_support,
-        title=_("Edit User %(nick)s", nick=content.name),
-        page="edituser",
-    )
-
-
-@admi.route("/admin/resetpassword/<int:user_id>", methods=["POST"])
-@user_login_required
-@admin_required
-def reset_user_password(user_id):
-    if current_user is not None and current_user.is_authenticated:
-        ret, message = reset_password(user_id)
-        if ret == 1:
-            log.debug("Password for user %s reset", message)
-            flash(_("Success! Password for user %(user)s reset", user=message), category="success")
-            ub.create_audit_log_entry(
-                user_id=current_user.id,
-                action="edit",
-                resource_type="user",
-                resource_id=user_id,
-                details=f"Password reset for user: {message}",
-                ip_address=helper.get_client_ip(),
-            )
-        elif ret == 0:
-            log.error("An unknown error occurred. Please try again later.")
-            flash(_("Oops! An unknown error occurred. Please try again later."), category="error")
-        else:
-            log.error("Please configure the SMTP mail settings.")
-            flash(_("Oops! Please configure the SMTP mail settings."), category="error")
-    return redirect(url_for("admin.admin"))
 
 
 @admi.route("/admin/logfile")
@@ -2006,203 +1897,6 @@ def _db_configuration_result(error_flash=None, gdrive_error=None):
         title=_("Database Configuration"),
         page="dbconfig",
     )
-
-
-def _handle_new_user(to_save, content, languages, translations, kobo_support):
-    content.default_language = to_save["default_language"]
-    content.locale = to_save.get("locale", content.locale)
-
-    content.sidebar_view = sum(int(key[5:]) for key in to_save if key.startswith("show_"))
-    if "show_detail_random" in to_save:
-        content.sidebar_view |= constants.DETAIL_RANDOM
-
-    content.role = constants.selected_roles(to_save)
-    try:
-        if not to_save["name"] or not to_save["email"] or not to_save["password"]:
-            log.info("Missing entries on new user")
-            raise Exception(_("Oops! Please complete all fields."))
-        content.password = generate_password_hash(helper.valid_password(to_save.get("password", "")))
-        content.email = check_email(to_save["email"])
-        # Query username, if not existing, change
-        content.name = check_username(to_save["name"])
-        if to_save.get("kindle_mail"):
-            content.kindle_mail = valid_email(to_save["kindle_mail"])
-        if config.config_public_reg and not check_valid_domain(content.email):
-            log.info(f"E-mail: {content.email} for new user is not from valid domain")
-            raise Exception(_("E-mail is not from valid domain"))
-    except Exception as ex:
-        flash(str(ex), category="error")
-        return render_title_template(
-            "plain_user_edit.html",
-            new_user=1,
-            content=content,
-            config=config,
-            translations=translations,
-            languages=languages,
-            title=_("Add new user"),
-            page="newuser",
-            kobo_support=kobo_support,
-            registered_oauth=oauth_check,
-        )
-    try:
-        content.allowed_tags = config.config_allowed_tags
-        content.denied_tags = config.config_denied_tags
-        content.allowed_column_value = config.config_allowed_column_value
-        content.denied_column_value = config.config_denied_column_value
-        # No default value for kobo sync shelf setting
-        content.kobo_only_shelves_sync = to_save.get("kobo_only_shelves_sync", 0) == "on"
-        ub.session.add(content)
-        ub.session.commit()
-        flash(_("User '%(user)s' created", user=content.name), category="success")
-        log.debug(f"User {content.name} created")
-        return redirect(url_for("admin.admin"))
-    except IntegrityError:
-        ub.session.rollback()
-        log.error(f"Found an existing account for {content.name} or {content.email}")
-        flash(_("Oops! An account already exists for this Email. or name."), category="error")
-    except OperationalError as e:
-        ub.session.rollback()
-        log.error_or_exception(f"Settings Database error: {e}")
-        flash(_("Oops! Database Error: %(error)s.", error=getattr(e, "orig", e)), category="error")
-
-
-def _delete_user(content):
-    if (
-        ub.session.query(ub.User)
-        .filter(
-            ub.User.role.op("&")(constants.ROLE_ADMIN) == constants.ROLE_ADMIN,  # pyright: ignore[reportAttributeAccessIssue]
-            ub.User.id != content.id,
-        )
-        .count()
-    ):
-        if content.name != "Guest":
-            # Delete all books in shelfs belonging to user, all shelfs of user, downloadstat of user, read status
-            # and user itself
-            ub.session.query(ub.ReadBook).filter(content.id == ub.ReadBook.user_id).delete()
-            ub.session.query(ub.Downloads).filter(content.id == ub.Downloads.user_id).delete()
-            for us in ub.session.query(ub.Shelf).filter(content.id == ub.Shelf.user_id):
-                ub.session.query(ub.BookShelf).filter(us.id == ub.BookShelf.shelf).delete()
-            ub.session.query(ub.Shelf).filter(content.id == ub.Shelf.user_id).delete()
-            ub.session.query(ub.Bookmark).filter(content.id == ub.Bookmark.user_id).delete()
-            ub.session.query(ub.User).filter(ub.User.id == content.id).delete()
-            ub.session.query(ub.ArchivedBook).filter(ub.ArchivedBook.user_id == content.id).delete()
-            ub.session.query(ub.RemoteAuthToken).filter(ub.RemoteAuthToken.user_id == content.id).delete()
-            ub.session.query(ub.User_Sessions).filter(ub.User_Sessions.user_id == content.id).delete()  # pyright: ignore[reportGeneralTypeIssues]
-            ub.session.query(ub.KoboSyncedBooks).filter(ub.KoboSyncedBooks.user_id == content.id).delete()
-            # delete KoboReadingState and all it's children
-            kobo_entries = ub.session.query(ub.KoboReadingState).filter(ub.KoboReadingState.user_id == content.id).all()
-            for kobo_entry in kobo_entries:
-                ub.session.delete(kobo_entry)
-            ub.session_commit()
-            log.info(f"User {content.name} deleted")
-            return _("User '%(nick)s' deleted", nick=content.name)
-        else:
-            # log.warning(_("Can't delete Guest User"))
-            if content.name == ub.ANONYMOUS_DOWNLOADS_USER_NAME:
-                raise Exception(_("Can't delete the anonymous downloads counter user"))
-            raise Exception(_("Can't delete Guest User"))
-    else:
-        # log.warning("No admin user remaining, can't delete user")
-        raise Exception(_("No admin user remaining, can't delete user"))
-
-
-def _handle_edit_user(to_save, content, languages, translations, kobo_support):
-    if to_save.get("delete"):
-        try:
-            flash(_delete_user(content), category="success")
-        except Exception as ex:
-            log.error(ex)
-            flash(str(ex), category="error")
-        return redirect(url_for("admin.admin"))
-    else:
-        if (
-            not ub.session.query(ub.User)
-            .filter(
-                ub.User.role.op("&")(constants.ROLE_ADMIN) == constants.ROLE_ADMIN,  # pyright: ignore[reportAttributeAccessIssue]
-                ub.User.id != content.id,
-            )
-            .count()
-            and "admin_role" not in to_save
-        ):
-            log.warning(f"No admin user remaining, can't remove admin role from {content.name}")
-            flash(_("No admin user remaining, can't remove admin role"), category="error")
-            return redirect(url_for("admin.admin"))
-
-        val = [int(k[5:]) for k in to_save if k.startswith("show_")]
-        sidebar, __ = get_sidebar_config()
-        for element in sidebar:
-            value = element["visibility"]
-            if value in val and not content.check_visibility(value):
-                content.sidebar_view |= value
-            elif value not in val and content.check_visibility(value):
-                content.sidebar_view &= ~value
-
-        if to_save.get("Show_detail_random"):
-            content.sidebar_view |= constants.DETAIL_RANDOM
-        else:
-            content.sidebar_view &= ~constants.DETAIL_RANDOM
-
-        old_state = content.kobo_only_shelves_sync
-        content.kobo_only_shelves_sync = int(to_save.get("kobo_only_shelves_sync") == "on") or 0
-        # 1 -> 0: nothing has to be done
-        # 0 -> 1: all synced books have to be added to archived books, + currently synced shelfs
-        # which don't have to be synced have to be removed (added to Shelf archive)
-        if old_state == 0 and content.kobo_only_shelves_sync == 1:
-            kobo_sync_status.update_on_sync_shelfs(content.id)
-        if to_save.get("default_language"):
-            content.default_language = to_save["default_language"]
-        if to_save.get("locale"):
-            content.locale = to_save["locale"]
-        try:
-            anonymous = content.is_anonymous
-            content.role = constants.selected_roles(to_save)
-            if anonymous:
-                content.role |= constants.ROLE_ANONYMOUS
-            else:
-                content.role &= ~constants.ROLE_ANONYMOUS
-                if to_save.get("password", ""):
-                    content.password = generate_password_hash(helper.valid_password(to_save.get("password", "")))
-
-            new_email = valid_email(to_save.get("email", content.email))
-            if not new_email:
-                raise Exception(_("Email can't be empty and has to be a valid Email"))
-            if new_email != content.email:
-                content.email = check_email(new_email)
-            # Query username, if not existing, change
-            if to_save.get("name", content.name) != content.name:
-                if to_save.get("name") == "Guest":
-                    raise Exception(_("Guest Name can't be changed"))
-                content.name = check_username(to_save["name"])
-            if to_save.get("kindle_mail") != content.kindle_mail:
-                content.kindle_mail = valid_email(to_save["kindle_mail"]) if to_save["kindle_mail"] else ""
-        except Exception as ex:
-            log.error(ex)
-            flash(str(ex), category="error")
-            return render_title_template(
-                "plain_user_edit.html",
-                translations=translations,
-                languages=languages,
-                mail_configured=config.get_mail_server_configured(),
-                kobo_support=kobo_support,
-                new_user=0,
-                content=content,
-                config=config,
-                registered_oauth=oauth_check,
-                title=_("Edit User %(nick)s", nick=content.name),
-                page="edituser",
-            )
-    try:
-        ub.session_commit()
-        flash(_("User '%(nick)s' updated", nick=content.name), category="success")
-    except IntegrityError as ex:
-        ub.session.rollback()
-        log.error(f"An unknown error occurred while changing user: {ex!s}")
-        flash(_("Oops! An unknown error occurred. Please try again later."), category="error")
-    except OperationalError as e:
-        ub.session.rollback()
-        log.error_or_exception(f"Settings Database error: {e}")
-        flash(_("Oops! Database Error: %(error)s.", error=getattr(e, "orig", e)), category="error")
-    return ""
 
 
 def extract_user_data_from_field(user, field):

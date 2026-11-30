@@ -12,14 +12,14 @@
       <thead><tr><th>{{ _('Username') }}</th><th>{{ _('Email') }}</th><th>{{ _('Downloads') }}</th><th>{{ _('Admin') }}</th><th>{{ _('Upload') }}</th><th>{{ _('Download') }}</th><th>{{ _('Edit') }}</th></tr></thead>
       <tbody>
       {% for user in allUser if not user.role_anonymous() or config.config_anonbrowse %}
-        <tr><td><a href="{{ url_for('admin.edit_user', user_id=user.id) }}">{{ user.name }}</a></td><td>{{ user.email or '—' }}</td><td>{{ downloadSums.get(user.id, 0) }}</td><td>{{ bool(user.role_admin()) }}</td><td>{% if config.config_uploading %}{{ bool(user.role_upload()) }}{% else %}—{% endif %}</td><td>{{ bool(user.role_download()) }}</td><td>{{ bool(user.role_edit()) }}</td></tr>
+        <tr><td><a href="/admin/user/{{ user.id }}">{{ user.name }}</a></td><td>{{ user.email or '—' }}</td><td>{{ downloadSums.get(user.id, 0) }}</td><td>{{ bool(user.role_admin()) }}</td><td>{% if config.config_uploading %}{{ bool(user.role_upload()) }}{% else %}—{% endif %}</td><td>{{ bool(user.role_download()) }}</td><td>{{ bool(user.role_edit()) }}</td></tr>
       {% endfor %}
       </tbody>
     </table>
   </div>
   {% endif %}
   <div class="plain-links">
-    <a class="button" id="admin_new_user" href="{{ url_for('admin.new_user') }}">{{ _('Add New User') }}</a>
+    <a class="button" id="admin_new_user" href="/admin/user/new">{{ _('Add New User') }}</a>
     {% if config.config_login_type == 1 %}<form action="{{ url_for('admin.import_ldap_users') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" id="import_ldap_users">{{ _('Import LDAP Users') }}</button></form>{% endif %}
   </div>
 </section>

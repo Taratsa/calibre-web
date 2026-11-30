@@ -181,6 +181,7 @@ if prometheus_available:
 @app.before_request
 def before_request_recover_session():
     ub.recover_session()
+    ub.refresh_after_external_write(config.load)
 
 
 @app.before_request

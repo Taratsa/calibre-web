@@ -28,6 +28,7 @@ pub mod legacy;
 pub mod library;
 pub mod locale;
 pub mod login;
+pub mod mailer;
 pub mod manticore;
 pub mod meta;
 pub mod mime;
@@ -43,6 +44,7 @@ pub mod ratelimit;
 pub mod reader;
 pub mod readium;
 pub mod recovery;
+pub mod restrictions;
 pub mod secretbox;
 pub mod security;
 pub mod session;
@@ -53,6 +55,9 @@ pub mod suggest;
 pub mod totp;
 pub mod turnstile;
 pub mod twofa;
+pub mod userrules;
+pub mod users_admin;
+pub mod users_db;
 pub mod webhook_check;
 pub mod webhook_upload;
 pub mod whoami;
@@ -181,6 +186,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::login::routes())
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())
+        .merge(crate::users_admin::routes())
         .merge(crate::clippings_admin::routes())
         .merge(crate::fulltext_index::routes())
         .merge(crate::books_admin::routes())

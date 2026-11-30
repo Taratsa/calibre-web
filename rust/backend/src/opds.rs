@@ -305,6 +305,28 @@ pub enum Labels {
 }
 
 impl Labels {
+    /// The catalog of `<translations dir>/<locale>/LC_MESSAGES/messages.mo`, or English when it is missing.
+    pub fn for_locale(translations: &FsPath, locale: &str) -> Labels {
+        if locale.is_empty() || locale == "en" {
+            return Labels::English;
+        }
+        catalog_at(&translations.join(locale).join("LC_MESSAGES/messages.mo"))
+            .map_or(Labels::English, Labels::Catalog)
+    }
+
+    /// `gettext(msgid)` for a message that is not a `'static` literal; an empty translation stays English.
+    pub fn text<'a>(&'a self, msgid: &'a str) -> &'a str {
+        match self {
+            Labels::English => msgid,
+            Labels::Catalog(catalog) => catalog
+                .messages
+                .get(msgid)
+                .map(String::as_str)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(msgid),
+        }
+    }
+
     pub fn get(&self, msgid: &'static str) -> &str {
         match self {
             Labels::English => msgid,
@@ -373,7 +395,7 @@ impl Catalog {
 static CATALOGS: LazyLock<Mutex<HashMap<PathBuf, Arc<Catalog>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn catalog_at(path: &FsPath) -> Option<Arc<Catalog>> {
+pub(crate) fn catalog_at(path: &FsPath) -> Option<Arc<Catalog>> {
     let mut catalogs = CATALOGS.lock().ok()?;
     if let Some(found) = catalogs.get(path) {
         return Some(found.clone());

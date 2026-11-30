@@ -21,7 +21,7 @@ const TWOFA_COLUMNS: [(&str, &str); 4] = [
     ("twofa_enabled_at", "TEXT"),
 ];
 
-fn open(app_db: &Path) -> rusqlite::Result<Connection> {
+pub(crate) fn open(app_db: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open_with_flags(
         app_db,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -31,6 +31,23 @@ fn open(app_db: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// The single row Flask polls (`ub.refresh_after_external_write`): every Rust write to state Flask also caches (users,
+/// settings, restrictions) bumps `stamp`, so Flask drops its ORM identity map and reloads `config` before its next
+/// request. Created here, never by the ORM.
+pub fn ensure_change_stamp(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS rust_changes (id INTEGER PRIMARY KEY CHECK (id = 1), stamp INTEGER NOT NULL);
+         INSERT OR IGNORE INTO rust_changes (id, stamp) VALUES (1, 0);",
+    )
+}
+
+/// Mark that Rust changed state Flask caches. Call inside the same transaction as the write when there is one.
+pub fn touch_external(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_change_stamp(conn)?;
+    conn.execute("UPDATE rust_changes SET stamp = stamp + 1 WHERE id = 1", [])?;
+    Ok(())
+}
+
 /// `ALTER TABLE user ADD COLUMN …` for each missing second-factor column. Runs once at startup; a database Flask has
 /// not created yet is left alone (the login route then answers with an error, it cannot authenticate anyone anyway).
 pub fn ensure_schema(app_db: &Path) {
@@ -38,6 +55,9 @@ pub fn ensure_schema(app_db: &Path) {
         tracing::error!("cannot open {app_db:?} to prepare the second-factor columns");
         return;
     };
+    if let Err(error) = ensure_change_stamp(&conn) {
+        tracing::error!("cannot create rust_changes: {error}");
+    }
     for (name, kind) in TWOFA_COLUMNS {
         if let Err(error) =
             conn.execute_batch(&format!("ALTER TABLE user ADD COLUMN {name} {kind}"))

@@ -980,6 +980,43 @@ def recover_session():
             log.error("Unable to recover the app.db session: %s", e)
 
 
+_external_stamp = None
+
+
+def refresh_after_external_write(on_change=None):
+    """Drop what the process-wide ORM session cached when Rust wrote rows Flask also reads.
+
+    Rust owns the user, settings and restriction writes of the ported admin pages (``rust/backend``). It bumps
+    ``rust_changes.stamp`` after each one (``authdb::touch_external``). ``session`` and ``config`` live for the whole
+    process, so without this a Rust edit stays invisible to Flask until its next commit or a restart. The check is one
+    primary-key read on a throwaway read-only connection, so it never opens a transaction on the shared session.
+    """
+    global _external_stamp
+    if app_DB_path is None:
+        return
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{app_DB_path}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT stamp FROM rust_changes WHERE id = 1").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return  # the table is created by the Rust backend; without it there is nothing to follow
+    stamp = row[0] if row else 0
+    previous, _external_stamp = _external_stamp, stamp
+    if previous is None or previous == stamp:
+        return
+    try:
+        session.expire_all()
+        if on_change is not None:
+            on_change()
+        log.info("Reloaded app.db state after a write by the Rust backend")
+    except exc.SQLAlchemyError as e:
+        log.error("Unable to reload app.db state after a Rust write: %s", e)
+
+
 # Generate user Guest (translated text), as anonymous user, no rights
 def create_anonymous_user(_session):
     user = User()

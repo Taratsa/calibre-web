@@ -1268,6 +1268,43 @@ Two live search systems (plus the legacy advanced-search form):
   The files stay tracked (only `book-slugs.json` is needed by the Flask image build, the rest let the Astro image build
   without the live DBs); commit data with `git add frontend/src/data && git commit` and code with `commit.draft()`
 
+### User admin in Rust (`/admin/user/*`, written 2026-11-30, deploy pending)
+- `rust/backend/src/users_admin.rs` serves `/admin/user/<id>`, `/admin/user/new`, `/admin/user/<id>/restrictions` and
+  `/admin/resetpassword/<id>`; `users_db.rs` is the `app.db` access, `userrules.rs` the pure rules (roles, sidebar bits,
+  `valid_email`, checked against 33 e-mail and 7 `strip_whitespaces` vectors taken from Flask's own functions in
+  `tests/data/user_vectors.json`), `restrictions.rs` the comma-list helpers, `mailer.rs` the SMTP sender (`lettre`,
+  rustls: the same provider `reqwest` already uses, no second crypto stack) and `password.rs` now also GENERATES werkzeug
+  `scrypt:32768:8:1$<16 chars>$<128 hex>` hashes and applies `config_password_*` (`Policy`). Flask's `edit_user`,
+  `new_user`, `reset_user_password`, `_handle_new_user`, `_handle_edit_user` and `_delete_user` were deleted. The four
+  `/ajax/*restriction*` routes and `restriction_addition/deletion` STAY: the UI-config page (`config_view_edit.html`, via
+  `table.js`) uses them with user id 0 for the new-account template lists, until that page is ported. `/me`
+  (`web.profile`) still renders `plain_user_edit.html`, trimmed to the profile fields.
+- **No AJAX**: restrictions are server-rendered forms (one per row, one to add) that name the list and the index, then
+  redirect back. Flask's plain editor never sent the `submit_allow`/`submit_deny` field its `delete_restriction`
+  required, so "Remove" did nothing there (found by reading, not run); Rust removes by index. The new-account template
+  lists (`config_allowed_tags` and friends) stay on the UI-config page.
+- **Flask learns about Rust writes**: every Rust write that Flask also caches bumps `rust_changes.stamp`
+  (`authdb::touch_external`, same transaction), and `ub.refresh_after_external_write()` (called from
+  `before_request_recover_session` in `web.py`) expires the ORM session and reloads `config` when the stamp moved.
+  Checked in a throwaway copy of the app: a write by another connection stayed invisible until the hook ran, then the
+  new e-mail was read and `config.load` called once; a second call was a no-op. Any future Rust write to `user`,
+  `settings` or restriction columns MUST call `touch_external`.
+- Differences from Flask on purpose: the password mail is sent BEFORE the new hash is stored (a failed delivery used to
+  leave the account on a password nobody knew); the lowercase `show_detail_random` check Flask used on create (the form
+  sends `Show_detail_random`) is fixed; turning ON "Sync only books in selected shelves with Kobo" is refused with a
+  message (Flask archives the account's synced books and shelves there, not ported; the library has Kobo sync off);
+  Gmail-transport mail is not sent by Rust (the reset reports "configure SMTP"); flash messages travel in `?done=` /
+  `?error=` like the clippings admin; the profile page is untouched.
+- Deleting turns `PRAGMA foreign_keys` OFF on its own connection, like Flask's ORM engine, because `audit_log` rows keep
+  pointing at deleted accounts (see "FK policy"). Child rows are removed in Flask's order.
+- Tests: `tests/users_admin.rs` builds its database from the REAL `app.db` schema (`tests/data/app_schema.sql`,
+  exported from production without the FTS shadow tables) and covers the gate, CSRF, save, refusals, create, delete with
+  children and the Guest/last-admin guards, restrictions and a failed mail. Verified: Flask's `check_password_hash`
+  accepts Rust-generated hashes (3 passwords incl. non-ASCII). Not verified: a real SMTP server, a browser session.
+- Caddy: `/home/devuser/backups/Caddyfile.users-rust.patch` (and the tested whole file `.tested`) sends
+  `/admin/user/new /admin/user/* /admin/resetpassword/*` to Rust first with Flask as failover. NOT applied. Apply it
+  with the image that carries these routes; the Flask routes are gone in the same change.
+
 ### Clippings Admin (`/admin/clippings`)
 - Admin-only dashboard (sidebar "Clippings", `role_admin`) for old newsletter / press clippings ("kliping"). Each
   clipping is ONE Markdown file `<id>.md`: YAML frontmatter = metadata, body = transcribed Markdown. The files are the
