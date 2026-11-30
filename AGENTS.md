@@ -1274,9 +1274,15 @@ Two live search systems (plus the legacy advanced-search form):
   HTML in a clipping is escaped, and `javascript:`/`data:` links are not linkified); the admin preview uses markdown2 +
   nh3, so they can differ on edge cases. Detail pages emit `NewsArticle` JSON-LD (`<` escaped), are in the sitemap
   (`utils/sitemap.ts`) and nav; filtered/paged list views are `noindex`
-- Production Caddy sends `/admin/clippings /admin/clippings/*` to Rust first (patch
-  `/home/devuser/backups/Caddyfile.clippings-rust.patch`, apply with the image that first ships the Rust routes; Flask
-  stays the failover). `/kliping/*` is served by Astro (the default), so no Caddy change there. The Flask blueprint,
+- **LIVE since 2026-11-30 ~03:27 UTC** (image `calibre-web:local` built from a clean `git archive HEAD` at `f90ace32d`,
+  rollback `calibre-web:pre-fulltext-rust`; the earlier working-tree build is kept as `calibre-web:worktree-fulltext`;
+  Caddyfile backup `/home/devuser/backups/Caddyfile.pre-clippings-fulltext.2026-11-30`). Production Caddy sends
+  `/admin/clippings /admin/clippings/*` (patch `Caddyfile.clippings-rust.patch`) and `/fulltext/run /admin/fulltext*`
+  (patch `Caddyfile.fulltext-rust.patch`) to Rust first, Flask the failover. Checked after the deploy: origin answers 303
+  to `/login` for all of them anonymously, `/admin/books` and `/opds/new` unchanged, a push to `/internal/fulltext/*`
+  from the Caddy container is 403 and from loopback is 400 on a bad body. NOT checked live: a logged-in admin clicking
+  "Rebuild Full-Text Index Now" or saving a clipping (Cloudflare challenges curl on `/admin*`, so the pages need a
+  browser session), and a full-scale reindex. `/kliping/*` is served by Astro (the default), so no Caddy change there. The Flask blueprint,
   its two templates, the two legacy templates and the `clippings-store-is-pure` import-linter contract were deleted in
   the same change
 

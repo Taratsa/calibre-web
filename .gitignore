@@ -75,6 +75,8 @@ frontend/public/*.txt
 rust/taratsa_text/target/
 rust/backend/target/
 rust/rebuildd/target/
+rust/text_html/target/
+rust/text_html/Cargo.lock
 
 # Sentence-tone model, downloaded and checksum-pinned by the Dockerfile
 cps/sentiment_model/
