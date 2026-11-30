@@ -1250,9 +1250,11 @@ Two live search systems (plus the legacy advanced-search form):
   comparisons). Keep the Flask fallback for cookies, credentials, unknown IDs, odd paths and the old host.
 - `/stats` is now Rust (`stats.rs`): authenticated read-only catalogue counts from `metadata.db`, private/no-store, and no
   Python/OS version leakage. The public Astro `/data/` page remains the richer replacement. It is not deployed yet.
-- `/basic` is still the Flask simple-theme search/detail UI and remains reachable because `config_theme=1` and its old layout
-  still links to it. Shelves also remain: the public Astro snapshot has 8 public shelves/486 links, while Flask still owns
-  shelf mutation and the book-page shelf controls. Do not delete either without a separate UI cutover.
+- `/basic` now has a Rust compatibility redirect (`legacy_basic.rs`): anonymous valid `?query=` requests go to `/search/?q=`
+  and known `/basic_book/<id>` requests go through the canonical slug map; cookie/credential, malformed and unknown cases
+  still fall back to Flask. The old simple-theme config is still `config_theme=1`, but no public Astro page links to `/basic`.
+  Shelves still remain: the public Astro snapshot has 8 public shelves/486 links, while Flask owns shelf mutation and the
+  book-page shelf controls. Do not delete shelf mutation without a separate UI cutover.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
   Their Flask routes can be retired only as an explicit cleanup, after checking no deployment needs a dormant re-enable path.

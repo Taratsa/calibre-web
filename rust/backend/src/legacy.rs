@@ -239,7 +239,7 @@ impl AppState {
 
     /// Slug of a book, re-reading the file when its mtime changed (like `_get_book_slugs`). `None` for an id that is
     /// not in the map and when the map cannot be read: both are Flask's to answer.
-    fn book_slug(&self, id: i64) -> Option<String> {
+    pub(crate) fn book_slug(&self, id: i64) -> Option<String> {
         let path = self.book_slugs_file()?;
         let mtime = std::fs::metadata(&path)
             .ok()?

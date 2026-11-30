@@ -32,6 +32,7 @@ pub mod fulltext_index;
 pub mod health;
 pub mod jobs;
 pub mod legacy;
+pub mod legacy_basic;
 pub mod library;
 pub mod locale;
 pub mod login;
@@ -208,6 +209,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(ocr_status::routes())
         .merge(readium::routes())
         .merge(legacy::routes())
+        .merge(legacy_basic::routes())
         .merge(crate::login::routes())
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())
