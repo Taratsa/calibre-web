@@ -1394,6 +1394,32 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
+### Basic configuration page (`/admin/config`, Rust, written 2026-11-30; deploy pending)
+- `rust/backend/src/config_admin.rs` serves `GET`/`POST /admin/config`: server port, cert/key files, update channel,
+  trusted hosts; log level, logfile, access log and its file; feature flags (unicode filenames, embedded metadata,
+  uploads and their formats, anonymous browsing, public registration and e-mail usernames, magic-link remote login, Kobo
+  sync/proxy/external port, Goodreads, Google Books key, reverse-proxy login and its header); external binaries (Calibre
+  dir, converter settings, kepubify, unrar); security (rate limiter and backend, extension/content check, session
+  protection, password policy and its five rules).
+- **The login type and the LDAP/OAuth credential forms stay on Flask** until those flows are ported: the page shows the
+  login type as a hidden field and refuses a POST that changes it, with a message. This is the one intentional gap.
+- Validation before any write: port and external port 1-65535, update channel 0/2, log level 10/20/30/40 (`logger.
+  is_valid_logfile` rules), cert/key files must exist, the Calibre directory must hold `ebook-convert`, `calibredb` and
+  `ebook-meta`, executable (the version probe is not run), kepubify must be a file and unrar must exist, password length
+  1-40. Switching remote login off deletes the pending `remote_auth_token` rows (token_type 0), as Flask does.
+- A save that moves the port, SSL files, log settings, Kobo sync, the session protection or the rate limiter redirects to
+  `?restart=1` and says the container must be restarted; **Rust never restarts the Flask process** (Flask's page called
+  `web_server.stop(True)`). The upload-format list is lower-cased and de-duplicated like `helper.uniq`.
+- One transaction, `authdb::touch_external`, one audit row (`config`/`basic`); the result travels in the redirect.
+- Deleted from Flask: `configuration`, `ajax_config`, `_configuration_update_helper`, `_configuration_result`,
+  `_configuration_logfile_helper`, `_configuration_ldap_helper`, `_configuration_oauth_helper`,
+  `_configuration_gdrive_helper`, `plain_config_edit.html`, `plain_conditional_fields.html` and `plain_filechooser.html`.
+  The four domain-list endpoints (`/ajax/{edit,add,delete,list}domain*`) had no consumer left once the mail page moved and
+  are deleted too; `/ajax/pathchooser/` stays because the legacy `main.js` still calls it.
+- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.config-rust.patch` and the tested file `.tested`.
+- Tests: `tests/config_admin.rs` (4: the gate and rendered values, a full save with stamp/audit and the magic-link
+  token cleanup, a port change reporting `?restart=1`, and seven refused forms that write nothing plus a bad CSRF).
+
 ### Database configuration page (`/admin/dbconfig`, Rust, LIVE since 2026-11-30 ~11:35 UTC)
 - `rust/backend/src/dbconfig_admin.rs` serves `GET`/`POST /admin/dbconfig`: the library location, "separate book files"
   (`config_calibre_split`) and the books path. Port of `db_configuration`, `_db_configuration_update_helper`,
