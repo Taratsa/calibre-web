@@ -889,8 +889,12 @@ Two live search systems (plus the legacy advanced-search form):
   `sidebar_view` bits and `ADMIN_USER_SIDEBAR` keep their meaning (a stored bit 1<<17 is simply ignored), and the
   `db.LIST_RELATIONSHIPS["ajax"]` loader set stays because the plain manager uses it. 15 legacy templates
   (`admin.html`, `user_edit.html`, `tasks.html`, `email_edit.html`, ...) are referenced by no route and are left in the
-  tree for a later sweep. Needs a Flask image rebuild to go live; until then the running image still serves the old
-  routes.
+  tree for a later sweep. **LIVE since 2026-11-30 ~04:2x UTC** (image `calibre-web:local` from a clean `git archive HEAD`
+  at `13ca04f87`, rollback `calibre-web:pre-retire-tables`; no Caddy change, the paths were already Flask's). Checked
+  after the recreate: `/table`, `/admin/usertable`, `/ajax/listbooks`, `/ajax/listusers`, `/ajax/editbooks/title` and
+  `/ajax/xchange` answer 404 from the origin; `/admin/view`, `/admin/user/1` and `/tasks` still redirect anonymous callers
+  to `/login`; public `/`, `/search/`, `/opds/new` 200. NOT checked: a logged-in admin opening the dashboard (the
+  "Edit Users" button is gone) or saving a user.
 - **htmx in the admin UI** (2026-11-28): `plain_layout.html` loads the vendored `static/js/libs/htmx.min.js` (2.0.4, 0BSD,
   50.9 KB, 16.4 KB gzip) ONLY for logged-in users, so an anonymous visit to a Flask page carries no extra script, and sets
   the CSRF token once as `<body hx-headers='{"X-CSRFToken": ...}'>` (Flask-WTF accepts that header; a POST without it is a
