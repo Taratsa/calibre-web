@@ -1,6 +1,14 @@
 {% extends "plain_layout.html" %}
 {% macro bool(value) -%}{% if value %}<span class="plain-badge">{{ _('On') }}</span>{% else %}<span class="plain-muted">{{ _('Off') }}</span>{% endif %}{%- endmacro %}
 {% block body %}
+{% set rebuild = request.args.get('rebuild') %}
+{% if rebuild == 'queued' %}
+  <p class="flash flash-success" role="status" id="rebuild-result">{{ _('Frontend rebuild queued. The site is rebuilt in about a minute and a half.') }}</p>
+{% elif rebuild == 'error' %}
+  <p class="flash flash-error" role="alert" id="rebuild-result">{{ _('The rebuild request could not be written. Is the automatic reseed running?') }}</p>
+{% elif rebuild == 'csrf' %}
+  <p class="flash flash-error" role="alert" id="rebuild-result">{{ _('The CSRF token is missing or invalid.') }}</p>
+{% endif %}
 <h1 class="plain-title">{{ _('Administration') }}</h1>
 <p class="plain-subtitle">{{ _('Manage users, library settings, and background work.') }}</p>
 
@@ -46,7 +54,12 @@
   <div class="plain-links">
     <a class="button" id="db_config" href="{{ url_for('admin.db_configuration') }}">{{ _('Edit Calibre Database Configuration') }}</a>
     <a class="button" id="basic_config" href="{{ url_for('admin.configuration') }}">{{ _('Edit Basic Configuration') }}</a>
-    <a class="button" id="view_config" href="{{ url_for('admin.view_configuration') }}">{{ _('Edit UI Configuration') }}</a>
+    <a class="button" id="view_config" href="/admin/viewconfig">{{ _('Edit UI Configuration') }}</a>
+    {# Rust's `/admin/rebuild` drops `data/rebuild-request`; rebuildd watches it and runs build-frontend.sh. #}
+    <form method="post" action="/admin/rebuild" class="plain-inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" id="rebuild_frontend">{{ _('Reseed and Rebuild Frontend') }}</button>
+    </form>
   </div>
 </section>
 

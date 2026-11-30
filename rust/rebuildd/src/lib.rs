@@ -129,9 +129,19 @@ pub fn newest_below(dir: &Path) -> Stamp {
     newest
 }
 
-/// The catalog signal: Calibre's database (with its WAL files) and the clippings. `data/app.db` is deliberately
-/// absent — the anonymous download counter and every login write to it, so watching it would trigger a rebuild after
-/// any visitor's download. A change to app.db alone (a site setting) can be refreshed with `POST /rebuild`.
+/// The file the admin dashboard's "Reseed and rebuild" button writes (through the Rust backend, which owns `/config`).
+/// It is part of the fingerprint, so a click wakes the daemon even when the catalog itself did not move, and the run is
+/// labelled `request` rather than `change`.
+pub const REQUEST_FILE: &str = "data/rebuild-request";
+
+pub fn request_stamp(repo: &Path) -> Stamp {
+    stamp(&repo.join(REQUEST_FILE))
+}
+
+/// The catalog signal: Calibre's database (with its WAL files), the clippings and the admin's rebuild request.
+/// `data/app.db` is deliberately absent — the anonymous download counter and every login write to it, so watching it
+/// would trigger a rebuild after any visitor's download. A change to app.db alone (a site setting) can be refreshed
+/// with `POST /rebuild` or the dashboard button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint(pub Vec<(String, Stamp)>);
 
@@ -148,6 +158,7 @@ pub fn fingerprint(repo: &Path) -> Fingerprint {
         "data/clippings".to_owned(),
         newest_below(&repo.join("data/clippings")),
     ));
+    parts.push((REQUEST_FILE.to_owned(), request_stamp(repo)));
     Fingerprint(parts)
 }
 
@@ -432,6 +443,25 @@ mod tests {
         s.observe_change(t0);
         assert_eq!(s.wait_seconds(t0), Some(90));
         assert_eq!(s.wait_seconds(t0 + Duration::from_secs(60)), Some(30));
+    }
+
+    #[test]
+    fn the_admin_button_writes_a_file_that_moves_the_fingerprint() {
+        let repo = tempfile::TempDir::new().unwrap();
+        let before = super::fingerprint(repo.path());
+        assert_eq!(
+            before
+                .0
+                .iter()
+                .find(|(name, _)| name == super::REQUEST_FILE)
+                .map(|(_, stamp)| *stamp),
+            Some(super::request_stamp(repo.path()))
+        );
+        std::fs::create_dir_all(repo.path().join("data")).unwrap();
+        std::fs::write(repo.path().join(super::REQUEST_FILE), b"1").unwrap();
+        let after = super::fingerprint(repo.path());
+        assert_ne!(before, after, "a click must wake the daemon");
+        assert!(super::request_stamp(repo.path()).modified.is_some());
     }
 
     #[test]

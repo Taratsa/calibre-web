@@ -2,7 +2,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use pustaka_rebuildd::{Config, Reason, Status, dirty_frontend, fingerprint};
+use pustaka_rebuildd::{Config, Reason, Status, dirty_frontend, fingerprint, request_stamp};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,13 +121,30 @@ async fn watch_loop(status: Arc<Status>, stopping: Arc<AtomicBool>) {
     let repo: PathBuf = status.config.repo.clone();
     let poll = status.config.poll;
     let mut observed = fingerprint(&repo);
+    let mut observed_request = request_stamp(&repo);
     loop {
         tokio::time::sleep(poll).await;
         let current = fingerprint(&repo);
         if current != observed {
-            tracing::debug!("catalog changed");
+            let requested = request_stamp(&repo);
+            let from_dashboard = requested != observed_request;
+            tracing::debug!(
+                "catalog changed ({})",
+                if from_dashboard {
+                    "admin request"
+                } else {
+                    "data"
+                }
+            );
             observed = current;
-            status.schedule.lock().await.observe_change(Instant::now());
+            observed_request = requested;
+            let now = Instant::now();
+            let mut schedule = status.schedule.lock().await;
+            if from_dashboard {
+                schedule.request(now);
+            } else {
+                schedule.observe_change(now);
+            }
         }
         let due = {
             let mut schedule = status.schedule.lock().await;

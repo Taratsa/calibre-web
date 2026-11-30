@@ -46,6 +46,7 @@ pub mod random;
 pub mod ratelimit;
 pub mod reader;
 pub mod readium;
+pub mod rebuild_admin;
 pub mod recovery;
 pub mod restrictions;
 pub mod secretbox;
@@ -62,6 +63,7 @@ pub mod upload_admin;
 pub mod userrules;
 pub mod users_admin;
 pub mod users_db;
+pub mod viewconfig;
 pub mod webhook_check;
 pub mod webhook_upload;
 pub mod whoami;
@@ -200,6 +202,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::webhook_check::routes())
         .merge(crate::webhook_upload::routes())
         .merge(crate::upload_admin::routes())
+        .merge(crate::viewconfig::routes())
+        .merge(crate::rebuild_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::opds::routes())
         .merge(crate::opds_guard::routes())
