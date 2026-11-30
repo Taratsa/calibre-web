@@ -38,7 +38,6 @@ def main():
     from .duplicates import duplicates
     from .editbooks import editbook
     from .error_handler import init_errorhandler
-    from .gdrive import gdrive
     from .health import register_health_blueprint
     from .opds import opds
     from .remotelogin import remotelogin
@@ -48,24 +47,6 @@ def main():
     from .tasks_status import tasks
     from .web import web
 
-    try:
-        from flask_limiter.util import get_remote_address
-
-        from .kobo import get_kobo_activated, kobo
-        from .kobo_auth import kobo_auth
-
-        kobo_available = get_kobo_activated()
-    except (ImportError, AttributeError):  # Catch also error for not installed flask-WTF (missing csrf decorator)
-        kobo_available = False
-        kobo = kobo_auth = get_remote_address = None
-
-    try:
-        from .oauth_bb import oauth
-
-        oauth_available = True
-    except ImportError:
-        oauth_available = False
-        oauth = None
 
     from . import web_server
 
@@ -87,21 +68,10 @@ def main():
     app.register_blueprint(admi)
     app.register_blueprint(remotelogin)
     app.register_blueprint(meta)
-    app.register_blueprint(gdrive)
     app.register_blueprint(editbook)
     from .api import api
 
     app.register_blueprint(api)
-    if kobo_available:
-        if get_remote_address is None or kobo is None or kobo_auth is None:
-            raise RuntimeError("Kobo support reported as available but modules failed to import")
-        limiter.limit("3/minute", key_func=get_remote_address)(kobo)
-        app.register_blueprint(kobo)
-        app.register_blueprint(kobo_auth)
-    if oauth_available:
-        if oauth is None:
-            raise RuntimeError("OAuth support reported as available but module failed to import")
-        app.register_blueprint(oauth)
 
     # Self-heal the duplicate index at boot: when the last full scan predates
     # current criteria or the library outgrew the index, queue one rescan.

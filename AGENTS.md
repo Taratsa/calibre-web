@@ -1257,10 +1257,13 @@ Two live search systems (plus the legacy advanced-search form):
   book-page shelf controls. Do not delete shelf mutation without a separate UI cutover.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
-  Their Flask routes can be retired only as an explicit cleanup, after checking no deployment needs a dormant re-enable path.
-- Removing Flask now is unsafe: `cps/` still owns `/basic`, shelf mutations, the add-format editor form, legacy fallback,
-  remaining admin/task actions, and several compatibility paths. The Docker Python runtime and Caddy Flask upstream stay
-  until those routes are either ported or deliberately retired.
+  The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
+  underlying guarded helpers remain for now because active Flask editor/web paths still import cleanup/Drive branches. This
+  is not a Python-stage removal or a live deploy.
+- Removing Flask now is unsafe: `cps/` still owns shelf mutations, the add-format editor form, legacy fallback, remaining
+  admin/task actions, and several compatibility paths. `/basic` now redirects valid anonymous requests through Rust, and
+  `/stats` is Rust-owned, but the Docker Python runtime and Caddy Flask upstream stay until shelf edits, add-format upload,
+  resolution preview/execute and remaining compatibility paths are either ported or deliberately retired.
 
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the
