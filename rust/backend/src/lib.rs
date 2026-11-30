@@ -4,6 +4,7 @@
 
 pub mod accept;
 pub mod admin;
+pub mod audit_admin;
 pub mod auth_page;
 pub mod authdb;
 pub mod authors;
@@ -28,6 +29,7 @@ pub mod legacy;
 pub mod library;
 pub mod locale;
 pub mod login;
+pub mod logs_admin;
 pub mod mailer;
 pub mod manticore;
 pub mod meta;
@@ -187,6 +189,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())
         .merge(crate::users_admin::routes())
+        .merge(crate::audit_admin::routes())
+        .merge(crate::logs_admin::routes())
         .merge(crate::clippings_admin::routes())
         .merge(crate::fulltext_index::routes())
         .merge(crate::books_admin::routes())

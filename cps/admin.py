@@ -31,7 +31,7 @@ from datetime import time as datetime_time
 from functools import wraps
 from urllib.parse import urlparse
 
-from flask import Blueprint, abort, flash, g, jsonify, make_response, redirect, request, send_from_directory, url_for
+from flask import Blueprint, abort, flash, g, jsonify, make_response, redirect, request, url_for
 from flask_babel import format_datetime, format_time, format_timedelta
 from flask_babel import gettext as _
 from markupsafe import Markup
@@ -46,7 +46,6 @@ from . import (
     config,
     constants,
     db,
-    debug_info,
     gdriveutils,
     helper,
     logger,
@@ -1400,83 +1399,6 @@ def update_scheduledtasks():
             flash(_("Settings DB is not Writeable"), category="error")
 
     return edit_scheduledtasks()
-
-
-@admi.route("/admin/logfile")
-@user_login_required
-@admin_required
-def view_logfile():
-    logfiles = {0: logger.get_logfile(config.config_logfile), 1: logger.get_accesslogfile(config.config_access_logfile)}
-    return render_title_template(
-        "logviewer.html",
-        title=_("Logfile viewer"),
-        accesslog_enable=config.config_access_log,
-        log_enable=bool(config.config_logfile != logger.LOG_TO_STDOUT),
-        logfiles=logfiles,
-        page="logfile",
-    )
-
-
-@admi.route("/ajax/log/<int:logtype>")
-@user_login_required
-@admin_required
-def send_logfile(logtype):
-    if logtype == 1:
-        logfile = logger.get_accesslogfile(config.config_access_logfile)
-        return send_from_directory(os.path.dirname(logfile), os.path.basename(logfile))
-    if logtype == 0:
-        logfile = logger.get_logfile(config.config_logfile)
-        return send_from_directory(os.path.dirname(logfile), os.path.basename(logfile))
-    else:
-        return ""
-
-
-@admi.route("/admin/logdownload/<int:logtype>")
-@user_login_required
-@admin_required
-def download_log(logtype):
-    if logtype == 0:
-        file_name = logger.get_logfile(config.config_logfile)
-    elif logtype == 1:
-        file_name = logger.get_accesslogfile(config.config_access_logfile)
-    else:
-        abort(404)
-    if logger.is_valid_logfile(file_name):
-        return debug_info.assemble_logfiles(file_name)
-    abort(404)
-
-
-@admi.route("/admin/audit_log")
-@user_login_required
-@admin_required
-def view_audit_log():
-    page = int(request.args.get("page", 1))
-    entries_per_page = 50
-    total = ub.session.query(ub.AuditLog).count()
-    entries = (
-        ub.session.query(ub.AuditLog)
-        .order_by(ub.AuditLog.created.desc())
-        .offset((page - 1) * entries_per_page)
-        .limit(entries_per_page)
-        .all()
-    )
-    pages = (total + entries_per_page - 1) // entries_per_page
-    return render_title_template(
-        "plain_audit_log.html",
-        entries=entries,
-        cur_page=page,
-        pages=pages,
-        total=total,
-        title=_("Audit Log"),
-        page="audit_log",
-    )
-
-
-@admi.route("/admin/debug")
-@user_login_required
-@admin_required
-def download_debug():
-    return debug_info.send_debug()
 
 
 @admi.route("/get_update_status", methods=["GET"])

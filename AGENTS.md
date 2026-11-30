@@ -1309,6 +1309,21 @@ Two live search systems (plus the legacy advanced-search form):
   a logged-in save, create or delete on production data, a password-reset mail through the real SMTP server, and the
   Flask refresh hook against production traffic (it was checked on a copy).
 
+### Audit log, log viewer and debug pack in Rust (`/admin/audit_log`, `/admin/logfile`, `/admin/debug`, 2026-11-30)
+- `rust/backend/src/audit_admin.rs` (50 rows a page, newest first, Flask's page-number window, time cut to seconds, a
+  deleted account shows "Unknown") and `logs_admin.rs`. Flask's `view_audit_log`, `view_logfile`, `send_logfile`,
+  `download_log`, `download_debug`, `cps/debug_info.py`, `logviewer.html`, `logviewer.js` and `plain_audit_log.html` were
+  deleted; `/ajax/log/<n>` is gone.
+- Differences on purpose: the viewer is server-rendered (`?log=0|1`, the last 1 MiB, the cut line dropped) instead of a
+  script that fetched the whole file; `/dev/stdout` and `/dev/stderr` logs (this deployment's `config_logfile`) have no
+  download (Flask answered with whatever reading its own stdout did; Rust answers 404); `/admin/audit_log?page=abc` is page 1
+  (Flask answered 500); the debug zip's `libs.txt` (Python packages) is `versions.txt` (the backend build).
+  `settings.txt` keeps Flask's filter (no column ending `_e`, naming `api`, `token` or `secret`); a test checks that
+  planted secrets do not appear in the zip.
+- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.logs-rust.patch` and the tested file `.tested`.
+- Moved out of this unit: the domain allow/deny lists and the path chooser stay on Flask with the config page, and
+  `/admin/scheduledtasks` waits for the job queue because saving it re-arms `schedule.register_scheduled_tasks`.
+
 ### Clippings Admin (`/admin/clippings`)
 - Admin-only dashboard (sidebar "Clippings", `role_admin`) for old newsletter / press clippings ("kliping"). Each
   clipping is ONE Markdown file `<id>.md`: YAML frontmatter = metadata, body = transcribed Markdown. The files are the

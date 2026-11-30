@@ -96,9 +96,9 @@
 <section class="plain-section">
   <h2>{{ _('Administration') }}</h2>
   <div class="plain-links">
-    <a class="button" id="debug" href="{{ url_for('admin.download_debug') }}">{{ _('Download Debug Package') }}</a>
-    <a class="button" id="logfile" href="{{ url_for('admin.view_logfile') }}">{{ _('View Logs') }}</a>
-    <a class="button" id="audit_log" href="{{ url_for('admin.view_audit_log') }}">{{ _('View Audit Log') }}</a>
+    <a class="button" id="debug" href="/admin/debug">{{ _('Download Debug Package') }}</a>
+    <a class="button" id="logfile" href="/admin/logfile">{{ _('View Logs') }}</a>
+    <a class="button" id="audit_log" href="/admin/audit_log">{{ _('View Audit Log') }}</a>
     <button type="button" id="restart_database">{{ _('Reconnect Calibre Database') }}</button>
     <button type="button" class="plain-danger" id="admin_restart">{{ _('Restart') }}</button>
     <button type="button" class="plain-danger" id="admin_stop">{{ _('Shutdown') }}</button>

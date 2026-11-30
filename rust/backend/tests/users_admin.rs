@@ -591,3 +591,141 @@ async fn a_reset_whose_mail_cannot_be_sent_keeps_the_old_password() {
         before
     );
 }
+
+#[tokio::test]
+async fn the_audit_log_pages_newest_first_and_names_gone_accounts() {
+    let f = fixture();
+    let conn = Connection::open(&f.app_db).unwrap();
+    // production's ORM engine runs with foreign keys off, which is how an audit row outlives its account
+    conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    for n in 0..120 {
+        conn.execute(
+            "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details, ip_address, created)
+             VALUES (?1, 'edit', 'book', ?2, ?3, '192.0.2.1', ?4)",
+            rusqlite::params![if n == 7 { 99 } else { 3 }, n.to_string(), format!("row <{n}>"), format!("2026-11-30 05:00:{:02}.123456", n % 60)],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let anonymous = request(&f, "GET", "/admin/audit_log", None, None).await;
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+    let (editor, _) = sign_in(&f, "yarasiju").await;
+    assert_eq!(
+        request(&f, "GET", "/admin/audit_log", Some(&editor), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let (admin, _) = sign_in(&f, "adminzxc").await;
+    let first = request(&f, "GET", "/admin/audit_log", Some(&admin), None).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert!(
+        first.body.contains("(120") || first.body.matches("<tr>").count() > 50,
+        "{}",
+        &first.body[..first.body.len().min(300)]
+    );
+    assert!(
+        first.body.contains("2026-11-30 05:00:") && !first.body.contains(".123456"),
+        "seconds only"
+    );
+    assert!(
+        first.body.contains("row &lt;") && !first.body.contains("row <"),
+        "details are escaped"
+    );
+    assert!(first.body.contains("?page=2") && first.body.contains("?page=3"));
+    let last = request(&f, "GET", "/admin/audit_log?page=3", Some(&admin), None).await;
+    assert!(last.body.contains("rel=\"prev\"") && !last.body.contains("rel=\"next\""));
+    let beyond = request(&f, "GET", "/admin/audit_log?page=99", Some(&admin), None).await;
+    assert_eq!(beyond.status, StatusCode::OK);
+    assert!(beyond.body.contains("No audit log entries") || beyond.body.contains("plain-muted"));
+    // Flask answers `?page=abc` with a 500 (`int()` raises) and `?page=0` with a negative OFFSET; here both are page 1.
+    for odd in ["abc", "0", "-3"] {
+        let reply = request(
+            &f,
+            "GET",
+            &format!("/admin/audit_log?page={odd}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "page={odd}");
+        assert!(
+            reply.body.contains("rel=\"next\"") && !reply.body.contains("rel=\"prev\""),
+            "page={odd} is the first page"
+        );
+    }
+    // row 7 belongs to account 99, which does not exist: its name column reads "Unknown"/"Tidak diketahui"
+    let all = request(&f, "GET", "/admin/audit_log?page=3", Some(&admin), None).await;
+    let second = request(&f, "GET", "/admin/audit_log?page=2", Some(&admin), None).await;
+    let combined = format!("{}{}{}", first.body, second.body, all.body);
+    assert!(
+        combined.contains("Tidak diketahui") || combined.contains(">Unknown<"),
+        "a deleted account is named Unknown"
+    );
+    assert!(
+        combined.contains("yarasiju") || combined.contains(">3<"),
+        "a live account shows its name"
+    );
+}
+
+#[tokio::test]
+async fn the_log_pages_are_admin_only_serve_rotated_copies_and_never_leak_secrets() {
+    let f = fixture();
+    let dir = f.app_db.parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("access.log"), "new line <b>\n").unwrap();
+    std::fs::write(dir.join("access.log.1"), "old line\n").unwrap();
+    let conn = Connection::open(&f.app_db).unwrap();
+    conn.execute("UPDATE settings SET config_logfile = '/dev/stdout', config_access_log = 1, config_access_logfile = '', mail_password_e = 'SEALED-SECRET', config_hardcover_token = 'TOKEN-SECRET'", []).unwrap();
+    drop(conn);
+    for uri in ["/admin/logfile", "/admin/logdownload/1", "/admin/debug"] {
+        assert_eq!(
+            request(&f, "GET", uri, None, None).await.status,
+            StatusCode::SEE_OTHER,
+            "{uri}"
+        );
+    }
+    let (editor, _) = sign_in(&f, "yarasiju").await;
+    for uri in ["/admin/logfile", "/admin/logdownload/1", "/admin/debug"] {
+        assert_eq!(
+            request(&f, "GET", uri, Some(&editor), None).await.status,
+            StatusCode::FORBIDDEN,
+            "{uri}"
+        );
+    }
+    let (admin, _) = sign_in(&f, "adminzxc").await;
+    let viewer = request(&f, "GET", "/admin/logfile", Some(&admin), None).await;
+    assert_eq!(viewer.status, StatusCode::OK, "{}", viewer.body);
+    assert!(
+        viewer.body.contains("new line &lt;b&gt;"),
+        "the access log is shown, escaped: {}",
+        &viewer.body[viewer.body.len().saturating_sub(600)..]
+    );
+    assert!(
+        viewer.body.contains("/admin/logdownload/1")
+            && !viewer.body.contains("/admin/logdownload/0"),
+        "stdout has no download"
+    );
+    let download = request(&f, "GET", "/admin/logdownload/1", Some(&admin), None).await;
+    assert_eq!(download.status, StatusCode::OK);
+    // `sorted(glob(name + "*"), reverse=True)`: `access.log.1` sorts after `access.log`, so it comes FIRST: oldest to newest
+    assert_eq!(download.body, "old line\nnew line <b>\n");
+    assert_eq!(
+        request(&f, "GET", "/admin/logdownload/0", Some(&admin), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND,
+        "stdout is not a file"
+    );
+    assert_eq!(
+        request(&f, "GET", "/admin/logdownload/7", Some(&admin), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let pack = request(&f, "GET", "/admin/debug", Some(&admin), None).await;
+    assert_eq!(pack.status, StatusCode::OK);
+    let bytes = pack.body.as_bytes();
+    assert!(bytes.starts_with(b"PK"), "a zip");
+    let text = String::from_utf8_lossy(bytes);
+    assert!(!text.contains("SEALED-SECRET") && !text.contains("TOKEN-SECRET"));
+}
