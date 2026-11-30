@@ -1268,7 +1268,7 @@ Two live search systems (plus the legacy advanced-search form):
   The files stay tracked (only `book-slugs.json` is needed by the Flask image build, the rest let the Astro image build
   without the live DBs); commit data with `git add frontend/src/data && git commit` and code with `commit.draft()`
 
-### User admin in Rust (`/admin/user/*`, written 2026-11-30, deploy pending)
+### User admin in Rust (`/admin/user/*`, LIVE since 2026-11-30 ~06:20 UTC)
 - `rust/backend/src/users_admin.rs` serves `/admin/user/<id>`, `/admin/user/new`, `/admin/user/<id>/restrictions` and
   `/admin/resetpassword/<id>`; `users_db.rs` is the `app.db` access, `userrules.rs` the pure rules (roles, sidebar bits,
   `valid_email`, checked against 33 e-mail and 7 `strip_whitespaces` vectors taken from Flask's own functions in
@@ -1301,9 +1301,13 @@ Two live search systems (plus the legacy advanced-search form):
   exported from production without the FTS shadow tables) and covers the gate, CSRF, save, refusals, create, delete with
   children and the Guest/last-admin guards, restrictions and a failed mail. Verified: Flask's `check_password_hash`
   accepts Rust-generated hashes (3 passwords incl. non-ASCII). Not verified: a real SMTP server, a browser session.
-- Caddy: `/home/devuser/backups/Caddyfile.users-rust.patch` (and the tested whole file `.tested`) sends
-  `/admin/user/new /admin/user/* /admin/resetpassword/*` to Rust first with Flask as failover. NOT applied. Apply it
-  with the image that carries these routes; the Flask routes are gone in the same change.
+- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `d20350225`, rollback `calibre-web:pre-user-rust`;
+  Caddyfile backup `/home/devuser/backups/Caddyfile.pre-users-rust.2026-11-30`, patch `Caddyfile.users-rust.patch`): Caddy
+  sends `/admin/user/new /admin/user/* /admin/resetpassword/*` to Rust first with Flask as failover. Checked after the
+  recreate: every new route answers 303 to `/login` from the Rust origin when anonymous, `/me`, `/admin/view` and
+  `/admin/config` still answer from Flask, public pages 200, `rust_changes` exists (stamp 0), no tracebacks. NOT checked:
+  a logged-in save, create or delete on production data, a password-reset mail through the real SMTP server, and the
+  Flask refresh hook against production traffic (it was checked on a copy).
 
 ### Clippings Admin (`/admin/clippings`)
 - Admin-only dashboard (sidebar "Clippings", `role_admin`) for old newsletter / press clippings ("kliping"). Each
