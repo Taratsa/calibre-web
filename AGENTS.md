@@ -877,9 +877,20 @@ Two live search systems (plus the legacy advanced-search form):
   ported: the library has 6 accounts, so inline and bulk editing across users was not worth a second UI. Users are
   edited one at a time at `/admin/user/<id>` (roles, sidebar, locale, default language, tag/column restrictions, delete,
   reset password) and created at `/admin/user/new`; `_delete_user()` keeps its last-admin and Guest guards for that
-  editor. `table.js` stays because the legacy book table (`/table`) and four other legacy templates still load it. The
-  per-field audit rows (`action="edit"`) the bulk editor wrote are now written only by the per-user editor. Needs a
-  Flask image rebuild to go live; until then the running image still serves the old routes.
+  editor. The per-field audit rows (`action="edit"`) the bulk editor wrote are now written only by the per-user editor.
+- **The legacy book table was retired the same day (user decision)**: `/table`, `/ajax/listbooks`,
+  `/ajax/table_settings`, `/ajax/editbooks/<param>`, `/ajax/sort_value`, `/ajax/simulatemerge`,
+  `/ajax/displayselectedbooks`, `/ajax/archiveselectedbooks`, `/ajax/readselectedbooks`, `/ajax/deleteselectedbooks`,
+  `/ajax/mergebooks`, `/ajax/xchange` and `/ajax/getcustomenum` are gone, with `book_table.html`, the "Books List"
+  sidebar entry, `db.AlchemyEncoder`, `CalibreDB.get_checkbox_sorted()` and the book-table half of `static/js/table.js`
+  (322 lines left: the domain allow/deny tables, the restriction modal, the task table and the author/title sort
+  inputs). `/admin/books` (Rust) is the replacement for search, field edits, archive, read, merge and delete; the one
+  feature with no replacement is "swap author and title" (`/ajax/xchange`). `constants.SIDEBAR_LIST` stays so stored
+  `sidebar_view` bits and `ADMIN_USER_SIDEBAR` keep their meaning (a stored bit 1<<17 is simply ignored), and the
+  `db.LIST_RELATIONSHIPS["ajax"]` loader set stays because the plain manager uses it. 15 legacy templates
+  (`admin.html`, `user_edit.html`, `tasks.html`, `email_edit.html`, ...) are referenced by no route and are left in the
+  tree for a later sweep. Needs a Flask image rebuild to go live; until then the running image still serves the old
+  routes.
 - **htmx in the admin UI** (2026-11-28): `plain_layout.html` loads the vendored `static/js/libs/htmx.min.js` (2.0.4, 0BSD,
   50.9 KB, 16.4 KB gzip) ONLY for logged-in users, so an anonymous visit to a Flask page carries no extra script, and sets
   the CSRF token once as `<body hx-headers='{"X-CSRFToken": ...}'>` (Flask-WTF accepts that header; a POST without it is a
@@ -895,8 +906,8 @@ Two live search systems (plus the legacy advanced-search form):
   request) swaps `GET /admin/books/rows?q=&page=` into `#booklist`; a cell is a button that loads
   `/admin/books/<id>/<field>/edit` (a form), and `POST /admin/books/<id>/<field>` saves and returns the display cell.
   Fields: title, authors, tags (Categories), series, publishers, languages. Every save goes through the SAME
-  `edit_book_param()` as the legacy `/table` editor (title/author folder renames, sort fields, `last_modified`) and
-  `record_list_edit()` (audit entry + frontend rebuild trigger, shared with `edit_list_book`), so the two cannot drift.
+  `edit_book_param()` the legacy `/table` editor used (title/author folder renames, sort fields, `last_modified`) and
+  `record_list_edit()` (audit entry + frontend rebuild trigger).
   A failure (invalid language, a folder that cannot be renamed) re-renders the form with the message and the database
   rolled back; a hostile value is escaped in the cell (checked with `<img onerror>`). The listing is newest first
   (`timestamp`), 60 per page (`config_books_per_page`); an unfiltered listing knows its total, a search only "more
@@ -915,7 +926,7 @@ Two live search systems (plus the legacy advanced-search form):
   ONLY if its copy succeeded (a missing file leaves that source alone and reports it). After a run the server sends
   `HX-Trigger: books-changed` and the list reloads on the same page and query. Ticks are gathered with `hx-include`,
   not a wrapping `<form>`, because the cell editors are forms and forms cannot nest. The legacy `/table` and its
-  `/ajax/*selected*` endpoints stay. Checked in the sandbox with copied files: mark read x3, set series on 2 books,
+  `/ajax/*selected*` endpoints were retired on 2026-11-30 (see below). Checked in the sandbox with copied files: mark read x3, set series on 2 books,
   clear it with an empty value, merge (formats copied, source folder removed, audit entry), delete (row, folder and
   audit entry gone), cancel leaves data untouched, merge of one book is refused. The merge failure path was run too: a
   source whose EPUB was missing answered with the file error, stayed in the library with both formats and wrote no

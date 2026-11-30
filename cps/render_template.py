@@ -256,20 +256,6 @@ def get_sidebar_config(kwargs=None):
             "config_show": content,
         }
     )
-    if not simple:
-        sidebar.append(
-            {
-                "glyph": "glyphicon-th-list",
-                "text": _("Books List"),
-                "link": "web.books_table",
-                "id": "list",
-                "visibility": constants.SIDEBAR_LIST,
-                "public": (not current_user.is_anonymous),
-                "show_text": _("Show Books List"),
-                "config_show": content,
-                "no_param": True,
-            }
-        )
     g.shelves_access = (
         ub.session.query(ub.Shelf)
         .filter(or_(ub.Shelf.is_public == 1, ub.Shelf.user_id == current_user.id))

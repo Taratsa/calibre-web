@@ -41,9 +41,7 @@ from sqlalchemy import (
     create_engine,
 )
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.declarative import DeclarativeMeta
 from sqlalchemy.orm import relationship, scoped_session, selectinload, sessionmaker
-from sqlalchemy.orm.collections import InstrumentedList
 
 try:
     # Compatibility with sqlalchemy 2.0
@@ -561,42 +559,6 @@ class CustomColumns(Base):
         return json.dumps(content, ensure_ascii=False)
 
 
-class AlchemyEncoder(json.JSONEncoder):
-    def default(self, o):
-        if isinstance(o.__class__, DeclarativeMeta):
-            # an SQLAlchemy class
-            fields = {}
-            for field in [x for x in dir(o) if not x.startswith("_") and x != "metadata" and x != "password"]:
-                if field == "books":
-                    continue
-                data = o.__getattribute__(field)
-                try:
-                    if isinstance(data, str):
-                        data = data.replace("'", "'")
-                    elif isinstance(data, InstrumentedList):
-                        el = []
-                        # ele = None
-                        for ele in data:
-                            if hasattr(ele, "value"):  # converter for custom_column values
-                                el.append(str(ele.value))
-                            elif ele.get:
-                                el.append(ele.get())
-                            else:
-                                el.append(json.dumps(ele, cls=AlchemyEncoder))
-                        data = " & ".join(el) if field == "authors" else ",".join(el)
-                        if data == "[]":
-                            data = ""
-                    else:
-                        json.dumps(data)
-                    fields[field] = data
-                except Exception:
-                    fields[field] = ""
-            # a json-encodable dict
-            return fields
-
-        return json.JSONEncoder.default(self, o)
-
-
 class CalibreDB:
     config = None
     config_calibre_dir = None
@@ -960,20 +922,6 @@ class CalibreDB:
         return query.outerjoin(
             ub.ArchivedBook, and_(Books.id == ub.ArchivedBook.book_id, int(current_user.id) == ub.ArchivedBook.user_id)
         )  # pyright: ignore[reportArgumentType]
-
-    @staticmethod
-    def get_checkbox_sorted(inputlist, state, offset, limit, order, combo=False):
-        outcome = []
-        elementlist = {ele[0].id: ele for ele in inputlist} if combo else {ele.id: ele for ele in inputlist}
-        for entry in state:
-            with contextlib.suppress(KeyError):
-                outcome.append(elementlist[entry])
-            del elementlist[entry]
-        for entry in elementlist:
-            outcome.append(elementlist[entry])
-        if order == "asc":
-            outcome.reverse()
-        return outcome[offset : offset + limit]
 
     # Fill indexpage with all requested data from database
     def fill_indexpage(
