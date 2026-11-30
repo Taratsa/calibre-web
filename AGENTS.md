@@ -1235,6 +1235,14 @@ Two live search systems (plus the legacy advanced-search form):
   author link and audit row (0.3 s and ~2 s), a `.exe` refused with its message. In headless Chromium: the panel showed
   "66%" mid-flight, then "Upload done: <title>" with a link, the refusal text, "1 of 2 uploaded" and Close.
 
+### Tasks page (`/tasks`, Rust, written 2026-11-30; deploy pending)
+- `rust/backend/src/tasks_admin.rs` answers `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` from `jobs::Queue`: same
+  five-second polling, admin/all versus user/own visibility, six statuses, progress, runtime and CSRF-protected admin
+  cancel. The rows include a normal POST cancel form; the fragment can be swapped by htmx when the remaining task pages
+  move to Rust.
+- Tests: `tests/tasks_admin.rs` (3: page and fragment visibility, cancel/CSRF, anonymous 303 and non-admin 403).
+  The route is implemented but not deployed; its Caddy entry will be added with the first actual job.
+
 ### Frontend reseed automation (`rust/rebuildd`, 2026-11-28)
 - **The old flow was manual**: the Astro image bakes `frontend/src/data` at build time, so a book added or edited in
   Calibre reached the site only after someone ran `./build-frontend.sh` (seed + image build + recreate). Measured on
