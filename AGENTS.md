@@ -1235,6 +1235,16 @@ Two live search systems (plus the legacy advanced-search form):
   author link and audit row (0.3 s and ~2 s), a `.exe` refused with its message. In headless Chromium: the panel showed
   "66%" mid-flight, then "Upload done: <title>" with a link, the refusal text, "1 of 2 uploaded" and Close.
 
+### Queue task scope (`rust/backend`, written 2026-11-30)
+- The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the
+  exact Flask/Wand local-cover recipe: `convert <cover.jpg> -filter Lanczos -resize <even_width>x<height>! -define
+  jpeg:preserve-settings <uuid>.jpg`; without `jpeg:preserve-settings` CMYK files differ. The shared public files remain
+  `cache/thumbnails/cover_<book>_r<resolution>.jpg|webp`; DB rows remain `<uuid>.jpg` under the two-character cache
+  subdirectory. A full pass must not create rows for a missing cover. The job is written and unit-tested, but not yet
+  connected to the admin button or scheduled runner.
+- Series thumbnails, Google Drive covers, metadata backup, OCR, text analysis, sentence tone and duplicate work remain
+  separate slices; no queue route claims to run them yet.
+
 ### Tasks page (`/tasks`, Rust, written 2026-11-30; deploy pending)
 - `rust/backend/src/tasks_admin.rs` answers `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` from `jobs::Queue`: same
   five-second polling, admin/all versus user/own visibility, six statuses, progress, runtime and CSRF-protected admin
@@ -1429,6 +1439,10 @@ Two live search systems (plus the legacy advanced-search form):
   against Flask on real sRGB and CMYK covers: `-filter Lanczos -resize {even_width}x{height}! -define
   jpeg:preserve-settings` reproduces the existing JPEG; no row is created for a missing cover, and Drive/series remain
   Flask-owned.
+- `thumbnail_admin.rs` now queues the full local pass from `POST /ajax/updateThumbnails` (admin + CSRF, the existing
+  dashboard button's response shape); it refuses when scheduled cover generation is disabled or another cover task is
+  active. `/tasks` and `/ajax/updateThumbnails` are in the tested but unapplied
+  `/home/devuser/backups/Caddyfile.tasks-rust.patch`.
 - Tests: 7 in `jobs.rs` (order and users, cancel of a waiting and a running task, a panic, hidden and self-cleaning
   tasks, the retained-dead limit, the window's end cancelling only scheduled tasks).
 - `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` are now Rust (`tasks_admin.rs`): same 5-second polling, admin/all
