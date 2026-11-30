@@ -120,7 +120,7 @@ async fn login(fixture: &Fixture, user: &str) -> (String, String) {
     let page = request(fixture, "GET", "/login", None, None).await;
     let initial_csrf = page.csrf();
     let cookie = page.cookie();
-    let mut builder = Request::builder()
+    let builder = Request::builder()
         .method("POST")
         .uri("/login")
         .header(header::HOST, "pustaka.example")
@@ -147,7 +147,6 @@ async fn login(fixture: &Fixture, user: &str) -> (String, String) {
     };
     assert_eq!(reply.status, StatusCode::FOUND, "{}", reply.body);
     let session = reply.cookie();
-    let page = request(fixture, "GET", "/admin/view", Some(&session), None).await;
     let csrf_page = request(fixture, "GET", "/admin/config", Some(&session), None).await;
     let csrf = if csrf_page.body.contains("name=\"csrf_token\"") {
         csrf_page.csrf()

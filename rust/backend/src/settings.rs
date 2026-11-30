@@ -45,6 +45,14 @@ pub struct Settings {
     /// Any custom column Flask would print in an OPDS entry (every datatype except composite/series). Any makes the
     /// feeds go to Flask, because the entry body renders them.
     pub custom_columns: bool,
+    /// Scheduled thumbnail/metadata/OCR window settings owned by app.db.
+    pub schedule_start_time: i64,
+    pub schedule_duration: i64,
+    pub schedule_generate_book_covers: bool,
+    pub schedule_generate_series_covers: bool,
+    pub schedule_reconnect: bool,
+    pub schedule_metadata_backup: bool,
+    pub schedule_ocr_scan: bool,
 }
 
 impl Settings {
@@ -113,6 +121,13 @@ pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
                 check_extensions: false,
                 upload_formats: "epub,pdf".to_owned(),
                 custom_columns: false,
+                schedule_start_time: 4,
+                schedule_duration: 10,
+                schedule_generate_book_covers: false,
+                schedule_generate_series_covers: false,
+                schedule_reconnect: false,
+                schedule_metadata_backup: false,
+                schedule_ocr_scan: false,
             })
         },
     )?;
@@ -164,6 +179,31 @@ pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
     // A custom column is printed in every OPDS entry body: while one exists, the feeds stay Flask's. A failed query
     // counts as "exists" (the safe side).
     settings.custom_columns = has_custom_columns(&settings.metadata_db()).unwrap_or(true);
+    if let Ok(values) = conn.query_row(
+        "SELECT schedule_start_time, schedule_duration, schedule_generate_book_covers,
+                schedule_generate_series_covers, schedule_reconnect, schedule_metadata_backup, schedule_ocr_scan
+         FROM settings LIMIT 1",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?.unwrap_or(4),
+                row.get::<_, Option<i64>>(1)?.unwrap_or(10),
+                row.get::<_, Option<i64>>(2)?.unwrap_or(0) != 0,
+                row.get::<_, Option<i64>>(3)?.unwrap_or(0) != 0,
+                row.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+                row.get::<_, Option<i64>>(5)?.unwrap_or(0) != 0,
+                row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
+            ))
+        },
+    ) {
+        settings.schedule_start_time = values.0;
+        settings.schedule_duration = values.1;
+        settings.schedule_generate_book_covers = values.2;
+        settings.schedule_generate_series_covers = values.3;
+        settings.schedule_reconnect = values.4;
+        settings.schedule_metadata_backup = values.5;
+        settings.schedule_ocr_scan = values.6;
+    }
 
     Ok(settings)
 }

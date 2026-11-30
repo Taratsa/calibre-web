@@ -1242,6 +1242,14 @@ Two live search systems (plus the legacy advanced-search form):
   `cache/thumbnails/cover_<book>_r<resolution>.jpg|webp`; DB rows remain `<uuid>.jpg` under the two-character cache
   subdirectory. A full pass must not create rows for a missing cover. The job is written and unit-tested, but not yet
   connected to the admin button or scheduled runner.
+- `thumbnail_admin.rs` queues the full local pass from `POST /ajax/updateThumbnails` (admin + CSRF, the existing
+  dashboard button's response shape); it refuses when scheduled cover generation is disabled or another cover task is
+  active. `/tasks` and `/ajax/updateThumbnails` are in the tested but unapplied
+  `/home/devuser/backups/Caddyfile.tasks-rust.patch`.
+- `schedule_admin.rs` serves `GET`/`POST /admin/scheduledtasks`: start hour, duration, thumbnails, reconnect, metadata
+  backup and OCR flags. It validates hour 0-23 and duration 1-60, writes one transaction with `touch_external`, audits
+  `config`/`scheduled_tasks`, and returns `?done=1`; its write is the queue scheduler re-arm point. Timed dispatch and
+  metadata/OCR jobs are the next slices.
 - Series thumbnails, Google Drive covers, metadata backup, OCR, text analysis, sentence tone and duplicate work remain
   separate slices; no queue route claims to run them yet.
 

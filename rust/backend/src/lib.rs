@@ -53,6 +53,7 @@ pub mod readium;
 pub mod rebuild_admin;
 pub mod recovery;
 pub mod restrictions;
+pub mod schedule_admin;
 pub mod secretbox;
 pub mod security;
 pub mod session;
@@ -222,6 +223,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::dbconfig_admin::routes())
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
+        .merge(crate::schedule_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::tasks_admin::routes())
         .merge(crate::thumbnail_admin::routes())
