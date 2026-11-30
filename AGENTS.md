@@ -887,9 +887,13 @@ Two live search systems (plus the legacy advanced-search form):
   inputs). `/admin/books` (Rust) is the replacement for search, field edits, archive, read, merge and delete; the one
   feature with no replacement is "swap author and title" (`/ajax/xchange`). `constants.SIDEBAR_LIST` stays so stored
   `sidebar_view` bits and `ADMIN_USER_SIDEBAR` keep their meaning (a stored bit 1<<17 is simply ignored), and the
-  `db.LIST_RELATIONSHIPS["ajax"]` loader set stays because the plain manager uses it. 15 legacy templates
-  (`admin.html`, `user_edit.html`, `tasks.html`, `email_edit.html`, ...) are referenced by no route and are left in the
-  tree for a later sweep. **LIVE since 2026-11-30 ~04:2x UTC** (image `calibre-web:local` from a clean `git archive HEAD`
+  `db.LIST_RELATIONSHIPS["ajax"]` loader set stays because the plain manager uses it. The 14 legacy templates no
+  route rendered (`admin.html`, `audit_log.html`, `book_edit.html`, `config_db.html`, `config_edit.html`,
+  `duplicates.html`, `email_edit.html`, `index.html`, `login.html`, `schedule_edit.html`, `search.html`,
+  `search_form.html`, `tasks.html`, `user_edit.html`) and the four scripts only they loaded (`duplicates.js`,
+  `edit_books.js`, `get_meta.js`, `password.js`) were deleted (checked: no quoted reference left in `cps/` or
+  `rust/backend`, no `extends`/`include` of them, every remaining `render_template` name exists). `epub_themes.css` and
+  `listen.css` were already unreferenced and are left. **LIVE since 2026-11-30 ~04:2x UTC** (image `calibre-web:local` from a clean `git archive HEAD`
   at `13ca04f87`, rollback `calibre-web:pre-retire-tables`; no Caddy change, the paths were already Flask's). Checked
   after the recreate: `/table`, `/admin/usertable`, `/ajax/listbooks`, `/ajax/listusers`, `/ajax/editbooks/title` and
   `/ajax/xchange` answer 404 from the origin; `/admin/view`, `/admin/user/1` and `/tasks` still redirect anonymous callers
