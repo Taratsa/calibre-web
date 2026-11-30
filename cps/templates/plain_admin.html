@@ -52,7 +52,7 @@
     </div>
   </div>
   <div class="plain-links">
-    <a class="button" id="db_config" href="{{ url_for('admin.db_configuration') }}">{{ _('Edit Calibre Database Configuration') }}</a>
+    <a class="button" id="db_config" href=""/admin/dbconfig"">{{ _('Edit Calibre Database Configuration') }}</a>
     <a class="button" id="basic_config" href="{{ url_for('admin.configuration') }}">{{ _('Edit Basic Configuration') }}</a>
     <a class="button" id="view_config" href="/admin/viewconfig">{{ _('Edit UI Configuration') }}</a>
     {# Rust's `/admin/rebuild` drops `data/rebuild-request`; rebuildd watches it and runs build-frontend.sh. #}

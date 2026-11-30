@@ -1394,6 +1394,30 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
+### Database configuration page (`/admin/dbconfig`, Rust, written 2026-11-30; deploy pending)
+- `rust/backend/src/dbconfig_admin.rs` serves `GET`/`POST /admin/dbconfig`: the library location, "separate book files"
+  (`config_calibre_split`) and the books path. Port of `db_configuration`, `_db_configuration_update_helper`,
+  `_db_simulate_change` and `CalibreDB.check_valid_db`; Flask's copies, `/admin/ajaxdbconfig`,
+  `/ajax/simulatedbchange`, `main.js`'s simulate block hook and `plain_config_db.html` are deleted.
+- **The one destructive page is behind a confirmation POST** (no AJAX, no session flash): a POST pointing at a library
+  whose `library_id.uuid` differs from `config_calibre_uuid` renders a page listing what is about to be deleted, and only
+  a second POST with `confirm=yes` writes. The same path saves directly (production's uuid matches, so an ordinary save
+  is not destructive).
+- A library switch clears what Flask clears: `downloads`, `archived_book`, `book_read_link`, `book_shelf_link`,
+  `bookmark`, `kobo_reading_state`, `kobo_statistics`, `kobo_synced_books`, the COVER thumbnail rows (type 1; series
+  thumbnails stay, as Flask's `delete_all_thumbnails` does) and the `cache/thumbnails` directory inline (Flask queues
+  `TaskClearCoverThumbnailCache`); it also resets the tag/column restrictions and the read column. One transaction,
+  `authdb::touch_external`, one audit row (`config`/`database`); a read-only `metadata.db` is reported with
+  `&readonly=1` instead of Flask's warning flash.
+- Validation before any write: the directory exists, holds a readable `metadata.db` with a `library_id` row (any
+  failure is Flask's "DB Location is not Valid"), and a split books path must exist. A trailing `/metadata.db` (any
+  case) is stripped first. Google Drive libraries stay on Flask (downloading `metadata.db` from Drive is `gdriveutils`').
+- Flask's "database not configured" gate now redirects to `/admin/dbconfig`; the gdrive flow's redirects and the error
+  page link there too.
+- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.dbconfig-rust.patch` and the tested file `.tested`.
+- Tests: `tests/dbconfig.rs` (4: gate + rendered path, a same-library save that clears nothing, a different library that
+  asks first and clears only on `confirm=yes`, and invalid paths/CSRF writing nothing).
+
 ### Mail settings page (`/admin/mailsettings`, Rust, LIVE since 2026-11-30 ~10:40 UTC)
 - `rust/backend/src/mail_admin.rs` serves `GET`/`POST /admin/mailsettings`: SMTP hostname, port, encryption
   (none/STARTTLS/SSL-TLS), login, password, From address and attachment size (MB, stored as bytes). Flask's

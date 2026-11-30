@@ -18,6 +18,7 @@ pub mod books_merge;
 pub mod clippings;
 pub mod clippings_admin;
 pub mod cover;
+pub mod dbconfig_admin;
 pub mod download;
 pub mod epub_page;
 pub mod export;
@@ -204,6 +205,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::webhook_upload::routes())
         .merge(crate::upload_admin::routes())
         .merge(crate::viewconfig::routes())
+        .merge(crate::dbconfig_admin::routes())
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
         .merge(crate::suggest::routes())

@@ -50,7 +50,7 @@
       <div class="col errorlink">
       {% if not unconfigured %}
         {% if goto_admin %}
-           <a href="{{url_for('admin.db_configuration')}}" title="{{ _('Return to Database config') }}">{{_('Return to Database config')}}</a>
+           <a href=""/admin/dbconfig"" title="{{ _('Return to Database config') }}">{{_('Return to Database config')}}</a>
         {%  else %}
            <a href="{{url_for('web.index')}}" title="{{ _('Return to Home') }}">{{_('Return to Home')}}</a>
         {% endif %}

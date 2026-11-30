@@ -42,7 +42,6 @@ from . import (
     cli_param,
     config,
     constants,
-    db,
     gdriveutils,
     helper,
     logger,
@@ -54,7 +53,7 @@ from . import (
 )
 from .cw_login import current_user
 from .embed_helper import get_calibre_binarypath
-from .gdriveutils import gdrive_support, is_gdrive_ready
+from .gdriveutils import gdrive_support
 from .helper import (
     check_email,
 )
@@ -131,8 +130,6 @@ def before_request():
         and request.endpoint
         not in (
             "admin.ajax_db_config",
-            "admin.simulatedbchange",
-            "admin.db_configuration",
             "web.login",
             "web.login_post",
             "web.logout",
@@ -140,7 +137,7 @@ def before_request():
             "admin.ajax_pathchooser",
         )
     ):
-        return redirect(url_for("admin.db_configuration"))
+        return redirect("/admin/dbconfig")
 
 
 @admi.route("/admin")
@@ -319,15 +316,6 @@ def admin():
     )
 
 
-@admi.route("/admin/dbconfig", methods=["GET", "POST"])
-@user_login_required
-@admin_required
-def db_configuration():
-    if request.method == "POST":
-        return _db_configuration_update_helper()
-    return _db_configuration_result()
-
-
 @admi.route("/admin/config", methods=["GET"])
 @user_login_required
 @admin_required
@@ -353,22 +341,6 @@ def ajax_config():
         resource_type="config",
         resource_id="basic",
         details="Basic configuration updated",
-        ip_address=helper.get_client_ip(),
-    )
-    return resp
-
-
-@admi.route("/admin/ajaxdbconfig", methods=["POST"])
-@user_login_required
-@admin_required
-def ajax_db_config():
-    resp = _db_configuration_update_helper()
-    ub.create_audit_log_entry(
-        user_id=current_user.id,
-        action="edit",
-        resource_type="config",
-        resource_id="db",
-        details="Database configuration updated",
         ip_address=helper.get_client_ip(),
     )
     return resp
@@ -803,14 +775,6 @@ def _configuration_ldap_helper(to_save):
     return reboot_required, None
 
 
-@admi.route("/ajax/simulatedbchange", methods=["POST"])
-@user_login_required
-@admin_required
-def simulatedbchange():
-    db_change, db_valid = _db_simulate_change()
-    return make_response(jsonify(change=db_change, valid=db_valid))
-
-
 @admi.route("/admin/scheduledtasks")
 @user_login_required
 @admin_required
@@ -1067,92 +1031,6 @@ def cancel_task():
     return ""
 
 
-def _db_simulate_change():
-    param = request.form.to_dict()
-    to_save = {}
-    to_save["config_calibre_dir"] = strip_whitespaces(
-        re.sub(r"[\\/]metadata\.db$", "", param["config_calibre_dir"], flags=re.IGNORECASE)
-    )
-    db_valid, db_change = calibre_db.check_valid_db(
-        to_save["config_calibre_dir"], ub.app_DB_path, config.config_calibre_uuid
-    )
-    db_change = bool(db_change and config.config_calibre_dir)
-    return db_change, db_valid
-
-
-def _db_configuration_update_helper():
-    db_change = False
-    to_save = request.form.to_dict()
-    gdrive_error = None
-
-    to_save["config_calibre_dir"] = re.sub(
-        r"[\\/]metadata\.db$", "", to_save["config_calibre_dir"], flags=re.IGNORECASE
-    )
-    db_valid = False
-    try:
-        db_change, db_valid = _db_simulate_change()
-
-        # gdrive_error drive setup
-        gdrive_error = _configuration_gdrive_helper(to_save)
-    except (OperationalError, InvalidRequestError) as e:
-        ub.session.rollback()
-        log.error_or_exception(f"Settings Database error: {e}")
-        _db_configuration_result(_("Oops! Database Error: %(error)s.", error=getattr(e, "orig", e)), gdrive_error)
-    try:
-        metadata_db = os.path.join(to_save["config_calibre_dir"], "metadata.db")
-        if config.config_use_google_drive and is_gdrive_ready() and not os.path.exists(metadata_db):
-            gdriveutils.downloadFile(None, "metadata.db", metadata_db)
-            db_change = True
-    except Exception as ex:
-        return _db_configuration_result(f"{ex}", gdrive_error)
-    config.config_calibre_split = to_save.get("config_calibre_split", 0) == "on"
-    if config.config_calibre_split:
-        split_dir = to_save.get("config_calibre_split_dir")
-        if not os.path.exists(split_dir):  # pyright: ignore[reportArgumentType]
-            return _db_configuration_result(_("Books path not valid"), gdrive_error)
-        else:
-            _config_string(to_save, "config_calibre_split_dir")
-    if (
-        db_change
-        or not db_valid
-        or not config.db_configured
-        or config.config_calibre_dir != to_save["config_calibre_dir"]
-    ):
-        if not os.path.exists(metadata_db) or not to_save["config_calibre_dir"]:
-            return _db_configuration_result(_("DB Location is not Valid, Please Enter Correct Path"), gdrive_error)
-        else:
-            calibre_db.setup_db(to_save["config_calibre_dir"], ub.app_DB_path)
-        # if db changed -> delete shelfs, delete download books, delete read books, kobo sync...
-        if db_change:
-            log.info("Calibre Database changed, all Calibre-Web info related to old Database gets deleted")
-            ub.session.query(ub.Downloads).delete()
-            ub.session.query(ub.ArchivedBook).delete()
-            ub.session.query(ub.ReadBook).delete()
-            ub.session.query(ub.BookShelf).delete()
-            ub.session.query(ub.Bookmark).delete()
-            ub.session.query(ub.KoboReadingState).delete()
-            ub.session.query(ub.KoboStatistics).delete()
-            ub.session.query(ub.KoboSyncedBooks).delete()
-            helper.delete_thumbnail_cache()
-            ub.session_commit()
-            # deleted visibilities based on custom column and tags
-            config.config_restricted_column = 0
-            config.config_denied_tags = ""
-            config.config_allowed_tags = ""
-            config.config_columns_to_ignore = ""
-            config.config_denied_column_value = ""
-            config.config_allowed_column_value = ""
-            config.config_read_column = 0
-        _config_string(to_save, "config_calibre_dir")
-        calibre_db.update_config(config, config.config_calibre_dir, ub.app_DB_path)
-        config.store_calibre_uuid(calibre_db, db.Library_Id)
-        if not os.access(os.path.join(config.config_calibre_dir, "metadata.db"), os.W_OK):
-            flash(_("DB is not Writeable"), category="warning")
-    calibre_db.update_config(config, config.config_calibre_dir, ub.app_DB_path)
-    config.save()
-    return _db_configuration_result(None, gdrive_error)
-
-
 def _configuration_update_helper():
     reboot_required = False
     to_save = request.form.to_dict()
@@ -1281,37 +1159,6 @@ def _configuration_result(error_flash=None, reboot=False):
     resp["reboot"] = reboot
     resp["config_upload"] = config.config_upload_formats
     return make_response(jsonify(resp))
-
-
-def _db_configuration_result(error_flash=None, gdrive_error=None):
-    gdrive_authenticate = not is_gdrive_ready()
-    gdrivefolders = []
-    if not gdrive_error and config.config_use_google_drive:
-        gdrive_error = gdriveutils.get_error_text()
-    if gdrive_error and gdrive_support:
-        log.error(gdrive_error)
-        gdrive_error = _(gdrive_error)
-        flash(gdrive_error, category="error")
-    else:
-        if not gdrive_authenticate and gdrive_support:
-            gdrivefolders = gdriveutils.listRootFolders()
-    if error_flash:
-        log.error(error_flash)
-        config.load()
-        flash(error_flash, category="error")
-    elif request.method == "POST" and not gdrive_error:
-        flash(_("Database Settings updated"), category="success")
-
-    return render_title_template(
-        "plain_config_db.html",
-        config=config,
-        show_authenticate_google_drive=gdrive_authenticate,
-        gdriveError=gdrive_error,
-        gdrivefolders=gdrivefolders,
-        feature_support=feature_support,
-        title=_("Database Configuration"),
-        page="dbconfig",
-    )
 
 
 def extract_user_data_from_field(user, field):
