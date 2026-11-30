@@ -1394,7 +1394,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
-### Basic configuration page (`/admin/config`, Rust, written 2026-11-30; deploy pending)
+### Basic configuration page (`/admin/config`, Rust, LIVE since 2026-11-30 ~15:35 UTC)
 - `rust/backend/src/config_admin.rs` serves `GET`/`POST /admin/config`: server port, cert/key files, update channel,
   trusted hosts; log level, logfile, access log and its file; feature flags (unicode filenames, embedded metadata,
   uploads and their formats, anonymous browsing, public registration and e-mail usernames, magic-link remote login, Kobo
@@ -1416,7 +1416,17 @@ Two live search systems (plus the legacy advanced-search form):
   `_configuration_gdrive_helper`, `plain_config_edit.html`, `plain_conditional_fields.html` and `plain_filechooser.html`.
   The four domain-list endpoints (`/ajax/{edit,add,delete,list}domain*`) had no consumer left once the mail page moved and
   are deleted too; `/ajax/pathchooser/` stays because the legacy `main.js` still calls it.
-- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.config-rust.patch` and the tested file `.tested`.
+- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `a4bde1234`, rollback
+  `calibre-web:pre-config-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-config-rust.2026-11-30`; patch
+  `Caddyfile.config-rust.patch`, applied). Checked after the recreate: anonymous GET and POST `/admin/config` answer
+  Rust's 303 to the login, `/admin/dbconfig` likewise, `/admin/view` still Flask, public pages 200, no tracebacks. On a
+  throwaway container from the same image with copies of both databases: the page rendered production values (port 8083,
+  `/dev/stdout`, the 29 upload formats, `/usr/bin`, password policy on with length 8, login type 0), and a save of those
+  same values answered `?done=1` with one audit row.
+- **A bug found by that same-values save**: the Calibre-directory check required `ebook-meta`, which Flask's
+  `SUPPORTED_CALIBRE_BINARIES` does not list, so `/usr/bin` (symlinks into `/app/calibre`) was refused. Fixed in
+  `a4bde1234`; only `ebook-convert` and `calibredb` are required now.
+- Caddy patch: `/home/devuser/backups/Caddyfile.config-rust.patch` and the tested file `.tested`.
 - Tests: `tests/config_admin.rs` (4: the gate and rendered values, a full save with stamp/audit and the magic-link
   token cleanup, a port change reporting `?restart=1`, and seven refused forms that write nothing plus a bad CSRF).
 
