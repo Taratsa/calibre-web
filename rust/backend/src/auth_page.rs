@@ -143,6 +143,48 @@ fn e(value: &str) -> String {
 }
 
 /// The page shell: the plain UI's header, footer and stylesheet, plus an optional Turnstile script.
+/// The header Upload button for the pages Rust serves: the same markup, labels and script the Flask layout uses
+/// (`plain_layout.html` + `static/js/upload.js`), so both backends behave identically.
+pub fn upload_panel(locale: &str, csrf: &str) -> String {
+    let label =
+        |en: &'static str, id: &'static str| e(if locale.starts_with("en") { en } else { id });
+    let csrf = e(csrf);
+    format!(
+        "<section id=\"plain-upload-panel\" class=\"plain-upload-panel\" aria-labelledby=\"plain-upload-title\" hidden \
+         data-url=\"/upload/books\" data-token=\"{csrf}\" data-waiting=\"{waiting}\" \
+         data-processing=\"{processing}\" data-failed=\"{failed}\" data-done=\"{done}\" data-of=\"{of}\" data-uploaded=\"{uploaded}\">\
+         <h2 id=\"plain-upload-title\">{title}</h2><ul id=\"plain-upload-list\" class=\"plain-upload-list\"></ul>\
+         <p id=\"plain-upload-summary\" class=\"plain-muted\" role=\"status\" aria-live=\"polite\"></p>\
+         <div class=\"plain-actions\"><button type=\"button\" id=\"plain-upload-close\" hidden>{close}</button></div></section>\n\
+         <script src=\"/static/js/upload.js\" defer></script>\n",
+        waiting = label("Waiting", "Menunggu"),
+        processing = label(
+            "Upload done, processing, please wait...",
+            "Unggahan terkirim, sedang diproses..."
+        ),
+        failed = label("Error", "Gagal"),
+        done = label("Upload done", "Unggahan selesai"),
+        of = label("of", "dari"),
+        uploaded = label("uploaded", "terunggah"),
+        title = label("Uploading...", "Mengunggah..."),
+        close = label("Close", "Tutup"),
+    )
+}
+
+/// The Upload control of the header: a styled label over a hidden, multiple file input.
+pub fn upload_control(locale: &str, accept: &str) -> String {
+    format!(
+        "<label class=\"plain-upload-control\"><span class=\"button\">{}</span><input id=\"plain-upload\" type=\"file\" \
+         name=\"btn-upload\" accept=\"{}\" multiple hidden></label>",
+        e(if locale.starts_with("en") {
+            "Upload"
+        } else {
+            "Unggah"
+        }),
+        e(accept),
+    )
+}
+
 pub fn layout(
     instance: &str,
     locale: &str,
@@ -212,12 +254,15 @@ pub fn layout_htmx(
     } else {
         String::new()
     };
+    // The Upload control links to `/upload/books`; only Rust pages that can post there offer it.
+    let upload = String::new();
     let account = format!(
         "<a href=\"/search/\">{adv}</a><a href=\"/tasks\">{tasks}</a>{admin}<a href=\"/admin/books\">{manage}</a>\
-         <a href=\"/me\">{user}</a><a href=\"/logout\">{logout}</a>",
+         {upload}<a href=\"/me\">{user}</a><a href=\"/logout\">{logout}</a>",
         adv = label("Search", "Cari"),
         tasks = label("Tasks", "Tugas"),
         manage = label("Manage Books", "Kelola Buku"),
+        upload = upload,
         user = e(user),
         logout = label("Logout", "Keluar"),
     );

@@ -1206,6 +1206,30 @@ Two live search systems (plus the legacy advanced-search form):
   needs any account (Flask only checks `is_authenticated`), `upload` needs `ROLE_UPLOAD` (bit 1<<2; `hermes` has it).
   `private, no-store`; no CSRF, like the Flask routes.
 
+### Upload button (`POST /upload/books`, Rust, written 2026-11-30; deploy pending)
+- The header "Upload" control (admin and editor pages, Flask's plain layout and the Rust book manager) now shows a progress
+  bar per file and takes several files. The page script (`cps/static/js/upload.js`, one copy for both backends; the labels
+  and CSRF token come from `data-*` on `#plain-upload-panel`) sends ONE request per file so each bar moves on its own and a
+  refused file does not stop the others; the endpoint itself also accepts several files in one request.
+- `rust/backend/src/upload_admin.rs` answers `POST /upload/books`: sign-in, `ROLE_UPLOAD`, CSRF (`X-CSRFToken` header or a
+  `csrf_token` field), each file streamed to a temporary file (a 300 MB PDF never sits in memory), then one book per file
+  through `book_create.rs` — the core extracted from the webhook upload, shared, with its tests. The answer is
+  `{location, results: [{name, ok, book_id, title, author, url} | {name, ok:false, error}]}`; one successful file goes to
+  the book editor (or the public book page without the edit role), anything else stays on the page with the panel open.
+- Differences from Flask, on purpose: `config_check_extensions` uses a table of magic bytes per format instead of libmagic
+  (`validate_mime_type`; the `html`/`txt` entries are heuristics); a format with no metadata reader (everything but PDF,
+  EPUB and KEPUB) keeps the file name as its title, which is what Flask does for formats whose optional readers are
+  missing; nothing is queued on the worker (`TaskUpload` only listed the upload on `/tasks`).
+- Flask keeps `POST /upload` for the "Upload Format" form of the book editor (`btn-upload-format`, `do_edit_book`) and
+  `cps/api.py` keeps `file_handling_on_upload` for the bot. `/upload/books` is in the Caddy `@rust_auth` matcher in the
+  patch `/home/devuser/backups/Caddyfile.upload-rust.patch` (tested file `.tested`, NOT applied).
+- Verified: 7 integration tests in `tests/webhook_upload.rs` (several files in order with one result each, a refused file
+  between two good ones, one audit row per stored book, anonymous 401, upload-role 403, bad CSRF 400 storing nothing, the
+  single-file redirect, the manager page carrying the control and the row fragment not); the whole suite green. Against a
+  throwaway image on copies of both databases: a real EPUB (28 KB) and an 86 MB PDF stored with folder, cover, data row,
+  author link and audit row (0.3 s and ~2 s), a `.exe` refused with its message. In headless Chromium: the panel showed
+  "66%" mid-flight, then "Upload done: <title>" with a link, the refusal text, "1 of 2 uploaded" and Close.
+
 ### Frontend reseed automation (`rust/rebuildd`, 2026-11-28)
 - **The old flow was manual**: the Astro image bakes `frontend/src/data` at build time, so a book added or edited in
   Calibre reached the site only after someone ran `./build-frontend.sh` (seed + image build + recreate). Measured on

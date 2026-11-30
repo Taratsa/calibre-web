@@ -438,3 +438,191 @@ async fn a_valid_epub_upload_larger_than_axums_default_limit_is_stored() {
         .join("Large EPUB - John Doe.epub");
     assert_eq!(std::fs::metadata(stored).unwrap().len(), epub.len() as u64);
 }
+
+/// A multipart body with a `csrf_token` field and any number of `btn-upload` files, as the header button sends them.
+fn button_body(csrf: &str, files: &[(&str, &[u8])]) -> (String, Vec<u8>) {
+    let boundary = "----pustakaButtonBoundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"csrf_token\"\r\n\r\n{csrf}\r\n"
+        )
+        .as_bytes(),
+    );
+    for (name, bytes) in files {
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"btn-upload\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+async fn button(
+    f: &Fixture,
+    cookie: Option<&str>,
+    csrf: Option<&str>,
+    body: (String, Vec<u8>),
+) -> Reply {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/upload/books")
+        .header(header::HOST, "pustaka.example")
+        .header(header::USER_AGENT, "author-tests")
+        .header("x-forwarded-for", "203.0.113.9")
+        .header(header::CONTENT_TYPE, body.0);
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-csrftoken", csrf);
+    }
+    let response = f
+        .app
+        .clone()
+        .oneshot(builder.body(Body::from(body.1)).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    Reply {
+        status: parts.status,
+        headers: parts.headers,
+        body: String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned(),
+    }
+}
+
+async fn csrf_for(f: &Fixture, cookie: &str) -> String {
+    let page = call(f, "GET", "/admin/authors", Some(cookie), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.csrf()
+}
+
+#[tokio::test]
+async fn the_header_button_takes_several_files_and_reports_each_one() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let csrf = csrf_for(&f, &admin).await;
+    let first = epub_bytes("Satu", "Doe, John");
+    let second = epub_bytes("Dua", "Roe, Jane");
+    let body = button_body(
+        &csrf,
+        &[
+            ("satu.epub", &first),
+            ("rusak.exe", b"MZ not allowed"),
+            ("tanpa-ekstensi", b"x"),
+            ("dua.epub", &second),
+            ("palsu.epub", b"%PDF-1.4 not an epub"),
+        ],
+    );
+    let reply = button(&f, Some(&admin), None, body).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let json: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    let results = json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 5, "one result per file, in order: {json}");
+    assert_eq!(results[0]["ok"], true);
+    assert_eq!(results[0]["title"], "Satu");
+    assert_eq!(results[1]["ok"], false, "the extension is not allowed");
+    assert!(results[1]["error"].as_str().unwrap().contains("'exe'"));
+    assert_eq!(results[2]["ok"], false, "a name needs an extension");
+    assert_eq!(
+        results[3]["ok"], true,
+        "a refused file does not stop the next"
+    );
+    assert_eq!(results[3]["title"], "Dua");
+    assert_eq!(results[4]["ok"], false);
+    assert_eq!(json["location"], "/", "several files go to the list");
+
+    let metadata = Connection::open(&f.metadata).unwrap();
+    let titles: Vec<String> = metadata
+        .prepare("SELECT title FROM books WHERE id > 12 ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(titles, ["Satu", "Dua"]);
+    let audits: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'upload' AND resource_type = 'book'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 2, "one audit row per stored book");
+}
+
+#[tokio::test]
+async fn one_file_goes_to_its_book_and_the_gates_hold() {
+    let f = fixture();
+    let epub = epub_bytes("Tunggal", "Doe, John");
+    let anonymous = button(&f, None, None, button_body("x", &[("a.epub", &epub)])).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    // `plain` (role 2) has no upload role.
+    let plain = login(&f, "plain").await;
+    let refused = button(
+        &f,
+        Some(&plain),
+        None,
+        button_body("x", &[("a.epub", &epub)]),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    let hermes = login(&f, "hermes").await;
+    let no_token = button(
+        &f,
+        Some(&hermes),
+        None,
+        button_body("wrong", &[("a.epub", &epub)]),
+    )
+    .await;
+    assert_eq!(
+        no_token.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        no_token.body
+    );
+    let none: i64 = Connection::open(&f.metadata)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM books WHERE id > 12", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(none, 0, "a bad token stores nothing");
+
+    // The bot account has no edit role, so it is sent to the public book page; an admin goes to the editor.
+    let admin = login(&f, "adminzxc").await;
+    let csrf = csrf_for(&f, &admin).await;
+    let one = button(
+        &f,
+        Some(&admin),
+        None,
+        button_body(&csrf, &[("tunggal.epub", &epub)]),
+    )
+    .await;
+    let json: serde_json::Value = serde_json::from_str(&one.body).unwrap();
+    let id = json["results"][0]["book_id"].as_i64().unwrap();
+    assert_eq!(json["location"], format!("/admin/book/{id}"));
+    assert_eq!(json["results"][0]["url"], format!("/book/{id}"));
+}
+
+#[tokio::test]
+async fn the_manager_page_carries_the_header_upload_button() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("id=\"plain-upload\""), "the file input");
+    assert!(
+        page.body.contains("id=\"plain-upload-panel\""),
+        "the progress panel"
+    );
+    assert!(
+        page.body.contains("src=\"/static/js/upload.js\""),
+        "the shared script"
+    );
+    // The row fragment is swapped into the page and must not bring a second control.
+    let rows = call(&f, "GET", "/admin/books/rows", Some(&admin), None).await;
+    assert_eq!(rows.status, StatusCode::OK);
+    assert!(!rows.body.contains("plain-upload"));
+}

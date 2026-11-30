@@ -38,6 +38,10 @@ pub struct Settings {
     pub mail_configured: bool,
     /// `config_books_per_page`: one feed page.
     pub books_per_page: i64,
+    /// `config_check_extensions`: the content of an upload must look like its extension.
+    pub check_extensions: bool,
+    /// `config_upload_formats`: comma separated extensions; an empty entry allows any.
+    pub upload_formats: String,
     /// Any custom column Flask would print in an OPDS entry (every datatype except composite/series). Any makes the
     /// feeds go to Flask, because the entry body renders them.
     pub custom_columns: bool,
@@ -106,6 +110,8 @@ pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
                 remote_login: flag(15)?,
                 mail_configured: !text(16)?.is_empty(),
                 books_per_page: row.get::<_, Option<i64>>(17)?.unwrap_or(30).max(1),
+                check_extensions: false,
+                upload_formats: "epub,pdf".to_owned(),
                 custom_columns: false,
             })
         },
@@ -121,6 +127,21 @@ pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
             row.get::<_, Option<String>>(4)?.unwrap_or_default(),
         )),
     )?;
+    // Upload rules. A separate query so a database without these columns still loads (tests, old files); production has
+    // both, and the default is the narrow one.
+    if let Ok((check, formats)) = conn.query_row(
+        "SELECT config_check_extensions, config_upload_formats FROM settings LIMIT 1",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?.unwrap_or(0) != 0,
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        },
+    ) {
+        settings.check_extensions = check;
+        settings.upload_formats = formats;
+    }
     settings.guest_name = guest_name;
     settings.guest_role = guest_role;
     settings.guest_language = guest_language;

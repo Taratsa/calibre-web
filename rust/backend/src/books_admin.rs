@@ -735,7 +735,22 @@ async fn manage(
     };
     let csrf = csrf_value(&editor, &headers);
     let table = rows_html(locale, &q, &found, &rows);
-    let body = manage_page(&editor, &csrf, &q, &table);
+    // The header Upload button lives on the page, not in `layout_htmx`: an htmx row swap must not bring a second panel.
+    let page = format!(
+        "<div class=\"plain-actions\">{}</div>\n{}{}",
+        auth_page::upload_control(editor.locale, "epub,pdf"),
+        manage_page(&editor, &csrf, &q, &table),
+        auth_page::upload_panel(editor.locale, &csrf)
+    );
+    let body = auth_page::layout_htmx(
+        &editor.settings.title,
+        editor.locale,
+        text(editor.locale, "title"),
+        &page,
+        &editor.name,
+        &csrf,
+        editor.access.role & ROLE_ADMIN != 0,
+    );
     html(body, StatusCode::OK)
 }
 

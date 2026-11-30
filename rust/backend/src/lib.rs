@@ -9,6 +9,7 @@ pub mod auth_page;
 pub mod authdb;
 pub mod authors;
 pub mod authors_admin;
+pub mod book_create;
 pub mod bookedit;
 pub mod books_admin;
 pub mod books_bulk;
@@ -57,6 +58,7 @@ pub mod suggest;
 pub mod totp;
 pub mod turnstile;
 pub mod twofa;
+pub mod upload_admin;
 pub mod userrules;
 pub mod users_admin;
 pub mod users_db;
@@ -197,6 +199,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::whoami::routes())
         .merge(crate::webhook_check::routes())
         .merge(crate::webhook_upload::routes())
+        .merge(crate::upload_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::opds::routes())
         .merge(crate::opds_guard::routes())
