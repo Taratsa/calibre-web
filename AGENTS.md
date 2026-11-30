@@ -1394,6 +1394,28 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
+### Mail settings page (`/admin/mailsettings`, Rust, written 2026-11-30; deploy pending)
+- `rust/backend/src/mail_admin.rs` serves `GET`/`POST /admin/mailsettings`: SMTP hostname, port, encryption
+  (none/STARTTLS/SSL-TLS), login, password, From address and attachment size (MB, stored as bytes). Flask's
+  `edit_mailsettings`, `update_mailsettings`, `helper.send_test_mail` and `plain_email_edit.html` are deleted.
+- An empty password field keeps the stored one; a new password is sealed with the app's `.key`
+  (`secretbox::SecretBox`), byte-compatible with `config_sql`'s Fernet, so Flask reads it back. A test opens the written
+  column with a fresh `fernet::Fernet` on the same file.
+- "Save and Send Test Email" sends the message from the request (60 s SMTP timeout, 70 s overall) and reports the
+  result, instead of Flask's "queued, watch /tasks"; the recipient is the account's `user.email`, as Flask used
+  `current_user.email`. The subject and body are Flask's ("Calibre-Web Test Email" / "This Email has been sent via
+  Calibre-Web.").
+- Validation: a non-empty hostname and From, port 1-65535, encryption 0-2, size 1-600 MB; a refusal writes nothing. The
+  Gmail transport stays Flask's (`mail_server_type = 1` shows a note instead of the form; the `gmail`/`invalidate`
+  buttons are refused with a message).
+- Same write discipline as the other config pages: one transaction, `authdb::touch_external`, one audit row
+  (`config`/`mail`), result in the redirect (`?done=1`, `?sent=1`, `?error=…`).
+- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.mail-rust.patch` and the tested file `.tested`
+  (`/admin/mailsettings` joins `@rust_auth` and `@adminpages`).
+- Tests: `tests/mail_admin.rs` (4: gate, rendered values with no password, a full save with the sealed column opened by
+  Fernet plus stamp and audit, an empty password keeping the stored one with five refused forms and the Gmail refusal, a
+  Gmail account shown a note without the form).
+
 ### Reseed and rebuild button (`POST /admin/rebuild`, Rust, LIVE since 2026-11-30 ~09:44 UTC)
 - The admin dashboard carries a "Reseed and Rebuild Frontend" button. It posts to Rust's `/admin/rebuild`
   (`rust/backend/src/rebuild_admin.rs`: admin role + CSRF), which writes `/config/rebuild-request` atomically
