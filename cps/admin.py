@@ -18,7 +18,6 @@
 #  You should have received a copy of the GNU General Public License
 #  along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-import contextlib
 import json
 import operator
 import os
@@ -36,7 +35,6 @@ from flask_babel import format_datetime, format_time, format_timedelta
 from flask_babel import gettext as _
 from markupsafe import Markup
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
-from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.expression import func
 
 from . import (
@@ -59,7 +57,6 @@ from .embed_helper import get_calibre_binarypath
 from .gdriveutils import gdrive_support, is_gdrive_ready
 from .helper import (
     check_email,
-    send_test_mail,
 )
 from .render_template import render_title_template
 from .services.worker import WorkerThread
@@ -812,88 +809,6 @@ def _configuration_ldap_helper(to_save):
 def simulatedbchange():
     db_change, db_valid = _db_simulate_change()
     return make_response(jsonify(change=db_change, valid=db_valid))
-
-
-@admi.route("/admin/mailsettings", methods=["GET"])
-@user_login_required
-@admin_required
-def edit_mailsettings():
-    content = config.get_mail_settings()
-    return render_title_template(
-        "plain_email_edit.html",
-        content=content,
-        title=_("Edit Email Server Settings"),
-        page="mailset",
-        feature_support=feature_support,
-    )
-
-
-@admi.route("/admin/mailsettings", methods=["POST"])
-@user_login_required
-@admin_required
-def update_mailsettings():
-    to_save = request.form.to_dict()
-    _config_int(to_save, "mail_server_type")
-    if to_save.get("invalidate"):
-        config.mail_gmail_token = {}
-        with contextlib.suppress(AttributeError):
-            flag_modified(config, "mail_gmail_token")
-    elif to_save.get("gmail"):
-        try:
-            config.mail_gmail_token = services.gmail.setup_gmail(config.mail_gmail_token)
-            flash(_("Success! Gmail Account Verified."), category="success")
-        except Exception as ex:
-            flash(str(ex), category="error")
-            log.error(ex)
-            return edit_mailsettings()
-
-    else:
-        _config_int(to_save, "mail_port")
-        _config_int(to_save, "mail_use_ssl")
-        if to_save.get("mail_password_e", ""):
-            _config_string(to_save, "mail_password_e")
-        _config_int(to_save, "mail_size", lambda y: int(y) * 1024 * 1024)  # pyright: ignore[reportArgumentType]
-        config.mail_server = strip_whitespaces(to_save.get("mail_server", ""))
-        config.mail_from = strip_whitespaces(to_save.get("mail_from", ""))
-        config.mail_login = strip_whitespaces(to_save.get("mail_login", ""))
-    try:
-        config.save()
-    except (OperationalError, InvalidRequestError) as e:
-        ub.session.rollback()
-        log.error_or_exception(f"Settings Database error: {e}")
-        flash(_("Oops! Database Error: %(error)s.", error=getattr(e, "orig", e)), category="error")
-        return edit_mailsettings()
-    except Exception as e:
-        flash(_("Oops! Database Error: %(error)s.", error=getattr(e, "orig", e)), category="error")
-        return edit_mailsettings()
-
-    if to_save.get("test"):
-        if current_user.email:
-            result = send_test_mail(current_user.email, current_user.name)
-            if result is None:
-                flash(
-                    _(
-                        "Test e-mail queued for sending to %(email)s, please check Tasks for result",
-                        email=current_user.email,
-                    ),
-                    category="info",
-                )
-            else:
-                flash(_("There was an error sending the Test e-mail: %(res)s", res=result), category="error")
-        else:
-            flash(_("Please configure your e-mail address first..."), category="error")
-    else:
-        flash(_("Email Server Settings updated"), category="success")
-        ub.create_audit_log_entry(
-            user_id=current_user.id,
-            action="edit",
-            resource_type="config",
-            resource_id="mail",
-            details="Email server settings updated",
-            ip_address=helper.get_client_ip(),
-        )
-
-    return edit_mailsettings()
 
 
 @admi.route("/admin/scheduledtasks")

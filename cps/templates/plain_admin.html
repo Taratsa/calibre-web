@@ -74,7 +74,7 @@
       <div class="plain-row"><span>{{ _('From Email') }}</span><span>{{ config.mail_from }}</span></div>
     {% else %}<div class="plain-row"><span>{{ _('Email Service') }}</span><span>{{ _('Gmail via Oauth2') }}</span></div><div class="plain-row"><span>{{ _('From Email') }}</span><span>{{ config.mail_gmail_token['email'] }}</span></div>{% endif %}
   {% else %}<p class="plain-muted">{{ _('No email server configured.') }}</p>{% endif %}
-  <a class="button emailconfig" id="admin_edit_email" href="{{ url_for('admin.edit_mailsettings') }}">{{ _('Edit Email Server Settings') }}</a>
+  <a class="button emailconfig" id="admin_edit_email" href="/admin/mailsettings">{{ _('Edit Email Server Settings') }}</a>
 </section>
 
 {% if feature_support['scheduler'] %}

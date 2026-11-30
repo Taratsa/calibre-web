@@ -143,26 +143,6 @@ def convert_book_format(book_id, calibre_path, old_book_format, new_book_format,
     return None
 
 
-# Texts are not lazy translated as they are supposed to get send out as is
-def send_test_mail(ereader_mail, user_name):
-    for email in ereader_mail.split(","):
-        email = strip_whitespaces(email)
-        WorkerThread.add(
-            user_name,
-            TaskEmail(
-                _("Calibre-Web Test Email"),
-                None,
-                None,
-                config.get_mail_settings(),
-                email,
-                N_("Test Email"),
-                _("This Email has been sent via Calibre-Web."),
-            ),
-        )
-    return
-
-
-# Send registration email or password reset email, depending on parameter resend (False means welcome email)
 def send_registration_mail(e_mail, user_name, default_password, resend=False):
     txt = f"Hi {user_name}!\r\n"
     if not resend:

@@ -31,6 +31,7 @@ pub mod library;
 pub mod locale;
 pub mod login;
 pub mod logs_admin;
+pub mod mail_admin;
 pub mod mailer;
 pub mod manticore;
 pub mod meta;
@@ -203,6 +204,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::webhook_upload::routes())
         .merge(crate::upload_admin::routes())
         .merge(crate::viewconfig::routes())
+        .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::opds::routes())
