@@ -61,6 +61,7 @@ pub mod signing;
 pub mod static_files;
 pub mod suggest;
 pub mod tasks_admin;
+pub mod thumbnail_job;
 pub mod totp;
 pub mod turnstile;
 pub mod twofa;

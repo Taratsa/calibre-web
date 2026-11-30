@@ -1424,6 +1424,11 @@ Two live search systems (plus the legacy advanced-search form):
 - State of the production thumbnail cache: 13,445 books have a cover; 1,234 are missing at least one JPEG resolution, and
   there are no rows for deleted books. The next piece is the thumbnail job, which has to produce files byte-compatible with
   what Flask and `cover.rs` read (`cache/thumbnails/<uuid>.jpg|webp`, rows in `app.db`'s `thumbnail` table).
+- `thumbnail_job.rs` is written (not wired or deployed): local covers only, the three JPEG resolutions, the shared
+  `<uuid>.jpg` rows/cache and `cover_<book>_r<resolution>.webp` files. Its ImageMagick command was compared byte-for-byte
+  against Flask on real sRGB and CMYK covers: `-filter Lanczos -resize {even_width}x{height}! -define
+  jpeg:preserve-settings` reproduces the existing JPEG; no row is created for a missing cover, and Drive/series remain
+  Flask-owned.
 - Tests: 7 in `jobs.rs` (order and users, cancel of a waiting and a running task, a panic, hidden and self-cleaning
   tasks, the retained-dead limit, the window's end cancelling only scheduled tasks).
 - `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` are now Rust (`tasks_admin.rs`): same 5-second polling, admin/all
