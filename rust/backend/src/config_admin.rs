@@ -29,8 +29,8 @@ const FORBIDDEN: (&str, &str) = (
     "Hanya administrator yang dapat mengubah konfigurasi.",
 );
 
-/// `SUPPORTED_CALIBRE_BINARIES`: the programs a Calibre directory must hold.
-const CALIBRE_BINARIES: [&str; 3] = ["ebook-convert", "calibredb", "ebook-meta"];
+/// `SUPPORTED_CALIBRE_BINARIES`: the two programs `helper.check_calibre` requires (`ebook-meta` is not in that list).
+const CALIBRE_BINARIES: [&str; 2] = ["ebook-convert", "calibredb"];
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/admin/config", get(show).post(save))
