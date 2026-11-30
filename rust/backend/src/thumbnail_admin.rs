@@ -46,7 +46,7 @@ async fn cover_generation_enabled(app_db: &std::path::Path) -> bool {
             .and_then(|connection| {
                 connection
                     .query_row(
-                        "SELECT config_schedule_generate_book_covers FROM settings LIMIT 1",
+                        "SELECT schedule_generate_book_covers FROM settings LIMIT 1",
                         [],
                         |row| row.get::<_, Option<i64>>(0),
                     )
