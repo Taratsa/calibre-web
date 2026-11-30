@@ -1394,7 +1394,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
-### Database configuration page (`/admin/dbconfig`, Rust, written 2026-11-30; deploy pending)
+### Database configuration page (`/admin/dbconfig`, Rust, LIVE since 2026-11-30 ~11:35 UTC)
 - `rust/backend/src/dbconfig_admin.rs` serves `GET`/`POST /admin/dbconfig`: the library location, "separate book files"
   (`config_calibre_split`) and the books path. Port of `db_configuration`, `_db_configuration_update_helper`,
   `_db_simulate_change` and `CalibreDB.check_valid_db`; Flask's copies, `/admin/ajaxdbconfig`,
@@ -1414,7 +1414,14 @@ Two live search systems (plus the legacy advanced-search form):
   case) is stripped first. Google Drive libraries stay on Flask (downloading `metadata.db` from Drive is `gdriveutils`').
 - Flask's "database not configured" gate now redirects to `/admin/dbconfig`; the gdrive flow's redirects and the error
   page link there too.
-- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.dbconfig-rust.patch` and the tested file `.tested`.
+- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `712d670ee2`, rollback
+  `calibre-web:pre-dbconfig-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-dbconfig-rust.2026-11-30`;
+  patch `Caddyfile.dbconfig-rust.patch`, applied). Checked after the recreate: anonymous GET and POST `/admin/dbconfig`
+  answer Rust's 303 to the login, `/admin/view` still comes from Flask, public pages 200, no tracebacks, rebuildd up.
+  On a throwaway container built from the same image with copies of both databases: the page rendered
+  `/calibre-library`, and a POST with the same path answered `?done=1` while downloads (29,223), cover thumbnails
+  (44,888) and the stored uuid stayed exactly as they were, with one `config`/`database` audit row.
+- Caddy patch: `/home/devuser/backups/Caddyfile.dbconfig-rust.patch` and the tested file `.tested`.
 - Tests: `tests/dbconfig.rs` (4: gate + rendered path, a same-library save that clears nothing, a different library that
   asks first and clears only on `confirm=yes`, and invalid paths/CSRF writing nothing).
 
