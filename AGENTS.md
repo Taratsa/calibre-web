@@ -1309,7 +1309,7 @@ Two live search systems (plus the legacy advanced-search form):
   a logged-in save, create or delete on production data, a password-reset mail through the real SMTP server, and the
   Flask refresh hook against production traffic (it was checked on a copy).
 
-### Audit log, log viewer and debug pack in Rust (`/admin/audit_log`, `/admin/logfile`, `/admin/debug`, 2026-11-30)
+### Audit log, log viewer and debug pack in Rust (`/admin/audit_log`, `/admin/logfile`, `/admin/debug`, LIVE since 2026-11-30 ~06:40 UTC)
 - `rust/backend/src/audit_admin.rs` (50 rows a page, newest first, Flask's page-number window, time cut to seconds, a
   deleted account shows "Unknown") and `logs_admin.rs`. Flask's `view_audit_log`, `view_logfile`, `send_logfile`,
   `download_log`, `download_debug`, `cps/debug_info.py`, `logviewer.html`, `logviewer.js` and `plain_audit_log.html` were
@@ -1320,7 +1320,12 @@ Two live search systems (plus the legacy advanced-search form):
   (Flask answered 500); the debug zip's `libs.txt` (Python packages) is `versions.txt` (the backend build).
   `settings.txt` keeps Flask's filter (no column ending `_e`, naming `api`, `token` or `secret`); a test checks that
   planted secrets do not appear in the zip.
-- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.logs-rust.patch` and the tested file `.tested`.
+- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `bec91aed7`, rollback `calibre-web:pre-logs-rust`; Caddyfile
+  backup `/home/devuser/backups/Caddyfile.pre-logs-rust.2026-11-30`, patch `Caddyfile.logs-rust.patch`). Checked after the
+  recreate: all five paths answer 303 to `/login` from the Rust origin when anonymous, `/admin/view`, `/admin/config` and
+  `/admin/scheduledtasks` still answer from Flask, public pages 200, no tracebacks. NOT checked: a logged-in view of the
+  three pages. `audit_log` has no index on `created` (22,932 rows; the deepest page took 163 ms): add one if it grows past
+  ~200k rows. The query itself was run against production's real rows (read-only).
 - Moved out of this unit: the domain allow/deny lists and the path chooser stay on Flask with the config page, and
   `/admin/scheduledtasks` waits for the job queue because saving it re-arms `schedule.register_scheduled_tasks`.
 
