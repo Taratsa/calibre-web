@@ -1364,7 +1364,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Moved out of this unit: the domain allow/deny lists and the path chooser stay on Flask with the config page, and
   `/admin/scheduledtasks` waits for the job queue because saving it re-arms `schedule.register_scheduled_tasks`.
 
-### UI configuration page (`/admin/viewconfig`, Rust, written 2026-11-30; deploy pending)
+### UI configuration page (`/admin/viewconfig`, Rust, LIVE since 2026-11-30 ~09:44 UTC)
 - `rust/backend/src/viewconfig.rs` serves `GET`/`POST /admin/viewconfig` and `POST /admin/viewconfig/restrictions`: the
   View Configuration fields (title, books per page, random books, authors max, theme, ignored columns, read column,
   restricted column, title regex), the defaults for new accounts (role bits, locale, default book language) and the
@@ -1386,12 +1386,15 @@ Two live search systems (plus the legacy advanced-search form):
 - The dashboard link (`plain_admin.html`) is now a plain `/admin/viewconfig` href; Flask's `view_configuration`,
   `update_view_configuration`, `check_valid_read_column`, `check_valid_restricted_column`, `restriction_addition` and
   `restriction_deletion` are deleted.
-- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.viewconfig-rust.patch` and the tested file `.tested`
-  (`/admin/viewconfig` joins `@rust_auth` and `@adminpages`).
+- **Live** (image `calibre-web:local` built from a clean `git archive HEAD` at `99f924b6c5`, rollback
+  `calibre-web:pre-viewconfig-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-viewconfig-rust.2026-11-30`;
+  patch `Caddyfile.viewconfig-rust.patch`, applied). Checked after the recreate: anonymous `/admin/viewconfig` answers
+  Rust's 303 to the login, `/admin/view` still comes from Flask, public pages 200, no tracebacks. NOT checked: a
+  logged-in edit on production (no browser session here; the throwaway-image checks below are what prove the writes).
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
-### Reseed and rebuild button (`POST /admin/rebuild`, Rust, written 2026-11-30; deploy pending)
+### Reseed and rebuild button (`POST /admin/rebuild`, Rust, LIVE since 2026-11-30 ~09:44 UTC)
 - The admin dashboard carries a "Reseed and Rebuild Frontend" button. It posts to Rust's `/admin/rebuild`
   (`rust/backend/src/rebuild_admin.rs`: admin role + CSRF), which writes `/config/rebuild-request` atomically
   (`data/rebuild-request` on the host) with a timestamp and the account name, writes an audit row
@@ -1401,11 +1404,14 @@ Two live search systems (plus the legacy advanced-search form):
   `REQUEST_FILE` in `src/lib.rs`, the watch loop in `src/main.rs`). Debounce (90 s of quiet) and the minimum interval
   (300 s) still apply, and the dirty-frontend guard still skips the run. `data/rebuild-request` is a regular file owned
   by the container user (1000), which the host daemon can read; nothing deletes it, and a rewrite always moves its mtime.
-- Still required: the daemon must be running (`scripts/rebuildd.sh start`) — it was stopped since 2026-11-29 17:18 UTC
-  when this was written, and there is no `@reboot` cron line. The button writes the request either way; with no daemon
-  nothing consumes it.
-- Caddy patch (NOT applied): `/admin/rebuild` joins `@rust_auth` and `@adminpages` in
-  `/home/devuser/backups/Caddyfile.viewconfig-rust.patch`.
+- **The daemon runs again** (since 2026-11-30 09:46 UTC, `scripts/rebuildd.sh start`) and the boot line is in crontab
+  (`@reboot /home/devuser/workspaces/calibre-web/scripts/rebuildd.sh start`). It had been stopped since 2026-11-29
+  17:18 UTC with no `@reboot` line.
+- **Verified end to end except the click itself**: anonymous `POST /admin/rebuild` answers Rust's 303 to the login; the
+  integration tests cover the admin/CSRF paths and the written file. On production the request file was written from
+  inside the container exactly as the route writes it, and rebuildd logged `build finished: exit=Some(0) seconds=83
+  reason=request`. No browser session is available here for `/admin*` (Cloudflare challenge), so nobody clicked the
+  button on production yet.
 - Tests: `tests/viewconfig.rs::the_rebuild_button_drops_the_request_file_that_rebuildd_watches` (anonymous 303, non-admin
   403, no token writes nothing, a click writes the file and the audit row) and the rebuildd unit test
   `the_admin_button_writes_a_file_that_moves_the_fingerprint`.
