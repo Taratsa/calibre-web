@@ -1394,7 +1394,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
-### Mail settings page (`/admin/mailsettings`, Rust, written 2026-11-30; deploy pending)
+### Mail settings page (`/admin/mailsettings`, Rust, LIVE since 2026-11-30 ~10:40 UTC)
 - `rust/backend/src/mail_admin.rs` serves `GET`/`POST /admin/mailsettings`: SMTP hostname, port, encryption
   (none/STARTTLS/SSL-TLS), login, password, From address and attachment size (MB, stored as bytes). Flask's
   `edit_mailsettings`, `update_mailsettings`, `helper.send_test_mail` and `plain_email_edit.html` are deleted.
@@ -1410,8 +1410,12 @@ Two live search systems (plus the legacy advanced-search form):
   buttons are refused with a message).
 - Same write discipline as the other config pages: one transaction, `authdb::touch_external`, one audit row
   (`config`/`mail`), result in the redirect (`?done=1`, `?sent=1`, `?error=…`).
-- Caddy patch (NOT applied): `/home/devuser/backups/Caddyfile.mail-rust.patch` and the tested file `.tested`
-  (`/admin/mailsettings` joins `@rust_auth` and `@adminpages`).
+- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `5dea7cac12`, rollback
+  `calibre-web:pre-mail-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-mail-rust.2026-11-30`; patch
+  `Caddyfile.mail-rust.patch`, applied). Checked after the recreate: anonymous GET/POST `/admin/mailsettings` answer
+  Rust's 303 to the login, `/admin/view` still comes from Flask, public pages 200, no tracebacks, rebuildd still up. NOT
+  checked: a logged-in save or test mail on production (no admin browser session here; the integration tests cover both,
+  and the test mail needs a real server — production still points at the unconfigured `mail.example.org`).
 - Tests: `tests/mail_admin.rs` (4: gate, rendered values with no password, a full save with the sealed column opened by
   Fernet plus stamp and audit, an empty password keeping the stored one with five refused forms and the Gmail refusal, a
   Gmail account shown a note without the form).
