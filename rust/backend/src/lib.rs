@@ -62,6 +62,7 @@ pub mod session;
 pub mod settings;
 pub mod signing;
 pub mod static_files;
+pub mod stats;
 pub mod suggest;
 pub mod tasks_admin;
 pub mod thumbnail_admin;
@@ -230,6 +231,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::suggest::routes())
         .merge(crate::tasks_admin::routes())
         .merge(crate::thumbnail_admin::routes())
+        .merge(crate::stats::routes())
         .merge(crate::opds::routes())
         .merge(crate::opds_guard::routes())
         .layer(axum::middleware::from_fn_with_state(
