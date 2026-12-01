@@ -408,7 +408,7 @@ fn capitalize(text: &str) -> String {
     })
 }
 
-fn locale_options() -> Vec<(String, String)> {
+pub(crate) fn locale_options() -> Vec<(String, String)> {
     let mut list: Vec<(String, String)> = LOCALES
         .iter()
         .map(|(code, name)| ((*code).to_owned(), capitalize(name)))
@@ -418,7 +418,10 @@ fn locale_options() -> Vec<(String, String)> {
 }
 
 /// The languages the library has books in (`speaking_language`), named in `locale` and sorted by name.
-fn library_languages(settings: &crate::settings::Settings, locale: &str) -> Vec<(String, String)> {
+pub(crate) fn library_languages(
+    settings: &crate::settings::Settings,
+    locale: &str,
+) -> Vec<(String, String)> {
     let Ok(conn) = crate::settings::open_read_only(&settings.metadata_db()) else {
         return Vec::new();
     };

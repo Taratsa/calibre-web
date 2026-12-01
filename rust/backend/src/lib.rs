@@ -49,6 +49,7 @@ pub mod opds;
 pub mod opds_download;
 pub mod opds_guard;
 pub mod password;
+pub mod profile;
 pub mod proxy;
 pub mod pyjson;
 pub mod random;
@@ -216,6 +217,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(shelf_admin::routes())
         .merge(crate::login::routes())
         .merge(crate::logout::routes())
+        .merge(crate::profile::routes())
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())
         .merge(crate::admin_dashboard::routes())

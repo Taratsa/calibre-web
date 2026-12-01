@@ -50,9 +50,10 @@ fn fixture(hermes_twofa_secret: Option<&str>) -> Fixture {
             config_reverse_proxy_login_header_name TEXT, config_login_type INTEGER,
             config_remote_login INTEGER, mail_server TEXT, config_books_per_page INTEGER);
          CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password TEXT, role INTEGER,
-            default_language TEXT, denied_tags TEXT, allowed_tags TEXT,
-            twofa_secret TEXT, twofa_last_step INTEGER, twofa_recovery TEXT, twofa_enabled_at TEXT,
-            sidebar_view INTEGER, locale TEXT);
+            kindle_mail TEXT, locale TEXT, sidebar_view INTEGER, default_language TEXT, denied_tags TEXT,
+            allowed_tags TEXT, allowed_column_value TEXT, denied_column_value TEXT, view_settings JSON,
+            kobo_only_shelves_sync INTEGER, twofa_secret TEXT, twofa_last_step INTEGER, twofa_recovery TEXT,
+            twofa_enabled_at TEXT);
          CREATE TABLE user_session (id INTEGER PRIMARY KEY, user_id INTEGER, session_key VARCHAR,
             random VARCHAR, expiry INTEGER);
          CREATE TABLE archived_book (id INTEGER PRIMARY KEY, user_id INTEGER, book_id INTEGER, is_archived INTEGER);
@@ -63,12 +64,35 @@ fn fixture(hermes_twofa_secret: Option<&str>) -> Fixture {
          CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB);
          INSERT INTO settings VALUES (0, 0, 0, '', '', '/library', 0, '', 'https://stats.example', 'Pustaka', 1, 0, 0, '', 0, 0, 'mail.example.org', 30);
          INSERT INTO flask_settings (flask_session_key) VALUES (x'{key}');
-         INSERT INTO user VALUES (1, 'adminzxc', 'a@example.org', '{hash}', 479, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');
-         INSERT INTO user VALUES (4, 'hermes', 'h@example.org', '{hash}', 260, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');
-         INSERT INTO user VALUES (2, 'Guest', '', '', 290, 'id', '', '', NULL, NULL, NULL, NULL, 0, '');",
+         INSERT INTO user VALUES (1, 'adminzxc', 'a@example.org', '{hash}', 479, '', '', 0, 'id', '', '', '', '', '{{}}', 0, NULL, NULL, NULL, NULL);
+         INSERT INTO user VALUES (4, 'hermes', 'h@example.org', '{hash}', 260, '', '', 0, 'id', '', '', '', '', '{{}}', 0, NULL, NULL, NULL, NULL);
+         INSERT INTO user VALUES (2, 'Guest', '', '', 290, '', '', 0, 'id', '', '', '', '', '{{}}', 0, NULL, NULL, NULL, NULL);",
         key = hex::encode(KEY),
         hash = PASSWORD_HASH,
     ))
+    .unwrap();
+    app.execute_batch(
+        "ALTER TABLE settings ADD COLUMN config_default_role INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_default_show INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_default_locale TEXT DEFAULT 'en';
+         ALTER TABLE settings ADD COLUMN config_default_language TEXT DEFAULT 'all';
+         ALTER TABLE settings ADD COLUMN config_allowed_tags TEXT DEFAULT '';
+         ALTER TABLE settings ADD COLUMN config_denied_tags TEXT DEFAULT '';
+         ALTER TABLE settings ADD COLUMN config_allowed_column_value TEXT DEFAULT '';
+         ALTER TABLE settings ADD COLUMN config_denied_column_value TEXT DEFAULT '';
+         ALTER TABLE settings ADD COLUMN config_uploading INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_kobo_sync INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_public_reg INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_password_policy INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_password_min_length INTEGER DEFAULT 8;
+         ALTER TABLE settings ADD COLUMN config_password_number INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_password_lower INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_password_upper INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_password_special INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN config_password_character INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN mail_server_type INTEGER DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN mail_gmail_token TEXT DEFAULT '{}';",
+    )
     .unwrap();
     if let Some(secret) = hermes_twofa_secret {
         let sealed = secretbox::SecretBox::from_app_db(&app_db)
@@ -481,6 +505,57 @@ async fn the_password_step_is_rate_limited_per_username() {
     .await;
     assert!(blocked.body.contains("Terlalu banyak"));
     assert_eq!(sessions(&f), 0);
+}
+
+#[tokio::test]
+async fn profile_requires_login_and_updates_local_fields() {
+    let f = fixture(None);
+    let anonymous = request(&f, "GET", "/me", None, None).await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::SEE_OTHER,
+        "{}",
+        anonymous.body
+    );
+    assert_eq!(anonymous.location(), "/login?next=%2Fme");
+
+    let (login, _, _) = password_login(&f, "adminzxc").await;
+    let cookie = login.cookie_pair().expect("the session cookie");
+    let page = request(&f, "GET", "/me", Some(&cookie), None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("adminzxc"));
+    assert!(page.body.contains("name=\"default_language\""));
+
+    let csrf = page.csrf();
+    let saved = request(
+        &f,
+        "POST",
+        "/me",
+        Some(&cookie),
+        Some(format!(
+            "csrf_token={csrf}&email=new%40example.org&kindle_mail=&locale=en&default_language=all&show_8=on&Show_detail_random=on"
+        )),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let row: (String, i64) = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT email, sidebar_view FROM user WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("new@example.org".to_owned(), 9));
+    let audit: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE action = 'edit' AND resource_type = 'user' AND resource_id = '1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit, 1);
 }
 
 #[tokio::test]
