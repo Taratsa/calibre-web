@@ -37,6 +37,7 @@ pub mod legacy_basic;
 pub mod library;
 pub mod locale;
 pub mod login;
+pub mod logout;
 pub mod logs_admin;
 pub mod mail_admin;
 pub mod mailer;
@@ -214,6 +215,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(legacy_basic::routes())
         .merge(shelf_admin::routes())
         .merge(crate::login::routes())
+        .merge(crate::logout::routes())
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())
         .merge(crate::admin_dashboard::routes())

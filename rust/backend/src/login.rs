@@ -93,8 +93,13 @@ fn locale(headers: &HeaderMap) -> &'static str {
     }
 }
 
-/// Only a same-site path is a valid `next`; anything else falls back to the home page.
-fn next_target(raw: Option<&str>) -> String {
+/// Only a same-site path is a valid `next`; anything else falls back to the supplied endpoint.
+pub(crate) fn next_target(raw: Option<&str>) -> String {
+    next_target_or(raw, "/")
+}
+
+/// Apply the login redirect's same-site checks with a route-specific fallback.
+pub(crate) fn next_target_or(raw: Option<&str>, fallback: &str) -> String {
     let candidate = raw.unwrap_or("").trim();
     let safe = candidate.starts_with('/')
         && !candidate.starts_with("//")
@@ -105,7 +110,7 @@ fn next_target(raw: Option<&str>) -> String {
     if safe {
         candidate.to_owned()
     } else {
-        "/".to_owned()
+        fallback.to_owned()
     }
 }
 

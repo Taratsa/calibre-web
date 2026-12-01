@@ -492,6 +492,30 @@ async fn the_security_page_requires_a_login() {
 }
 
 #[tokio::test]
+async fn admin_alive_requires_admin_and_returns_success_for_one() {
+    let f = fixture(None);
+
+    let anonymous = request(&f, "GET", "/admin/alive", None, None).await;
+    assert!(matches!(
+        anonymous.status,
+        StatusCode::FOUND | StatusCode::SEE_OTHER
+    ));
+    assert_eq!(anonymous.location(), "/login?next=%2Fadmin%2Falive");
+
+    let (login, _, _) = password_login(&f, "hermes").await;
+    assert_eq!(login.status, StatusCode::FOUND);
+    let cookie = login.cookie_pair().expect("the non-admin session cookie");
+    let forbidden = request(&f, "GET", "/admin/alive", Some(&cookie), None).await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let (login, _, _) = password_login(&f, "adminzxc").await;
+    assert_eq!(login.status, StatusCode::FOUND);
+    let cookie = login.cookie_pair().expect("the admin session cookie");
+    let allowed = request(&f, "GET", "/admin/alive", Some(&cookie), None).await;
+    assert_eq!(allowed.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn opds_basic_auth_is_refused_for_an_account_with_2fa_and_proxied_otherwise() {
     let f = fixture(Some("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));
     let basic = |user: &str| {
@@ -773,4 +797,86 @@ async fn a_backup_code_turns_two_step_off_and_the_host_reset_clears_a_lost_accou
         )
         .unwrap();
     assert_eq!(audits, 1);
+}
+
+#[tokio::test]
+async fn logout_requires_a_verified_session_and_clears_only_its_cookies() {
+    let f = fixture(None);
+
+    let anonymous = request(&f, "GET", "/logout?next=%2Flibrary", None, None).await;
+    assert_eq!(anonymous.status, StatusCode::FOUND);
+    assert_eq!(anonymous.location(), "/login?next=%2Flogout");
+    assert!(
+        anonymous.cookies().is_empty(),
+        "anonymous logout must not clear cookies"
+    );
+    assert_eq!(sessions(&f), 0);
+
+    let (signed_in, _, _) = password_login(&f, "adminzxc").await;
+    assert_eq!(signed_in.status, StatusCode::FOUND);
+    let cookie = signed_in
+        .cookie_pair()
+        .expect("the session and remember cookies");
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute(
+            "INSERT INTO user_session (user_id, session_key, random, expiry) VALUES (1, 'other-session', 'other-random', 9999999999)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(sessions(&f), 2);
+
+    let logged_out = request(&f, "GET", "/logout?next=%2Flibrary", Some(&cookie), None).await;
+    assert_eq!(logged_out.status, StatusCode::FOUND);
+    assert_eq!(logged_out.location(), "/library");
+    let cleared = logged_out.cookies().join("\n");
+    assert!(
+        cleared.contains("session=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax"),
+        "{cleared}"
+    );
+    assert!(
+        cleared.contains("remember_token=; Max-Age=0; HttpOnly; Path=/; SameSite=Strict"),
+        "{cleared}"
+    );
+    assert_eq!(sessions(&f), 1, "only the current session row is deleted");
+    let remaining: (i64, String) = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row("SELECT user_id, session_key FROM user_session", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(remaining, (1, "other-session".to_owned()));
+    let audit: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE action = 'logout' AND user_id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit, 1);
+    let stamp: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row("SELECT stamp FROM rust_changes WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(stamp, 1);
+}
+
+#[tokio::test]
+async fn logout_uses_login_as_the_safe_next_fallback() {
+    let f = fixture(None);
+    let (signed_in, _, _) = password_login(&f, "adminzxc").await;
+    let cookie = signed_in.cookie_pair().expect("the session cookie");
+    let response = request(
+        &f,
+        "GET",
+        "/logout?next=https%3A%2F%2Fevil.example%2F",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FOUND);
+    assert_eq!(response.location(), "/login");
 }

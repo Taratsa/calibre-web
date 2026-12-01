@@ -166,7 +166,7 @@ async fn view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
 }
 
 async fn alive(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if require_admin(
+    if let Err(response) = require_admin(
         &state,
         &headers,
         "/admin/alive",
@@ -176,9 +176,8 @@ async fn alive(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
         ),
     )
     .await
-    .is_err()
     {
-        return redirect("/login?next=%2Fadmin%2 alive", None);
+        return *response;
     }
     StatusCode::OK.into_response()
 }

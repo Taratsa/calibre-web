@@ -1269,6 +1269,12 @@ Two live search systems (plus the legacy advanced-search form):
   duplicate resolution preview/execute and several compatibility paths. `/basic`, `/stats`, shelves and the admin dashboard
   are Rust-owned, but the Docker Python runtime and Caddy Flask upstream stay until those remaining paths are either ported or
   deliberately retired.
+- Final route audit (2026-12-01): Rust now owns `/admin`, `/admin/view`, `/admin/alive`, `/stats`, `/basic*`, `/shelf*`,
+  `/simpleshelf/*`, `/tasks*`, `/duplicates` safe actions, `/logout`, and the scheduled/thumbnail controls. Flask still owns
+  `/me`, `/register`, `/remote_login`, `/upload` (add-format), `/admin/book/*`, `/admin/books` fallbacks, `/ajax/*`, OCR/
+  analysis/sentiment/metadata action routes, duplicate resolution, OPDS shelf feeds, and the reader/file fallbacks. Therefore
+  deleting `cps/`, the Python stage, or the Caddy Flask upstream is not a safe final change yet. The validated patches for
+  dashboard, shelves, logout and compatibility routing are in `/home/devuser/backups/`; none has been applied.
 
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the

@@ -130,6 +130,18 @@ pub fn record_login(
     )?;
     Ok(())
 }
+/// Delete only the session row identified by the logged-in account and Flask's `_id`, then invalidate Flask's cached
+/// app state. The transaction is committed even when no row matches, like Flask's `delete_user_session`.
+pub fn delete_session(app_db: &Path, user_id: i64, session_key: &str) -> rusqlite::Result<()> {
+    let mut conn = open(app_db)?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM user_session WHERE user_id = ?1 AND session_key = ?2",
+        params![user_id, session_key],
+    )?;
+    touch_external(&tx)?;
+    tx.commit()
+}
 
 /// `user.name`, for the pages that greet the account they act on.
 pub fn user_name(app_db: &Path, user_id: i64) -> rusqlite::Result<Option<String>> {
