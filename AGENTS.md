@@ -1260,6 +1260,11 @@ Two live search systems (plus the legacy advanced-search form):
   Writes use app.db transactions, `touch_external`, and audit rows; the old search-result bulk add/remove actions remain
   Flask fallback because their selection IDs lived only in Flask process memory. The public Astro snapshot still has 8
   shelves/486 links, and the main-host Caddy patch will send `/shelf/*` to Rust after route tests.
+- **Public-only product boundary (2026-12-01):** anonymous browsing is the supported visitor experience for reading and
+  accessing the library; public users do not need accounts, profiles, bookmarks, read/archive state or legacy reader AJAX.
+  Keep admin accounts and the Rust admin/authentication surface for maintenance, uploads and configuration. `config_anonbrowse`
+  remains enabled and public registration is disabled. Do not spend retirement work porting account-only reader behavior;
+  retire or leave those compatibility paths behind the admin/legacy boundary instead.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
   The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
