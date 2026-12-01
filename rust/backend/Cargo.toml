@@ -40,9 +40,12 @@ pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac", "sh
 serde = { version = "1.0.229", features = ["derive"] }
 regex = "1.13.2"
 lopdf = { version = "0.47.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+ammonia = "=4.1.4"
 isolang = "2.4.0"
 serde_yaml_ng = "0.10.0"
 text_html = { path = "../text_html" }
+taratsa_text = { path = "../taratsa_text", default-features = false }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
 
 [dev-dependencies]

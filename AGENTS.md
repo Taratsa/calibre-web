@@ -200,9 +200,10 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   (`?offset=abc`, Flask 500) goes to Flask too; `/opds/rated` is now the deterministic public exception and filters
   `ratings.rating > 9` with the same guest visibility query.
 - **Search** ports `search_query` + `get_search_results`: LIKE over title, every author word, tags, series, publishers,
-  ordered by `books.sort`, with `limit+1` total estimate. It reads Flask's trigram index (`books_fts` in `app.db`)
-  read-only and only when `books_fts_meta.fingerprint` matches `COUNT(*)|MAX(last_modified)`; a stale index means the
-  request goes to Flask, which rebuilds it (Rust never writes `app.db` for this). A Rust `lower()` (Unicode, like
+  ordered by `books.sort`, with `limit+1` total estimate. It narrows the scan with the trigram index (`books_fts` in `app.db`),
+  which `fts_index::ensure_fresh` (port of `_rebuild_fts_index`, same schema, row SQL and `COUNT(*)|MAX(last_modified)`
+  fingerprint, `metadata.db` attached read-only) rebuilds in Rust when the fingerprint is stale (~1.8 s for 24.6k books on
+  a copy; a fresh check ~9 ms). Only an index that cannot be built or read falls back to the plain LIKE scan. A Rust `lower()` (Unicode, like
   `create_functions`' `lcase`) is registered on the metadata connection. Warm: ~15 ms vs Flask ~220 ms.
 - **OPDS 2.0** answers the same URLs when `Accept` ranks `application/opds+json` above `application/atom+xml` (a bare
   `*/*` stays Atom): `navigation` for index/letter/entity feeds, `publications` for book and search feeds, Readium

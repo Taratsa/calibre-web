@@ -12,7 +12,8 @@
 //! `json.dumps({version, book_id, format, name, size, mtime_ns, extract_version|layout_version}, sort_keys=True,
 //! separators=(",", ":"))` (`cps/ocr_service._cache_details`). `build.rs` reads the version numbers from that file.
 
-use crate::{AppState, library, proxy, pyjson};
+use crate::ocr_extract::{self, OcrError};
+use crate::{AppState, library, ocr_job, proxy, pyjson};
 use axum::Router;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -23,9 +24,9 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 const ROLE_VIEWER: i64 = 1 << 8;
-const CACHE_VERSION: u32 = parse(env!("OCR_CACHE_VERSION"));
-const EPUB_EXTRACT_VERSION: u32 = parse(env!("OCR_EPUB_EXTRACT_VERSION"));
-const PDF_LAYOUT_VERSION: u32 = parse(env!("OCR_PDF_LAYOUT_VERSION"));
+pub(crate) const CACHE_VERSION: u32 = parse(env!("OCR_CACHE_VERSION"));
+pub(crate) const EPUB_EXTRACT_VERSION: u32 = parse(env!("OCR_EPUB_EXTRACT_VERSION"));
+pub(crate) const PDF_LAYOUT_VERSION: u32 = parse(env!("OCR_PDF_LAYOUT_VERSION"));
 
 /// `u32::from_str` is not `const`; the numbers come from `build.rs` and are plain digits.
 const fn parse(digits: &str) -> u32 {
@@ -69,20 +70,21 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/api/read/{book_id}/ocr/{format}",
-            get(document_format).fallback(other_method),
+            get(document_format)
+                .post(queue_format)
+                .fallback(other_method),
         )
 }
 
-/// Everything but GET/HEAD on an OCR path. Queuing OCR work is not a public feature: an anonymous POST (no cookie, no
-/// credential header, no reverse-proxy login) is answered 501 here and never reaches Flask's worker queue. Any other
-/// method, or a request that carries identity, goes to Flask unchanged (admin/maintenance use). Without a route for
-/// the other methods axum would answer 405 itself, which the OCR button reported as "Gagal menghubungi server".
+/// Everything this module has no handler for. An anonymous POST (no cookie, no credential header, no reverse-proxy
+/// login) is answered 501 here: queuing OCR work is not a public feature. Any other method is Flask's `405 Method Not
+/// Allowed` (the routes there accept GET, and POST with a format only); without a fallback axum would answer its own
+/// 405 without the `Allow` header the OCR button's error path ignores anyway.
 async fn other_method(
     State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
     request: axum::extract::Request,
 ) -> Response {
-    let (parts, body) = request.into_parts();
+    let (parts, _body) = request.into_parts();
     if parts.method == Method::POST
         && !parts.headers.contains_key(header::COOKIE)
         && !parts.headers.contains_key(header::AUTHORIZATION)
@@ -90,10 +92,12 @@ async fn other_method(
     {
         return not_implemented();
     }
-    let Ok(body) = axum::body::to_bytes(body, 2 * 1024 * 1024).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    };
-    to_flask(State(state), uri, parts.method, parts.headers, body).await
+    let mut response = (StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n").into_response();
+    response.headers_mut().insert(
+        header::ALLOW,
+        HeaderValue::from_static("GET, HEAD, OPTIONS"),
+    );
+    response
 }
 
 fn not_implemented() -> Response {
@@ -109,21 +113,6 @@ fn not_implemented() -> Response {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-/// Any method this module does not answer goes to Flask with its body, headers and query intact.
-async fn to_flask(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    let path = uri.0.path_and_query().map_or_else(
-        || uri.0.path().to_owned(),
-        |value| value.as_str().to_owned(),
-    );
-    proxy::fallback_with_body(state, &path, method, headers, body.to_vec()).await
 }
 
 async fn status(
@@ -174,6 +163,25 @@ async fn document(
     .await
 }
 
+async fn queue_format(
+    state: State<Arc<AppState>>,
+    Path((book_id, format)): Path<(String, String)>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    answer(
+        state.0,
+        book_id,
+        format,
+        Body::Document,
+        uri,
+        method,
+        headers,
+    )
+    .await
+}
+
 async fn document_format(
     state: State<Arc<AppState>>,
     Path((book_id, format)): Path<(String, String)>,
@@ -193,6 +201,133 @@ async fn document_format(
     .await
 }
 
+/// The JSON bodies of `cps/web.py`'s OCR routes (`jsonify`: sorted keys, compact, trailing newline).
+fn json_body(status: StatusCode, content: &str, cache_control: Option<&'static str>) -> Response {
+    let mut response = (status, format!("{content}\n")).into_response();
+    let out = response.headers_mut();
+    out.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    out.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    if let Some(value) = cache_control {
+        out.insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn not_found() -> Response {
+    let mut response = (StatusCode::NOT_FOUND, "Not Found\n").into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
+}
+
+const NO_STORE: Option<&str> = Some("private, no-store");
+const UNAVAILABLE_BODY: &str = "{\"error\":\"OCR is not available for this document.\"}";
+const QUEUE_FULL_BODY: &str =
+    "{\"error\":\"Too many documents are being processed. Try again in a few minutes.\"}";
+
+fn state_json(state: Option<serde_json::Value>) -> String {
+    state.map_or_else(|| "null".to_owned(), |value| value.to_string())
+}
+
+/// `read_book_ocr_status`, after the book and format were found.
+fn status_response(
+    config: &ocr_extract::Config,
+    book: &ocr_extract::Book,
+    format: &str,
+) -> Response {
+    match ocr_extract::book_ocr_available(config, book, format) {
+        Ok(true) => json_body(StatusCode::OK, "{\"available\":true,\"state\":null}", None),
+        Ok(false) => {
+            let state = ocr_job::job_state(book.id, format);
+            json_body(
+                StatusCode::OK,
+                &format!("{{\"available\":false,\"state\":{}}}", state_json(state)),
+                None,
+            )
+        }
+        Err(OcrError::NotFound(_) | OcrError::NoText(_)) => not_found(),
+        Err(error) => {
+            tracing::error!("OCR unavailable for book {}: {error}", book.id);
+            json_body(StatusCode::OK, "{\"available\":false}", None)
+        }
+    }
+}
+
+/// `read_book_ocr_api`: the cached document; never runs TurboOCR. A PDF miss is 202 with the job state.
+fn document_response(
+    config: &ocr_extract::Config,
+    book: &ocr_extract::Book,
+    title: &str,
+    format: &str,
+) -> Response {
+    match ocr_extract::extract_book_ocr(config, book, format, None, false) {
+        Ok(document) => json_body(
+            StatusCode::OK,
+            &format!(
+                "{{\"book\":{{\"id\":{},\"title\":{}}},\"document\":{{\"markdown_html\":{},\"page_count\":{},\"pages_routed_to_ocr\":{},\"processing_time_ms\":{}}}}}",
+                book.id,
+                pyjson::dumps_string(title),
+                pyjson::dumps_string(&document.markdown_html),
+                document.page_count,
+                document.pages_routed_to_ocr,
+                document.processing_time_ms,
+            ),
+            NO_STORE,
+        ),
+        Err(OcrError::NotReady(_)) => {
+            let state = ocr_job::job_state(book.id, format)
+                .unwrap_or_else(|| serde_json::json!({"status": "idle"}));
+            json_body(
+                StatusCode::ACCEPTED,
+                &format!("{{\"state\":{state}}}"),
+                NO_STORE,
+            )
+        }
+        Err(OcrError::NotFound(_) | OcrError::NoText(_)) => not_found(),
+        Err(error) => {
+            tracing::error!("OCR unavailable for book {}: {error}", book.id);
+            if format.eq_ignore_ascii_case("epub") {
+                // A corrupt EPUB will never yield text: a permanent 404, not a retryable 503 crawlers keep polling.
+                not_found()
+            } else {
+                json_body(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY, None)
+            }
+        }
+    }
+}
+
+/// `queue_book_ocr_api`: queue OCR on the background worker; idempotent, returns at once.
+fn queue_response(
+    config: &ocr_extract::Config,
+    book: &ocr_extract::Book,
+    format: &str,
+) -> Response {
+    let queued = match ocr_extract::book_ocr_available(config, book, format) {
+        Ok(true) => {
+            return json_body(StatusCode::OK, "{\"state\":{\"status\":\"done\"}}", None);
+        }
+        Ok(false) => ocr_job::queue_book_ocr(config, book, format),
+        Err(OcrError::NotFound(_) | OcrError::NoText(_)) => return not_found(),
+        Err(error) => {
+            tracing::error!("OCR unavailable for book {}: {error}", book.id);
+            return json_body(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY, None);
+        }
+    };
+    match queued {
+        Ok(state) => json_body(
+            StatusCode::ACCEPTED,
+            &format!("{{\"state\":{state}}}"),
+            NO_STORE,
+        ),
+        Err(ocr_job::QueueFull) => json_body(StatusCode::TOO_MANY_REQUESTS, QUEUE_FULL_BODY, None),
+    }
+}
+
 async fn answer(
     state: Arc<AppState>,
     book_id: String,
@@ -210,14 +345,14 @@ async fn answer(
     // format must be `pdf` or `epub` once upper-cased (`_ocr_format`), so `PDF` is accepted too.
     let plain_digits = !book_id.is_empty() && book_id.bytes().all(|b| b.is_ascii_digit());
     let upper = format.to_ascii_uppercase();
-    let (Ok(book_id), true, false, true) = (
-        book_id.parse::<i64>(),
-        plain_digits,
-        uri.0.path().ends_with('/'),
-        upper == "PDF" || upper == "EPUB",
-    ) else {
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
+    let bad_route = !(plain_digits && !uri.0.path().ends_with('/'));
+    let Ok(book_id) = book_id.parse::<i64>() else {
+        return not_found();
     };
+    if bad_route || (upper != "PDF" && upper != "EPUB") {
+        return not_found();
+    }
+    let posting = method == Method::POST;
 
     let settings = match state.settings().await {
         Ok(settings) => settings,
@@ -236,25 +371,51 @@ async fn answer(
     }
     // Flask's own session: anonymous visitors and logged-in users alike (a cookie it cannot verify, or a revoked
     // user_session row that this code does not model, is Flask's).
-    let access = match crate::session::identify(&state, &settings, &headers).await {
+    let (access, signed_in) = match crate::session::identify(&state, &settings, &headers).await {
         Ok(crate::session::Who::Anonymous(_access)) if !settings.anonymous_browse => {
             return proxy::fallback_reconstructed(state, &path, method, headers).await;
         }
-        Ok(crate::session::Who::Anonymous(access)) | Ok(crate::session::Who::User(access)) => {
-            access
-        }
+        Ok(crate::session::Who::Anonymous(access)) => (access, false),
+        Ok(crate::session::Who::User(access)) => (access, true),
         Err(_) => return proxy::fallback_reconstructed(state, &path, method, headers).await,
     };
     if access.role & ROLE_VIEWER == 0 || access.has_archived {
         return proxy::fallback_reconstructed(state, &path, method, headers).await;
     }
+    if posting {
+        // Queuing GPU work is not a public feature: only a signed-in reader may, and 10 per minute per client.
+        if !signed_in {
+            return not_implemented();
+        }
+        let client = crate::twofa::client_ip(&headers);
+        if !state.limits.allow(
+            &format!("ocr-queue:{client}"),
+            10,
+            std::time::Duration::from_secs(60),
+        ) {
+            let mut response = (
+                StatusCode::TOO_MANY_REQUESTS,
+                "{\"error\":\"10 per 1 minute\"}\n",
+            )
+                .into_response();
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            return response;
+        }
+    }
 
+    let config = ocr_extract::Config {
+        library: settings.book_path().to_path_buf(),
+        cache_dir: state.ocr_cache_directory.clone(),
+        index_fulltext: true,
+    };
     let metadata_db = settings.metadata_db();
-    let book_path = settings.book_path().to_path_buf();
-    let cache_directory = state.ocr_cache_directory.clone();
-    let lookup_format = upper.clone();
+    let kind = body;
+    let lookup_format = upper;
     let found = tokio::task::spawn_blocking(move || {
-        let found = library::find_visible_format(
+        let Some(found) = library::find_visible_format(
             &metadata_db,
             book_id,
             &lookup_format,
@@ -263,63 +424,30 @@ async fn answer(
             &access.allowed,
         )
         .ok()
-        .flatten()?;
-        let file = book_path.join(&found.book_path).join(format!(
-            "{}.{}",
-            found.name,
-            lookup_format.to_lowercase()
-        ));
-        // Flask raises (404) for a missing file; a stat failure here is the same case, so Flask answers it.
-        let meta = std::fs::metadata(&file).ok().filter(|m| m.is_file())?;
-        let key = CacheKey {
-            book_id,
-            format: &lookup_format,
-            name: &found.name,
-            size: meta.len(),
-            mtime_ns: mtime_ns(&meta)?,
+        .flatten() else {
+            return not_found();
         };
-        let ready = load_ready(&cache_directory, &key)?;
-        Some((found.title.unwrap_or_default(), ready))
+        let book = ocr_extract::Book {
+            id: book_id,
+            path: found.book_path,
+            name: found.name,
+        };
+        let title = found.title.unwrap_or_default();
+        match (posting, kind) {
+            (true, _) => queue_response(&config, &book, &lookup_format),
+            (false, Body::Status) => status_response(&config, &book, &lookup_format),
+            (false, Body::Document) => document_response(&config, &book, &title, &lookup_format),
+        }
     })
     .await;
-    let (title, ready) = match found {
-        Ok(Some(found)) => found,
-        _ => return proxy::fallback_reconstructed(state, &path, method, headers).await,
-    };
-
-    let kind = body;
-    let content = match kind {
-        Body::Status => "{\"available\":true,\"state\":null}\n".to_owned(),
-        Body::Document => format!(
-            "{{\"book\":{{\"id\":{book_id},\"title\":{}}},\"document\":{{\"markdown_html\":{},\"page_count\":{},\"pages_routed_to_ocr\":{},\"processing_time_ms\":{}}}}}\n",
-            pyjson::dumps_string(&title),
-            pyjson::dumps_string(&ready.markdown_html),
-            ready.page_count,
-            ready.pages_routed_to_ocr,
-            ready.processing_time_ms,
-        ),
-    };
-    let mut response = (StatusCode::OK, content).into_response();
-    let out = response.headers_mut();
-    out.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    out.insert(header::VARY, HeaderValue::from_static("Cookie"));
-    if matches!(kind, Body::Document) {
-        out.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
-    }
-    response
+    found.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 pub(crate) struct Ready {
     pub(crate) markdown_html: String,
-    page_count: i64,
-    pages_routed_to_ocr: i64,
-    processing_time_ms: i64,
+    pub(crate) page_count: i64,
+    pub(crate) pages_routed_to_ocr: i64,
+    pub(crate) processing_time_ms: i64,
 }
 
 pub(crate) struct CacheKey<'a> {

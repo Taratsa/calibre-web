@@ -6,6 +6,8 @@ pub mod accept;
 pub mod admin;
 pub mod admin_dashboard;
 pub mod analysis;
+pub mod analysis_job;
+pub mod appdb_init;
 pub mod audit_admin;
 pub mod auth_page;
 pub mod authdb;
@@ -32,6 +34,7 @@ pub mod export;
 pub mod filename;
 pub mod files;
 pub mod format_upload;
+pub mod fts_index;
 pub mod fulltext;
 pub mod fulltext_index;
 pub mod health;
@@ -49,8 +52,14 @@ pub mod mailer;
 pub mod maintenance_actions;
 pub mod manticore;
 pub mod meta;
+pub mod metadata_backup_job;
 pub mod metrics;
 pub mod mime;
+pub mod ocr_epub;
+pub mod ocr_extract;
+pub mod ocr_job;
+pub mod ocr_layout;
+pub mod ocr_pdf_fallback;
 pub mod ocr_status;
 pub mod opds;
 pub mod opds_download;
@@ -82,6 +91,7 @@ pub mod suggest;
 pub mod tasks_admin;
 pub mod thumbnail_admin;
 pub mod thumbnail_job;
+pub mod tone_job;
 pub mod totp;
 pub mod turnstile;
 pub mod twofa;
@@ -264,6 +274,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::stats::routes())
         .merge(crate::opds::routes())
         .merge(crate::opds_guard::routes())
+        .layer(axum::middleware::from_fn(metrics::track))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             security::layer,

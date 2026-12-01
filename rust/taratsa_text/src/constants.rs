@@ -1,4 +1,8 @@
-//! Tuning constants, mirroring `cps/text_analysis.py`; `test/test_text_analysis_parity.py` asserts they stay equal.
+//! Tuning constants. This file is the single definition (`cps/text_analysis.py` re-exports them through `settings()`).
+
+/// Bump whenever a metric, a rule, a token or the stopword list changes: the stored `corpus.json`, `book_text.json` and
+/// `author_text.json` of another version are ignored until the corpus is rebuilt.
+pub const ANALYSIS_VERSION: u32 = 12;
 
 /// Words of the stopword-free word cloud, and the shortest word it (and the edges of an n-gram) may show.
 pub const CLOUD_WORDS: usize = 100;
@@ -49,3 +53,14 @@ pub const SENTIMENT_TREND_MIN_SHOWN: usize = 8;
 pub const SENTIMENT_SAMPLE: usize = 60;
 /// A book needs this many scored sample sentences before its transformer tone is shown.
 pub const SENTIMENT_SAMPLE_MIN: usize = 30;
+/// Sentence-tone store layout and calibration rules; the seed reads this number from this file, and a bump discards
+/// the stored file (a new model, sample rule or calibration needs a full rescore).
+pub const SENTENCE_TONE_VERSION: u32 = 5;
+/// Books per classifier call: 32 books x 60 sentences is ~5 minutes of CPU, a convenient progress and write unit.
+pub const SENTENCE_BOOK_BATCH: usize = 32;
+/// Books scored before the stored file is rewritten (it is rewritten as a whole, ~1 MB, so not after every batch).
+pub const SENTENCE_WRITE_EVERY: usize = 200;
+/// Sentences read by the emotion model: a share of the tone sample, enough for a top-three over a book.
+pub const EMOTION_SAMPLE: usize = 40;
+/// A book needs this many emotionally loaded sentences (by the tone model) before its emotions are shown.
+pub const EMOTION_MIN_SENTENCES: usize = 5;

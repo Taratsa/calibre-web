@@ -2303,7 +2303,16 @@ async fn serve(
                 &access.denied,
                 &access.allowed,
             );
-            search_page(&conn, &app_db, &visibility, values, per_page, offset, &term)
+            search_page(
+                &conn,
+                &app_db,
+                &metadata_db,
+                &visibility,
+                values,
+                per_page,
+                offset,
+                &term,
+            )
         }
         None => build(
             &app_db,
@@ -2545,28 +2554,15 @@ fn fts_expression(term: &str) -> Option<String> {
     )
 }
 
-/// `_fts_prefilter` against the index Flask keeps in `app.db`, without the rebuild: a stale index is `None` here and
-/// the next Flask request refreshes it.
-fn fts_ids(conn: &Connection, app_db: &FsPath, term: &str) -> Option<Vec<i64>> {
+/// `_fts_prefilter`: candidate ids from the trigram index in `app.db`. A stale or missing index is rebuilt first
+/// ([`crate::fts_index::ensure_fresh`], the port of `_rebuild_fts_index`); only an index that cannot be built or read
+/// is `None`, which is the plain LIKE scan, exactly as in Flask.
+fn fts_ids(app_db: &FsPath, metadata_db: &FsPath, term: &str) -> Option<Vec<i64>> {
     let expression = fts_expression(term)?;
-    let fingerprint: String = conn
-        .query_row(
-            "SELECT COUNT(*) || '|' || COALESCE(MAX(last_modified), '') FROM books",
-            [],
-            |row| row.get(0),
-        )
+    let count = crate::fts_index::ensure_fresh(app_db, metadata_db)
+        .map_err(|error| tracing::warn!("[opds] FTS index unavailable, using LIKE: {error}"))
         .ok()?;
     let index = settings::open_read_only(app_db).ok()?;
-    let stored: Option<String> = index
-        .query_row(
-            "SELECT fingerprint FROM books_fts_meta WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    if stored.as_deref() != Some(fingerprint.as_str()) {
-        return None;
-    }
     let mut statement = index
         .prepare("SELECT rowid FROM books_fts WHERE books_fts MATCH ?1")
         .ok()?;
@@ -2574,9 +2570,6 @@ fn fts_ids(conn: &Connection, app_db: &FsPath, term: &str) -> Option<Vec<i64>> {
         .query_map([expression], |row| row.get::<_, i64>(0))
         .ok()?;
     let ids: Vec<i64> = rows.filter_map(Result::ok).collect();
-    let count = conn
-        .query_row("SELECT COUNT(*) FROM books", [], |row| row.get::<_, i64>(0))
-        .ok()?;
     if !ids.is_empty() && ids.len() as i64 * 2 > count {
         return None;
     }
@@ -2585,9 +2578,11 @@ fn fts_ids(conn: &Connection, app_db: &FsPath, term: &str) -> Option<Vec<i64>> {
 
 /// `search_query` + `get_search_results` for the guest: LIKE over title, tags, series, publishers and all author words,
 /// narrowed by the trigram index when it is usable, ordered by `books.sort`.
+#[allow(clippy::too_many_arguments)]
 fn search_page(
     conn: &Connection,
     app_db: &FsPath,
+    metadata_db: &FsPath,
     visibility: &str,
     values: Vec<rusqlite::types::Value>,
     per_page: i64,
@@ -2596,7 +2591,7 @@ fn search_page(
 ) -> Render {
     register_lower(conn).map_err(|error| Refuse(format!("lower(): {error}")))?;
     let term = strip_whitespace(term).to_lowercase();
-    let candidates = fts_ids(conn, app_db, &term);
+    let candidates = fts_ids(app_db, metadata_db, &term);
     if candidates.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Page::Search {
             books: Vec::new(),

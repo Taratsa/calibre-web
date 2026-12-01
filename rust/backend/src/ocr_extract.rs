@@ -1,0 +1,649 @@
+//! Document text extraction and the OCR cache: port of `cps/ocr_service.py` (no axum here).
+//!
+//! PDFs go to a TurboOCR server (`TURBOOCR_URL`, `/ocr/stream`, NDJSON events) and are laid out by `ocr_layout`; EPUBs
+//! are read from the file (`ocr_epub`). The result is sanitised (`clean_string`) and written to
+//! `<OCR_CACHE_DIR>/<book id>-<sha256 of the request>.json` exactly as Python's `_save_cache` wrote it
+//! (`json.dumps({"request":..,"result":..}, ensure_ascii=False)`, default separators, request keys in insertion order),
+//! so `ocr_status::load_ready` and the old Python reader accept either side's files.
+//!
+//! Everything here is blocking: callers run it on `spawn_blocking` (the job queue does). The TurboOCR call and the
+//! full-text push use the ambient Tokio runtime handle.
+
+use crate::ocr_status::{CacheKey, cache_file_name, load_ready, mtime_ns};
+use crate::{ocr_epub, ocr_layout, ocr_pdf_fallback};
+use futures_util::StreamExt;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const CACHE_VERSION: u32 = crate::ocr_status::CACHE_VERSION;
+pub const EPUB_EXTRACT_VERSION: u32 = crate::ocr_status::EPUB_EXTRACT_VERSION;
+pub const PDF_LAYOUT_VERSION: u32 = crate::ocr_status::PDF_LAYOUT_VERSION;
+
+/// `_ocr_lock`: TurboOCR is the bottleneck, one PDF at a time.
+static OCR_LOCK: Mutex<()> = Mutex::new(());
+
+const DECODE_ERRORS: [&str; 2] = ["IMAGE_DECODE_FAILED", "PAGE_DECODE_FAILED"];
+const MODES: [&str; 4] = ["ocr", "geometric", "auto", "auto_verified"];
+
+/// The Python exception classes, as one enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OcrError {
+    /// `OcrUnavailableError`: a worker outage or an unreadable file; retryable for PDFs.
+    Unavailable(String),
+    /// `OcrNoTextError`: permanent for that file.
+    NoText(String),
+    /// `OcrNotReadyError`: PDF cache miss with extraction not allowed.
+    NotReady(String),
+    /// `OcrBookNotFoundError`.
+    NotFound(String),
+}
+
+impl std::fmt::Display for OcrError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Unavailable(m) | Self::NoText(m) | Self::NotReady(m) | Self::NotFound(m)) = self;
+        f.write_str(m)
+    }
+}
+
+impl std::error::Error for OcrError {}
+
+impl OcrError {
+    /// `OcrUnavailableError` or its subclass `OcrNoTextError` (Python's `except OcrUnavailableError`).
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable(_) | Self::NoText(_))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub markdown_html: String,
+    pub page_count: i64,
+    pub pages_routed_to_ocr: i64,
+    pub processing_time_ms: i64,
+}
+
+/// What `BookRecord` + `FormatRecord` carried.
+#[derive(Debug, Clone)]
+pub struct Book {
+    pub id: i64,
+    pub path: String,
+    pub name: String,
+}
+
+/// Where the library and the cache live, and whether to follow the cache with a full-text write.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub library: PathBuf,
+    pub cache_dir: PathBuf,
+    pub index_fulltext: bool,
+}
+
+pub type Progress<'a> = &'a (dyn Fn(u64, u64) + Sync);
+
+fn normalize_format(format: &str) -> Result<&'static str, OcrError> {
+    match format.to_ascii_uppercase().as_str() {
+        "PDF" => Ok("PDF"),
+        "EPUB" => Ok("EPUB"),
+        other => Err(OcrError::NotFound(format!(
+            "Unsupported OCR format: {other}"
+        ))),
+    }
+}
+
+fn document_path(config: &Config, book: &Book, format: &str) -> Result<PathBuf, OcrError> {
+    let path =
+        config
+            .library
+            .join(&book.path)
+            .join(format!("{}.{}", book.name, format.to_lowercase()));
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(OcrError::NotFound(format!(
+            "{format} not found at {}",
+            path.display()
+        )))
+    }
+}
+
+/// An owned [`CacheKey`].
+struct OwnedKey {
+    book_id: i64,
+    format: String,
+    name: String,
+    size: u64,
+    mtime_ns: u128,
+}
+
+impl OwnedKey {
+    fn as_key(&self) -> CacheKey<'_> {
+        CacheKey {
+            book_id: self.book_id,
+            format: &self.format,
+            name: &self.name,
+            size: self.size,
+            mtime_ns: self.mtime_ns,
+        }
+    }
+}
+
+fn cache_key(book: &Book, format: &str, meta: &std::fs::Metadata) -> Option<OwnedKey> {
+    Some(OwnedKey {
+        book_id: book.id,
+        format: format.to_owned(),
+        name: book.name.clone(),
+        size: meta.len(),
+        mtime_ns: mtime_ns(meta)?,
+    })
+}
+
+fn load_cached(config: &Config, key: &OwnedKey) -> Option<Document> {
+    let ready = load_ready(&config.cache_dir, &key.as_key())?;
+    Some(Document {
+        markdown_html: ready.markdown_html,
+        page_count: ready.page_count,
+        pages_routed_to_ocr: ready.pages_routed_to_ocr,
+        processing_time_ms: ready.processing_time_ms,
+    })
+}
+
+/// `json.dumps(value, ensure_ascii=False)` of a string: only `"`, `\` and C0 controls are escaped.
+fn dumps_utf8(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The exact bytes of `json.dumps({"request": request, "result": result}, ensure_ascii=False)`.
+pub(crate) fn cache_json(key: &CacheKey<'_>, document: &Document) -> String {
+    let version_field = if key.format == "EPUB" {
+        format!("\"extract_version\": {EPUB_EXTRACT_VERSION}")
+    } else {
+        format!("\"layout_version\": {PDF_LAYOUT_VERSION}")
+    };
+    format!(
+        "{{\"request\": {{\"version\": {CACHE_VERSION}, \"book_id\": {}, \"format\": {}, \"name\": {}, \"size\": {}, \"mtime_ns\": {}, {version_field}}}, \"result\": {{\"status\": \"ready\", \"markdown_html\": {}, \"page_count\": {}, \"pages_routed_to_ocr\": {}, \"processing_time_ms\": {}}}}}",
+        key.book_id,
+        dumps_utf8(key.format),
+        dumps_utf8(key.name),
+        key.size,
+        key.mtime_ns,
+        dumps_utf8(&document.markdown_html),
+        document.page_count,
+        document.pages_routed_to_ocr,
+        document.processing_time_ms,
+    )
+}
+
+/// `_save_cache`: write a temporary file next to the target, then rename it over.
+fn save_cache(path: &Path, key: &CacheKey<'_>, document: &Document) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&temporary, cache_json(key, document))?;
+    std::fs::rename(&temporary, path)
+}
+
+/// `_prune_superseded`: delete the other cache files of this book and format once `current` holds the new text.
+/// Files that do not parse or name another format stay; a failed delete is logged and ignored.
+fn prune_superseded(cache_dir: &Path, current: &Path, book_id: i64, format: &str) {
+    let prefix = format!("{book_id}-");
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path == current
+            || !file.starts_with(&prefix)
+            || !file.ends_with(".json")
+            || file.starts_with('.')
+        {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let request = &value["request"];
+        if request["book_id"].as_i64() != Some(book_id)
+            || request["format"]
+                .as_str()
+                .is_none_or(|f| !f.eq_ignore_ascii_case(format))
+        {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_file(&path) {
+            tracing::warn!("Could not prune superseded OCR cache {file}: {error}");
+        }
+    }
+}
+
+/// `ready_ocr_entries`: `(book id, lower-case format, newest mtime ns)` of every ready cache file of the current version.
+pub fn ready_ocr_entries(cache_dir: &Path) -> Vec<(i64, String, u128)> {
+    let mut entries: BTreeMap<(i64, String), u128> = BTreeMap::new();
+    let Ok(read) = std::fs::read_dir(cache_dir) else {
+        return Vec::new();
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let (request, result) = (&value["request"], &value["result"]);
+        let format = request["format"].as_str().unwrap_or("").to_lowercase();
+        if request["version"].as_u64() != Some(u64::from(CACHE_VERSION))
+            || result["status"] != "ready"
+            || !(format == "pdf" || format == "epub")
+        {
+            continue;
+        }
+        let (Some(book_id), Some(modified)) = (
+            request["book_id"].as_i64(),
+            entry.metadata().ok().and_then(|m| mtime_ns(&m)),
+        ) else {
+            continue;
+        };
+        let slot = entries.entry((book_id, format)).or_insert(0);
+        *slot = (*slot).max(modified);
+    }
+    entries
+        .into_iter()
+        .map(|((id, format), modified)| (id, format, modified))
+        .collect()
+}
+
+// ------------------------------------------------------------------------------------------------ TurboOCR (PDF)
+
+fn turboocr_url() -> Result<String, OcrError> {
+    let url = std::env::var("TURBOOCR_URL").unwrap_or_default();
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() {
+        return Err(OcrError::Unavailable(
+            "TURBOOCR_URL is not configured".to_owned(),
+        ));
+    }
+    Ok(url.to_owned())
+}
+
+fn env_seconds(name: &str, default: u64) -> Result<u64, OcrError> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .trim()
+            .parse::<i64>()
+            .map(|v| v.max(1) as u64)
+            .map_err(|_| {
+                OcrError::Unavailable(format!("invalid literal for int() with base 10: {value:?}"))
+            }),
+        Err(_) => Ok(default),
+    }
+}
+
+fn turboocr_mode() -> Result<String, OcrError> {
+    let mode = std::env::var("TURBOOCR_MODE").unwrap_or_else(|_| "ocr".to_owned());
+    let mode = mode.trim().to_lowercase();
+    if MODES.contains(&mode.as_str()) {
+        Ok(mode)
+    } else {
+        let mut sorted = MODES;
+        sorted.sort_unstable();
+        Err(OcrError::Unavailable(format!(
+            "TURBOOCR_MODE must be one of {}, not '{mode}'",
+            sorted.join(", ")
+        )))
+    }
+}
+
+struct Streamed {
+    content: String,
+    page_count: i64,
+    pages_routed_to_ocr: i64,
+    elapsed_ms: i64,
+}
+
+fn invalid_stream(error: impl std::fmt::Display) -> OcrError {
+    OcrError::Unavailable(format!("TurboOCR returned an invalid stream: {error}"))
+}
+
+/// `_stream_pdf`: POST the PDF to `/ocr/stream` and collect the NDJSON page events.
+fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed, OcrError> {
+    let started = Instant::now();
+    let timeout = env_seconds("TURBOOCR_TIMEOUT_SECONDS", 900)?;
+    let deadline = started + Duration::from_secs(timeout);
+    let _guard = OCR_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let url = turboocr_url()?;
+    let mode = turboocr_mode()?;
+    let idle = env_seconds("TURBOOCR_IDLE_SECONDS", 120)?;
+    let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+        OcrError::Unavailable("no async runtime for the TurboOCR request".to_owned())
+    })?;
+    handle.block_on(async {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(idle))
+            .build()
+            .map_err(|e| OcrError::Unavailable(format!("TurboOCR request failed: {e}")))?;
+        let file = tokio::fs::File::open(pdf)
+            .await
+            .map_err(|e| OcrError::Unavailable(e.to_string()))?;
+        let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
+        let response = client
+            .post(format!("{url}/ocr/stream"))
+            .query(&[
+                ("mode", mode.as_str()),
+                ("as_blocks", "1"),
+                ("tables", "1"),
+                ("autorotate", "1"),
+            ])
+            .header("Content-Type", "application/pdf")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| OcrError::Unavailable(format!("TurboOCR request failed: {e}")))?;
+        if response.status() != reqwest::StatusCode::OK {
+            let status = response.status().as_u16();
+            let text = response.text().await.unwrap_or_default();
+            let head: String = text.chars().take(300).collect();
+            return Err(OcrError::Unavailable(format!(
+                "TurboOCR returned HTTP {status}: {head}"
+            )));
+        }
+        let mut pages: BTreeMap<i64, serde_json::Value> = BTreeMap::new();
+        let mut expected: Option<i64> = None;
+        let mut failed = 0i64;
+        let mut ended = false;
+        let mut stream = response.bytes_stream();
+        let mut buffer: Vec<u8> = Vec::new();
+        let mut handle_line = |line: &[u8]| -> Result<(), OcrError> {
+            if Instant::now() > deadline {
+                return Err(OcrError::Unavailable(format!(
+                    "OCR processing exceeded {timeout} seconds"
+                )));
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                return Ok(());
+            }
+            let event: serde_json::Value = serde_json::from_slice(line).map_err(invalid_stream)?;
+            let int = |name: &str| event.get(name).and_then(serde_json::Value::as_i64);
+            match event.get("event").and_then(serde_json::Value::as_str) {
+                Some("meta") => {
+                    expected = Some(int("pages").ok_or_else(|| invalid_stream("'pages'"))?);
+                }
+                Some("page") => {
+                    let index = int("page_index").ok_or_else(|| invalid_stream("'page_index'"))?;
+                    pages.insert(index, event.clone());
+                    if let (Some(report), Some(total)) = (on_progress, expected)
+                        && total != 0
+                    {
+                        report(pages.len() as u64, total as u64);
+                    }
+                }
+                Some("page_error") => failed += 1,
+                Some("error") => {
+                    let code = event.get("code").map_or_else(
+                        || "None".to_owned(),
+                        |c| c.as_str().map_or_else(|| c.to_string(), str::to_owned),
+                    );
+                    return Err(OcrError::Unavailable(format!(
+                        "TurboOCR failed mid-stream: {code}"
+                    )));
+                }
+                Some("end") => {
+                    ended = true;
+                    failed = failed.max(
+                        event
+                            .get("failed")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(0),
+                    );
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|e| OcrError::Unavailable(format!("TurboOCR stream interrupted: {e}")))?;
+            buffer.extend_from_slice(&chunk);
+            while let Some(end) = buffer.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = buffer.drain(..=end).collect();
+                handle_line(&line[..line.len() - 1])?;
+            }
+        }
+        if !buffer.is_empty() {
+            handle_line(&buffer)?;
+        }
+        let count = pages.len() as i64;
+        let Some(total) = expected else {
+            return Err(OcrError::Unavailable(format!(
+                "TurboOCR result incomplete: {count}/None pages, {failed} failed, ended={}",
+                python_bool(ended)
+            )));
+        };
+        if !ended || failed != 0 || count != total {
+            return Err(OcrError::Unavailable(format!(
+                "TurboOCR result incomplete: {count}/{total} pages, {failed} failed, ended={}",
+                python_bool(ended)
+            )));
+        }
+        let routed = pages
+            .values()
+            .filter(|p| p.get("mode").and_then(serde_json::Value::as_str) == Some("ocr"))
+            .count() as i64;
+        let content = ocr_layout::build_document_html(&pages);
+        Ok(Streamed {
+            content,
+            page_count: total,
+            pages_routed_to_ocr: routed,
+            elapsed_ms: started.elapsed().as_millis() as i64,
+        })
+    })
+}
+
+const fn python_bool(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
+
+/// `_extract_pdf`: refuse non-PDFs, stream, and on a decode error retry once with downscaled page images.
+fn extract_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed, OcrError> {
+    match ocr_pdf_fallback::check_pdf_file(pdf) {
+        Ok(check) => {
+            if let Some(message) = check.message() {
+                return Err(OcrError::NoText(message.to_owned()));
+            }
+        }
+        Err(error) => return Err(OcrError::Unavailable(error.to_string())),
+    }
+    match stream_pdf(pdf, on_progress) {
+        Err(OcrError::Unavailable(message))
+            if DECODE_ERRORS.iter().any(|c| message.contains(c)) =>
+        {
+            tracing::warn!(
+                "TurboOCR could not decode {} ({message}); retrying with downscaled page images",
+                pdf.display()
+            );
+            let copy = std::env::temp_dir().join(format!(
+                "ocr-downscaled-{}-{}.pdf",
+                std::process::id(),
+                started_nanos()
+            ));
+            let rebuilt = ocr_pdf_fallback::downscaled_pdf_copy(pdf, &copy);
+            let result = match rebuilt {
+                Ok(true) => stream_pdf(&copy, on_progress),
+                Ok(false) => Err(OcrError::Unavailable(message)),
+                Err(build_error) => {
+                    tracing::warn!(
+                        "Could not build a downscaled copy of {}: {build_error}",
+                        pdf.display()
+                    );
+                    Err(OcrError::Unavailable(message))
+                }
+            };
+            let _ = std::fs::remove_file(&copy);
+            result
+        }
+        other => other,
+    }
+}
+
+fn started_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+}
+
+// ------------------------------------------------------------------------------------------------ the service
+
+fn epub_error(error: ocr_epub::EpubError) -> OcrError {
+    match error {
+        ocr_epub::EpubError::NoText(m) => OcrError::NoText(m),
+        ocr_epub::EpubError::Unavailable(m) => OcrError::Unavailable(m),
+    }
+}
+
+/// `book_ocr_available`: true once the document has cached text. A PDF that is not a PDF is `NoText`; an EPUB is
+/// extracted inline (well under a second) so "available" means "has extractable text".
+pub fn book_ocr_available(config: &Config, book: &Book, format: &str) -> Result<bool, OcrError> {
+    let format = normalize_format(format)?;
+    let file = document_path(config, book, format)?;
+    let meta = std::fs::metadata(&file).map_err(|e| OcrError::NotFound(e.to_string()))?;
+    let key = cache_key(book, format, &meta)
+        .ok_or_else(|| OcrError::Unavailable("file modification time unavailable".to_owned()))?;
+    if load_cached(config, &key).is_some() {
+        return Ok(true);
+    }
+    if format == "PDF" {
+        match ocr_pdf_fallback::check_pdf_file(&file) {
+            Ok(check) => {
+                if let Some(message) = check.message() {
+                    return Err(OcrError::NoText(message.to_owned()));
+                }
+            }
+            Err(error) => return Err(OcrError::NotFound(error.to_string())),
+        }
+        return Ok(false);
+    }
+    match extract_book_ocr(config, book, format, None, true) {
+        Ok(_) => Ok(true),
+        Err(error) if error.is_unavailable() => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// `extract_book_ocr`: the cached document, extracting it on a miss. With `allow_extract == false` a PDF miss is
+/// `NotReady`, so request handlers never run a multi-minute TurboOCR extraction; an EPUB is always extracted inline.
+pub fn extract_book_ocr(
+    config: &Config,
+    book: &Book,
+    format: &str,
+    on_progress: Option<Progress<'_>>,
+    allow_extract: bool,
+) -> Result<Document, OcrError> {
+    let format = normalize_format(format)?;
+    let file = document_path(config, book, format)?;
+    let meta = std::fs::metadata(&file).map_err(|e| OcrError::NotFound(e.to_string()))?;
+    let key = cache_key(book, format, &meta)
+        .ok_or_else(|| OcrError::Unavailable("file modification time unavailable".to_owned()))?;
+    if let Some(document) = load_cached(config, &key) {
+        return Ok(document);
+    }
+    if !allow_extract && format == "PDF" {
+        return Err(OcrError::NotReady(format!(
+            "{format} of book {} has not been processed yet",
+            book.id
+        )));
+    }
+    let (content, page_count, routed, processing_time_ms) = if format == "PDF" {
+        let streamed = extract_pdf(&file, on_progress)?;
+        (
+            streamed.content,
+            streamed.page_count,
+            streamed.pages_routed_to_ocr,
+            streamed.elapsed_ms,
+        )
+    } else {
+        let started = Instant::now();
+        let extracted = ocr_epub::extract_epub(&file).map_err(epub_error)?;
+        (
+            extracted.content,
+            extracted.page_count as i64,
+            0,
+            (started.elapsed().as_secs_f64() * 1000.0).round_ties_even() as i64,
+        )
+    };
+    let document = Document {
+        markdown_html: ocr_epub::clean_string(&content),
+        page_count,
+        pages_routed_to_ocr: routed,
+        processing_time_ms,
+    };
+    std::fs::create_dir_all(&config.cache_dir).map_err(|e| OcrError::Unavailable(e.to_string()))?;
+    let path = config.cache_dir.join(cache_file_name(&key.as_key()));
+    save_cache(&path, &key.as_key(), &document)
+        .map_err(|e| OcrError::Unavailable(e.to_string()))?;
+    prune_superseded(&config.cache_dir, &path, book.id, format);
+    if config.index_fulltext {
+        index_later(book.id, format, &document.markdown_html);
+    }
+    Ok(document)
+}
+
+/// `replace_format_later`: derived data, written off this thread; a failure is logged and never fails the OCR job.
+fn index_later(book_id: i64, format: &str, markup: &str) {
+    let Some(manticore) = crate::manticore::Manticore::from_env() else {
+        return;
+    };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let (format, markup) = (format.to_owned(), markup.to_owned());
+    handle.spawn(async move {
+        if let Err(error) = manticore.replace_format(book_id, &format, &markup).await {
+            tracing::warn!("Full-text index of book {book_id} {format} failed: {error}");
+        }
+    });
+}
+
+/// `scan_book_ocr`: extract (and cache) one book format.
+pub fn scan_book_ocr(
+    config: &Config,
+    book: &Book,
+    format: &str,
+    on_progress: Option<Progress<'_>>,
+) -> Result<(), OcrError> {
+    let format = normalize_format(format)?;
+    extract_book_ocr(config, book, format, on_progress, true).map(|_| ())
+}

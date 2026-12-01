@@ -19,8 +19,8 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-/// `ANALYSIS_VERSION` of `cps/text_analysis.py`.
-const ANALYSIS_VERSION: u64 = 12;
+/// `taratsa_text::ANALYSIS_VERSION`, the single definition (bump it in `rust/taratsa_text/src/constants.rs`).
+const ANALYSIS_VERSION: u64 = taratsa_text::ANALYSIS_VERSION as u64;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/analysis/corpus", get(corpus))

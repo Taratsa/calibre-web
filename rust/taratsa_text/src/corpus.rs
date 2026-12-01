@@ -4,15 +4,13 @@
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
-use pyo3::IntoPyObjectExt;
-use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::constants::*;
 use crate::sentiment;
 use crate::text::{Tokenized, lower_tokens, mtld, tokenize};
+use crate::value::{Map, Value, list};
 
 /// One document of an `add_many` batch.
 pub struct BatchDocument {
@@ -127,28 +125,84 @@ struct SentimentScore {
 }
 
 /// Polarity configuration parsed from `cps/sentiment_lexicon.json` (passed in by the Python seam).
-#[derive(pyo3::FromPyObject)]
-#[pyo3(from_item_all)]
+#[cfg_attr(feature = "python", derive(pyo3::FromPyObject))]
+#[cfg_attr(feature = "python", pyo3(from_item_all))]
 pub struct SentimentConfig {
-    positive: Vec<String>,
-    negative: Vec<String>,
-    negators: Vec<String>,
-    boosters: Vec<String>,
-    contrasts: Vec<String>,
+    pub positive: Vec<String>,
+    pub negative: Vec<String>,
+    pub negators: Vec<String>,
+    pub boosters: Vec<String>,
+    pub contrasts: Vec<String>,
     /// Words that open a neutral "one of" phrase ("salah" in "salah satu").
-    partitive_heads: Vec<String>,
+    pub partitive_heads: Vec<String>,
     /// Words that complete it ("satu", "seorang").
-    partitive_tails: Vec<String>,
+    pub partitive_tails: Vec<String>,
     /// Emotion name -> words; names outside `sentiment::EMOTIONS` are ignored.
-    emotions: std::collections::HashMap<String, Vec<String>>,
+    pub emotions: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl SentimentConfig {
+    /// Parse `cps/sentiment_lexicon.json` (keys starting with `_` are notes and ignored).
+    pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
+        let list = |key: &str| string_list(value, key);
+        let mut emotions = std::collections::HashMap::new();
+        if let Some(map) = value.get("emotions").and_then(serde_json::Value::as_object) {
+            for name in map.keys() {
+                emotions.insert(name.clone(), string_list(&value["emotions"], name)?);
+            }
+        }
+        Ok(Self {
+            positive: list("positive")?,
+            negative: list("negative")?,
+            negators: list("negators")?,
+            boosters: list("boosters")?,
+            contrasts: list("contrasts")?,
+            partitive_heads: list("partitive_heads")?,
+            partitive_tails: list("partitive_tails")?,
+            emotions,
+        })
+    }
+}
+
+fn string_list(value: &serde_json::Value, key: &str) -> Result<Vec<String>, String> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("`{key}` is missing or not a list"))?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("`{key}` holds a non-string"))
+        })
+        .collect()
 }
 
 /// Per-language function words, used to guess the language of an untagged book (Calibre often has no `ind` tag).
-#[derive(pyo3::FromPyObject)]
-#[pyo3(from_item_all)]
+#[cfg_attr(feature = "python", derive(pyo3::FromPyObject))]
+#[cfg_attr(feature = "python", pyo3(from_item_all))]
+#[derive(Clone)]
 pub struct LanguageWords {
-    ind: Vec<String>,
-    eng: Vec<String>,
+    pub ind: Vec<String>,
+    pub eng: Vec<String>,
+}
+
+impl LanguageWords {
+    /// The `id` and `en` lists of `cps/text_analysis_stopwords.json` (the language words of `language_words()`).
+    pub fn from_stopword_json(value: &serde_json::Value) -> Result<Self, String> {
+        Ok(Self {
+            ind: string_list(value, "id")?,
+            eng: string_list(value, "en")?,
+        })
+    }
+
+    pub(crate) fn indonesian(&self) -> &[String] {
+        &self.ind
+    }
+
+    pub(crate) fn english(&self) -> &[String] {
+        &self.eng
+    }
 }
 
 struct SentimentSets {
@@ -359,7 +413,20 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn new(
+    /// A builder for the given stopwords (the caller owns the stopword file; the crate never loads config).
+    pub fn with_stopwords(
+        stopwords: impl IntoIterator<Item = String>,
+        sentiment: SentimentConfig,
+        language: LanguageWords,
+    ) -> Self {
+        Self::new(
+            stopwords.into_iter().map(Box::from).collect(),
+            sentiment,
+            language,
+        )
+    }
+
+    pub(crate) fn new(
         stopwords: FxHashSet<Box<str>>,
         sentiment: SentimentConfig,
         language: LanguageWords,
@@ -697,7 +764,7 @@ impl Builder {
         true
     }
 
-    pub(crate) fn similar_books(&self) -> FxHashMap<i64, Vec<(i64, f64)>> {
+    pub fn similar_books(&self) -> FxHashMap<i64, Vec<(i64, f64)>> {
         let documents = self.books.len();
         let mut similar: FxHashMap<i64, Vec<(i64, f64)>> = FxHashMap::default();
         if documents == 0 {
@@ -779,32 +846,19 @@ impl Builder {
         similar
     }
 
-    fn word_counts_json<'py>(
-        &self,
-        py: Python<'py>,
-        counts: &[(u32, u32)],
-    ) -> PyResult<Vec<Py<PyAny>>> {
+    fn word_counts_json(&self, counts: &[(u32, u32)]) -> Vec<Value> {
         counts
             .iter()
-            .map(|&(word, count)| {
-                PyList::new(
-                    py,
-                    [self.word(word).into_py_any(py)?, count.into_py_any(py)?],
-                )
-                .map(|list| list.into_any().unbind())
-            })
+            .map(|&(word, count)| list([self.word(word).into(), count.into()]))
             .collect()
     }
 
-    pub fn book_text(
-        &self,
-        py: Python<'_>,
-        similar: FxHashMap<i64, Vec<(i64, f64)>>,
-    ) -> PyResult<Py<PyDict>> {
+    /// Per-book profiles keyed by book id (the keys are written as decimal text, as `json.dumps` writes int keys).
+    pub fn book_text(&self, similar: FxHashMap<i64, Vec<(i64, f64)>>) -> Map {
         let documents = self.lengths.len();
         let mut sorted_lengths = self.lengths.clone();
         sorted_lengths.sort_unstable();
-        let profiles = PyDict::new(py);
+        let mut profiles = Map::new();
         for (book_id, book) in &self.books {
             let enough = book.candidates.len() >= BOOK_WORDS_MIN_SHOWN;
             let mut distinct: Vec<(f64, u32, u32)> = book
@@ -828,99 +882,72 @@ impl Builder {
             });
             distinct.truncate(BOOK_WORDS);
 
-            let profile = PyDict::new(py);
-            profile.set_item("words", book.words)?;
+            let mut profile = Map::new();
+            profile.set("words", book.words);
             let lower = sorted_lengths.partition_point(|&length| length < book.words);
-            profile.set_item("longer_than", 100 * lower as u64 / documents as u64)?;
+            profile.set("longer_than", 100 * lower as u64 / documents as u64);
             let top = if enough {
-                PyList::new(
-                    py,
-                    self.word_counts_json(
-                        py,
-                        &book.candidates[..BOOK_WORDS.min(book.candidates.len())],
-                    )?,
-                )?
+                self.word_counts_json(&book.candidates[..BOOK_WORDS.min(book.candidates.len())])
             } else {
-                PyList::empty(py)
+                Vec::new()
             };
-            profile.set_item("top", top)?;
+            profile.set("top", top);
             let words = if distinct.len() >= BOOK_WORDS_MIN_SHOWN {
                 let rows: Vec<(u32, u32)> = distinct
                     .iter()
                     .map(|&(_, word, count)| (word, count))
                     .collect();
-                PyList::new(py, self.word_counts_json(py, &rows)?)?
+                self.word_counts_json(&rows)
             } else {
-                PyList::empty(py)
+                Vec::new()
             };
-            profile.set_item("distinct", words)?;
-            let phrases: Vec<Py<PyAny>> = book
+            profile.set("distinct", words);
+            let phrases: Vec<Value> = book
                 .phrases
                 .iter()
-                .map(|&(gram, count)| {
-                    PyList::new(
-                        py,
-                        [
-                            self.gram_text(&gram).into_py_any(py)?,
-                            count.into_py_any(py)?,
-                        ],
-                    )
-                    .map(|list| list.into_any().unbind())
-                })
-                .collect::<PyResult<_>>()?;
-            profile.set_item("phrases", PyList::new(py, phrases)?)?;
-            let matches: Vec<Py<PyAny>> = similar
+                .map(|&(gram, count)| list([self.gram_text(&gram).into(), count.into()]))
+                .collect();
+            profile.set("phrases", phrases);
+            let matches: Vec<Value> = similar
                 .get(book_id)
                 .map(|items| {
                     items
                         .iter()
-                        .map(|&(other, score)| {
-                            PyList::new(py, [other.into_py_any(py)?, score.into_py_any(py)?])
-                                .map(|list| list.into_any().unbind())
-                        })
-                        .collect::<PyResult<Vec<_>>>()
+                        .map(|&(other, score)| list([other.into(), score.into()]))
+                        .collect()
                 })
-                .transpose()?
                 .unwrap_or_default();
-            profile.set_item("similar", PyList::new(py, matches)?)?;
+            profile.set("similar", matches);
             match &book.sentiment {
                 Some(score) => {
                     let hits = (score.positive + score.negative) as f64;
-                    let entry = PyDict::new(py);
-                    entry.set_item(
+                    let mut entry = Map::new();
+                    entry.set(
                         "score",
                         round2((score.positive as f64 - score.negative as f64) / hits),
-                    )?;
-                    entry.set_item("positive", score.positive)?;
-                    entry.set_item("negative", score.negative)?;
-                    let trend: Vec<Py<PyAny>> = score
-                        .trend
-                        .iter()
-                        .map(|value| match value {
-                            Some(number) => (*number).into_py_any(py),
-                            None => Ok(py.None()),
-                        })
-                        .collect::<PyResult<_>>()?;
-                    entry.set_item("trend", PyList::new(py, trend)?)?;
-                    let emotions: Vec<Py<PyAny>> = score
+                    );
+                    entry.set("positive", score.positive);
+                    entry.set("negative", score.negative);
+                    let trend: Vec<Value> =
+                        score.trend.iter().map(|value| (*value).into()).collect();
+                    entry.set("trend", trend);
+                    let emotions: Vec<Value> = score
                         .emotions
                         .iter()
-                        .map(|&(name, count)| {
-                            PyList::new(py, [name.into_py_any(py)?, count.into_py_any(py)?])
-                                .map(|list| list.into_any().unbind())
-                        })
-                        .collect::<PyResult<_>>()?;
-                    entry.set_item("emotions", PyList::new(py, emotions)?)?;
-                    profile.set_item("sentiment", entry)?;
+                        .map(|&(name, count)| list([name.into(), count.into()]))
+                        .collect();
+                    entry.set("emotions", emotions);
+                    profile.set("sentiment", entry);
                 }
-                None => profile.set_item("sentiment", py.None())?,
+                None => profile.set("sentiment", Value::Null),
             }
-            profiles.set_item(*book_id, profile)?;
+            profiles.set(book_id.to_string(), profile);
         }
-        Ok(profiles.unbind())
+        profiles
     }
 
-    pub fn author_text(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+    /// Per-author word clouds keyed by author id.
+    pub fn author_text(&self) -> Map {
         let documents = self.lengths.len();
         let mut members: FxHashMap<i64, Vec<&BookCounts>> = FxHashMap::default();
         let mut order: Vec<i64> = Vec::new();
@@ -935,7 +962,7 @@ impl Builder {
                     .push(book);
             }
         }
-        let profiles = PyDict::new(py);
+        let mut profiles = Map::new();
         for author_id in order {
             let books = &members[&author_id];
             let name = self
@@ -978,26 +1005,22 @@ impl Builder {
             if ranked.len() < AUTHOR_WORDS_MIN_SHOWN {
                 continue;
             }
-            let cloud: Vec<Py<PyAny>> = ranked
+            let cloud: Vec<Value> = ranked
                 .iter()
                 .map(|&(_, word)| {
-                    PyList::new(
-                        py,
-                        [
-                            self.word(word).into_py_any(py)?,
-                            counts[&word].into_py_any(py)?,
-                            used[&word].into_py_any(py)?,
-                        ],
-                    )
-                    .map(|list| list.into_any().unbind())
+                    list([
+                        self.word(word).into(),
+                        counts[&word].into(),
+                        used[&word].into(),
+                    ])
                 })
-                .collect::<PyResult<_>>()?;
-            let profile = PyDict::new(py);
-            profile.set_item("books", books.len())?;
-            profile.set_item("cloud", PyList::new(py, cloud)?)?;
-            profiles.set_item(author_id, profile)?;
+                .collect();
+            let mut profile = Map::new();
+            profile.set("books", books.len());
+            profile.set("cloud", cloud);
+            profiles.set(author_id.to_string(), profile);
         }
-        Ok(profiles.unbind())
+        profiles
     }
 
     /// Documents successfully added; what `rebuild_corpus` reports back to the task.
@@ -1005,9 +1028,10 @@ impl Builder {
         self.lengths.len()
     }
 
-    pub fn result(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
+    /// The corpus overview, `None` before the first document.
+    pub fn result(&self) -> Option<Map> {
         if self.lengths.is_empty() {
-            return Ok(None);
+            return None;
         }
         let total: u64 = self.lengths.iter().sum();
         let vocabulary = self.vocab.len() as u64;
@@ -1015,7 +1039,7 @@ impl Builder {
         let mut sorted_lengths = self.lengths.clone();
         sorted_lengths.sort_unstable();
 
-        let mut bin_rows: Vec<Py<PyAny>> = Vec::new();
+        let mut bin_rows: Vec<Value> = Vec::new();
         let mut bounds: Vec<u64> = vec![0];
         bounds.extend(LENGTH_BIN_EDGES);
         for (index, &lower) in bounds.iter().enumerate() {
@@ -1025,15 +1049,7 @@ impl Builder {
                 .iter()
                 .filter(|&&length| length >= lower && upper.is_none_or(|limit| length < limit))
                 .count();
-            let upper = match upper {
-                Some(limit) => limit.into_py_any(py)?,
-                None => py.None(),
-            };
-            bin_rows.push(
-                PyList::new(py, [lower.into_py_any(py)?, upper, count.into_py_any(py)?])?
-                    .into_any()
-                    .unbind(),
-            );
+            bin_rows.push(list([lower.into(), upper.into(), count.into()]));
         }
 
         let mut cloud: Vec<(u64, u32)> = self
@@ -1057,106 +1073,85 @@ impl Builder {
         });
         frequent.truncate(CORPUS_WORDS);
 
-        let result = PyDict::new(py);
-        result.set_item("books", self.lengths.len())?;
-        result.set_item("approximate_ngrams", self.approximate)?;
+        let mut result = Map::new();
+        result.set("books", self.lengths.len());
+        result.set("approximate_ngrams", self.approximate);
 
-        let basic = PyDict::new(py);
-        basic.set_item("tokens", total)?;
-        basic.set_item("unique_tokens", vocabulary)?;
-        basic.set_item("sentences", self.sentences)?;
-        basic.set_item("paragraphs", self.paragraphs)?;
-        basic.set_item("characters", self.characters)?;
-        result.set_item("basic", basic)?;
+        let mut basic = Map::new();
+        basic.set("tokens", total);
+        basic.set("unique_tokens", vocabulary);
+        basic.set("sentences", self.sentences);
+        basic.set("paragraphs", self.paragraphs);
+        basic.set("characters", self.characters);
+        result.set("basic", basic);
 
-        let by_format = PyDict::new(py);
+        let mut by_format = Map::new();
         for (name, books, tokens) in &self.by_format {
-            let entry = PyDict::new(py);
-            entry.set_item("books", *books)?;
-            entry.set_item("tokens", *tokens)?;
-            by_format.set_item(name, entry)?;
+            let mut entry = Map::new();
+            entry.set("books", *books);
+            entry.set("tokens", *tokens);
+            by_format.set(name.clone(), entry);
         }
-        result.set_item("by_format", by_format)?;
+        result.set("by_format", by_format);
 
-        let lengths = PyDict::new(py);
-        lengths.set_item("min", sorted_lengths[0])?;
+        let mut lengths = Map::new();
+        lengths.set("min", sorted_lengths[0]);
         match median(&sorted_lengths) {
-            Median::Int(value) => lengths.set_item("median", value)?,
-            Median::Float(value) => lengths.set_item("median", value)?,
+            Median::Int(value) => lengths.set("median", value),
+            Median::Float(value) => lengths.set("median", value),
         }
-        lengths.set_item("mean", total as f64 / self.lengths.len() as f64)?;
-        lengths.set_item("max", sorted_lengths[sorted_lengths.len() - 1])?;
-        lengths.set_item("bins", PyList::new(py, bin_rows)?)?;
-        result.set_item("lengths", lengths)?;
+        lengths.set("mean", total as f64 / self.lengths.len() as f64);
+        lengths.set("max", sorted_lengths[sorted_lengths.len() - 1]);
+        lengths.set("bins", bin_rows);
+        result.set("lengths", lengths);
 
-        let lexical = PyDict::new(py);
-        lexical.set_item("hapax", hapax)?;
-        lexical.set_item("hapax_ratio", hapax as f64 / vocabulary as f64)?;
-        match median_of_floats(self.mtlds.clone()) {
-            Some(value) => lexical.set_item("mtld_median", value)?,
-            None => lexical.set_item("mtld_median", py.None())?,
-        }
-        lexical.set_item("mtld_books", self.mtlds.len())?;
-        result.set_item("lexical", lexical)?;
+        let mut lexical = Map::new();
+        lexical.set("hapax", hapax);
+        lexical.set("hapax_ratio", hapax as f64 / vocabulary as f64);
+        lexical.set("mtld_median", median_of_floats(self.mtlds.clone()));
+        lexical.set("mtld_books", self.mtlds.len());
+        result.set("lexical", lexical);
 
-        let ngram_rows = |table: &GramTable| -> PyResult<Py<PyList>> {
-            let rows: Vec<Py<PyAny>> = table
+        let ngram_rows = |table: &GramTable| -> Vec<Value> {
+            table
                 .most_common(CORPUS_NGRAMS * 4)
                 .into_iter()
                 .filter(|(_, count)| *count >= MIN_NGRAM_COUNT)
                 .take(CORPUS_NGRAMS)
-                .map(|(gram, count)| {
-                    PyList::new(
-                        py,
-                        [
-                            self.gram_text(&gram).into_py_any(py)?,
-                            count.into_py_any(py)?,
-                        ],
-                    )
-                    .map(|list| list.into_any().unbind())
-                })
-                .collect::<PyResult<_>>()?;
-            Ok(PyList::new(py, rows)?.unbind())
+                .map(|(gram, count)| list([self.gram_text(&gram).into(), count.into()]))
+                .collect()
         };
-        let ngrams = PyDict::new(py);
-        ngrams.set_item("bigrams", ngram_rows(&self.bigrams)?)?;
-        ngrams.set_item("trigrams", ngram_rows(&self.trigrams)?)?;
-        result.set_item("ngrams", ngrams)?;
+        let mut ngrams = Map::new();
+        ngrams.set("bigrams", ngram_rows(&self.bigrams));
+        ngrams.set("trigrams", ngram_rows(&self.trigrams));
+        result.set("ngrams", ngrams);
 
-        let cloud_rows: Vec<Py<PyAny>> = cloud
+        let cloud_rows: Vec<Value> = cloud
             .iter()
             .map(|&(count, word)| {
-                PyList::new(
-                    py,
-                    [
-                        self.word(word).into_py_any(py)?,
-                        count.into_py_any(py)?,
-                        self.document_frequency[word as usize].into_py_any(py)?,
-                    ],
-                )
-                .map(|list| list.into_any().unbind())
+                list([
+                    self.word(word).into(),
+                    count.into(),
+                    self.document_frequency[word as usize].into(),
+                ])
             })
-            .collect::<PyResult<_>>()?;
-        result.set_item("cloud", PyList::new(py, cloud_rows)?)?;
+            .collect();
+        result.set("cloud", cloud_rows);
 
-        let frequency_rows: Vec<Py<PyAny>> = frequent
+        let frequency_rows: Vec<Value> = frequent
             .iter()
             .map(|&word| {
                 let count = self.word_counts[word as usize];
-                PyList::new(
-                    py,
-                    [
-                        self.word(word).into_py_any(py)?,
-                        count.into_py_any(py)?,
-                        (count as f64 / total as f64).into_py_any(py)?,
-                        self.document_frequency[word as usize].into_py_any(py)?,
-                    ],
-                )
-                .map(|list| list.into_any().unbind())
+                list([
+                    self.word(word).into(),
+                    count.into(),
+                    (count as f64 / total as f64).into(),
+                    self.document_frequency[word as usize].into(),
+                ])
             })
-            .collect::<PyResult<_>>()?;
-        result.set_item("frequency", PyList::new(py, frequency_rows)?)?;
-        Ok(Some(result.unbind()))
+            .collect();
+        result.set("frequency", frequency_rows);
+        Some(result)
     }
 }
 

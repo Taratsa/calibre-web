@@ -334,7 +334,7 @@ async fn health_reports_a_missing_library() {
 }
 
 #[tokio::test]
-async fn metrics_is_prometheus_text_with_only_rust_series() {
+async fn metrics_is_prometheus_text_with_rust_and_calibre_series() {
     let f = fixture(false);
     let (status, headers, body) = get(&f, "/metrics", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -345,7 +345,15 @@ async fn metrics_is_prometheus_text_with_only_rust_series() {
     let text = String::from_utf8(body).unwrap();
     assert!(text.contains("# TYPE taratsa_backend_uptime_seconds gauge\n"));
     assert!(text.contains("\ntaratsa_backend_start_time_seconds "));
-    assert!(!text.contains("calibre_"), "Flask series must not be faked");
+    // the `calibre_*` families Flask's prometheus_client exposed are emitted here now, computed the same way
+    for family in [
+        "calibre_http_requests_total",
+        "calibre_http_request_duration_seconds",
+        "calibre_cover_requests_total",
+        "calibre_http_response_size_bytes",
+    ] {
+        assert!(text.contains(&format!("# TYPE {family} ")), "{family}");
+    }
 }
 
 #[tokio::test]
@@ -989,19 +997,19 @@ async fn ocr_status_answers_a_cached_document_like_flask() {
 
 #[tokio::test]
 async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
-    // 502 = reached Flask (down in the fixture). A miss must never be answered `available: false` from here: Flask
-    // asks the in-memory job queue, extracts an EPUB inline and rejects a non-PDF file.
+    // 502 = reached Flask (down in the fixture). A cache miss is answered here now (`available: false` with the job
+    // state); what stays Flask's is whatever depends on identity or on rules this code does not model.
     let f = fixture(false);
     reader_state(&f);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    assert_eq!(
-        get(&f, "/api/read/7/ocr/status/pdf", None).await.0,
-        StatusCode::BAD_GATEWAY,
-        "cache miss"
-    );
+    let (status, _, body) = get(&f, "/api/read/7/ocr/status/pdf", None).await;
+    assert_eq!(status, StatusCode::OK, "cache miss");
+    assert_eq!(body, b"{\"available\":false,\"state\":null}\n");
 
     ocr_ready(&f, READY);
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // Flask's own 404s, answered here: a trailing slash, a book without that format, a non-OCR format, a non-int id
+    // and an unknown book.
     for uri in [
         "/api/read/7/ocr/status/pdf/",  // trailing slash is a Flask 404
         "/api/read/7/ocr/status/epub",  // no EPUB format on this book
@@ -1009,7 +1017,7 @@ async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
         "/api/read/07x/ocr/status/pdf", // not an int
         "/api/read/99/ocr/status/pdf",  // unknown book
     ] {
-        assert_eq!(get(&f, uri, None).await.0, StatusCode::BAD_GATEWAY, "{uri}");
+        assert_eq!(get(&f, uri, None).await.0, StatusCode::NOT_FOUND, "{uri}");
     }
     // identity stays with Flask even for a cached book
     for (name, value) in [("Cookie", "session=abc"), ("Authorization", "Basic eDp5")] {
@@ -1022,26 +1030,22 @@ async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
         let response = f.app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{name}");
     }
-    // a cache file that is not a finished result is a miss, not an answer
-    ocr_ready(&f, r#"{"status":"queued"}"#);
-    assert_eq!(
-        get(&f, "/api/read/7/ocr/status/pdf", None).await.0,
-        StatusCode::BAD_GATEWAY
-    );
-    ocr_ready(
-        &f,
+    // a cache file that is not a finished result is a miss: `available: false`, never a cached answer
+    for broken in [
+        r#"{"status":"queued"}"#,
         r#"{"status":"ready","markdown_html":"x","page_count":"many"}"#,
-    );
-    assert_eq!(
-        get(&f, "/api/read/7/ocr/status/pdf", None).await.0,
-        StatusCode::BAD_GATEWAY
-    );
+    ] {
+        ocr_ready(&f, broken);
+        let (status, _, body) = get(&f, "/api/read/7/ocr/status/pdf", None).await;
+        assert_eq!(status, StatusCode::OK, "{broken}");
+        assert_eq!(body, b"{\"available\":false,\"state\":null}\n", "{broken}");
+    }
 }
 
 /// Regression: the OCR button POSTs `/api/read/<id>/ocr/<fmt>`. The route was GET-only, so axum answered 405 itself and
-/// Caddy (which only fails over on connection errors) showed "Gagal menghubungi server". An anonymous POST is now
-/// answered 501 here (queuing OCR is not a public feature); every other method, and any POST that carries identity,
-/// must still reach Flask (502 here: Flask is down in the fixture), for every OCR path the module owns.
+/// Caddy (which only fails over on connection errors) showed "Gagal menghubungi server". Every method is answered by
+/// this module now: Flask's `405 Method Not Allowed` for PUT/DELETE/PATCH, and for a POST that carries identity the
+/// request goes to Flask (502 here: it is down in the fixture) because the session and reverse-proxy cases are its.
 #[tokio::test]
 async fn ocr_paths_hand_every_other_method_to_flask() {
     let f = fixture(false);
@@ -1073,17 +1077,23 @@ async fn ocr_paths_hand_every_other_method_to_flask() {
     for method in ["PUT", "DELETE", "PATCH"] {
         for uri in paths {
             let response = send(method, uri, None).await;
-            assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{method} {uri}");
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {uri}"
+            );
         }
     }
     for uri in paths {
         for extra in [("Cookie", "session=abc"), ("Authorization", "Basic eDp5")] {
             let response = send("POST", uri, Some(extra)).await;
-            assert_eq!(
-                response.status(),
-                StatusCode::BAD_GATEWAY,
-                "POST {uri} {extra:?}"
-            );
+            // Flask accepts POST only on `/api/read/<id>/ocr/<fmt>`; a session or credential there is its to judge.
+            let expected = if uri == "/api/read/7/ocr/pdf" {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::METHOD_NOT_ALLOWED
+            };
+            assert_eq!(response.status(), expected, "POST {uri} {extra:?}");
         }
     }
     // GET of a cached document is still answered here
@@ -1190,12 +1200,11 @@ async fn the_cached_document_is_flasks_jsonify_body() {
         assert_eq!(headers[header::VARY], "Cookie");
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
     }
-    // a miss is Flask's 202/404, never a body from here
+    // a PDF miss is Flask's 202 with the job state, never a document
     ocr_ready(&f, r#"{"status":"queued"}"#);
-    assert_eq!(
-        get(&f, "/api/read/7/ocr/pdf", None).await.0,
-        StatusCode::BAD_GATEWAY
-    );
+    let (status, _, body) = get(&f, "/api/read/7/ocr/pdf", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, b"{\"state\":{\"status\":\"idle\"}}\n");
 }
 
 // ── readium ──────────────────────────────────────────────────────────────────────────────────────────────────────────

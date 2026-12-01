@@ -482,6 +482,52 @@ async fn search_redirects_and_matches_like_flask() {
 }
 
 #[tokio::test]
+async fn search_builds_and_refreshes_the_trigram_index_itself() {
+    let f = fixture();
+    let app_db = f._dir.path().join("app.db");
+    let metadata_db = f._dir.path().join("library/metadata.db");
+    let index = |sql: &str| -> String {
+        Connection::open(&app_db)
+            .unwrap()
+            .query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap_or_else(|error| format!("error: {error}"))
+    };
+    assert!(index("SELECT fingerprint FROM books_fts_meta").starts_with("error"));
+
+    // the first eligible search builds the index (Flask's `_rebuild_fts_index` schema and fingerprint) and uses it
+    let (status, _, body) = get(&f, "/opds/search/Beta", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Beta book"));
+    assert_eq!(
+        index("SELECT fingerprint FROM books_fts_meta WHERE id = 1"),
+        "3|2026-01-03 10:00:00+00:00"
+    );
+    assert_eq!(
+        index("SELECT sql FROM sqlite_master WHERE name = 'books_fts'"),
+        "CREATE VIRTUAL TABLE books_fts USING fts5(title, authors, tags, series, publisher, tokenize='trigram')"
+    );
+    assert_eq!(index("SELECT group_concat(rowid) FROM books_fts"), "1,2,3");
+
+    // a catalogue change makes the fingerprint stale: the next search rebuilds instead of handing off to Flask
+    Connection::open(&metadata_db)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO books VALUES (4, 'Delta kitab', 'Delta kitab', 'Delta (4)',
+                '44444444-4444-4444-4444-444444444444', '2026-01-04 00:00:00+00:00', '1950-01-01 00:00:00+00:00',
+                1.0, 'Two, Author', '2026-01-04 10:00:00+00:00', 0);
+             INSERT INTO books_authors_link (book, author) VALUES (4, 2);",
+        )
+        .unwrap();
+    let (status, _, body) = get(&f, "/opds/search/kitab", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Delta kitab"), "{body}");
+    assert_eq!(
+        index("SELECT fingerprint FROM books_fts_meta WHERE id = 1"),
+        "4|2026-01-04 10:00:00+00:00"
+    );
+}
+
+#[tokio::test]
 async fn rated_feed_lists_five_star_books_for_a_guest_that_may_see_it() {
     let f = fixture_with_view(RATED_VIEW);
     // rating > 9 only (book 2 holds 8), newest `timestamp` first (book 1 is 2026-01-02, book 3 is 2026-01-01)

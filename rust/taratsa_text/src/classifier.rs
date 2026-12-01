@@ -8,7 +8,7 @@
 //! transformer, against 57.6 and 14.1 for the lexicon; on Indonesian rewritten to Van Ophuijsen spelling 76.2 vs 43.7.
 //! It calls 60-80% of book sentences neutral, so a book's tone is the mean polarity of a sentence SAMPLE (uniform over
 //! sentences, chosen deterministically per book so a rerun keeps the same sample), not a count of opinionated words.
-//! Calibration across the corpus and the per-book JSON live in `cps/sentiment.py`. Inference runs on ONNX Runtime
+//! Calibration across the corpus and the per-book JSON live in `tone.rs`. Inference runs on ONNX Runtime
 //! (`onnx.rs`), which is ~4x faster than candle's fp32 ModernBERT on the same sentences at 99.0% label agreement.
 
 use std::cell::RefCell;
@@ -67,11 +67,6 @@ pub fn probabilities(texts: &[String]) -> Result<Vec<[f32; 3]>, String> {
             })
             .collect()
     })
-}
-
-/// `[negative, neutral, positive]` probabilities for many texts at once.
-pub fn probabilities_parallel(texts: &[String]) -> Result<Vec<[f32; 3]>, String> {
-    probabilities(texts)
 }
 
 /// The mean polarity (-1..1) of a book's sampled sentences and the share of them that are not neutral.
