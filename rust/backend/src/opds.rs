@@ -50,6 +50,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/opds/", get(root))
         .route("/opds/osd", get(osd))
         .route("/opds/new", get(new_feed))
+        .route("/opds/rated", get(rated_feed))
         .route("/opds/books", get(books_index))
         .route("/opds/books/letter/{letter}", get(books_letter))
         .route("/opds/author", get(author_index))
@@ -75,6 +76,8 @@ pub enum Feed {
     Root,
     Osd,
     New,
+    /// `/opds/rated`: books with a rating above 9 (Calibre stores stars × 2, so more than 4 stars).
+    Rated,
     BooksIndex,
     BooksLetter(String),
     AuthorIndex,
@@ -101,6 +104,7 @@ impl Feed {
         Some(match self {
             Feed::Search(_) => 0,
             Feed::Root | Feed::Osd | Feed::New | Feed::BooksIndex | Feed::BooksLetter(_) => 0,
+            Feed::Rated => SIDEBAR_BEST_RATED,
             Feed::AuthorIndex | Feed::AuthorLetter(_) | Feed::AuthorDataset(_) => SIDEBAR_AUTHOR,
             Feed::PublisherIndex | Feed::PublisherDataset(_) => SIDEBAR_PUBLISHER,
             Feed::CategoryIndex | Feed::CategoryLetter(_) | Feed::CategoryDataset(_) => {
@@ -137,6 +141,15 @@ async fn new_feed(
     headers: HeaderMap,
 ) -> Response {
     serve(state, uri, method, headers, Feed::New).await
+}
+
+async fn rated_feed(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::Rated).await
 }
 
 async fn books_index(
@@ -645,6 +658,10 @@ fn book_query(feed: &Feed) -> Option<Query> {
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
     let filter: &'static str = match feed {
         Feed::New => "1 = 1",
+        Feed::Rated => {
+            "EXISTS (SELECT 1 FROM books_ratings_link l JOIN ratings r ON r.id = l.rating
+                     WHERE l.book = b.id AND r.rating > 9)"
+        }
         Feed::BooksLetter(letter) if letter == "00" => "1 = 1",
         Feed::BooksLetter(letter) => {
             values.push(format!("{letter}%").into());

@@ -179,7 +179,7 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 - OPDS 2.0 (`application/opds+json`) is served by Rust through content negotiation on the same URLs (see "OPDS in Rust")
 
 ### OPDS in Rust (2026-11-29, written: deploy pending)
-- `rust/backend/src/opds.rs` serves the anonymous guest's feeds: `/opds`, `/opds/`, `/opds/osd`, `/opds/new`,
+- `rust/backend/src/opds.rs` serves the anonymous guest's feeds: `/opds`, `/opds/`, `/opds/osd`, `/opds/new`, `/opds/rated`,
   `/opds/books[?offset]`, `/opds/books/letter/<x>`, `/opds/author[?offset]`, `/opds/author/letter/<x>`,
   `/opds/author/<id>`, `/opds/publisher`, `/opds/publisher/<id>`, `/opds/category[+letter]`, `/opds/category/<id>`,
   `/opds/series[+letter]`, `/opds/series/<id>`, `/opds/formats`, `/opds/formats/<fmt>` and `/opds/search…`; the four
@@ -195,7 +195,8 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   Drive, a restricted column, **any custom column** (Flask prints it in every entry), a guest with archived books, a
   locale outside `en`/`id`, and the feeds not ported (`hot` deletes download rows, `discover` is random,
   `readbooks`/`unreadbooks`/`shelfindex` are per-user, `stats`, `language`, `ratings`). A failed query or an odd offset
-  (`?offset=abc`, Flask 500) goes to Flask too.
+  (`?offset=abc`, Flask 500) goes to Flask too; `/opds/rated` is now the deterministic public exception and filters
+  `ratings.rating > 9` with the same guest visibility query.
 - **Search** ports `search_query` + `get_search_results`: LIKE over title, every author word, tags, series, publishers,
   ordered by `books.sort`, with `limit+1` total estimate. It reads Flask's trigram index (`books_fts` in `app.db`)
   read-only and only when `books_fts_meta.fingerprint` matches `COUNT(*)|MAX(last_modified)`; a stale index means the
@@ -210,9 +211,11 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   Rust JSON feed validated with ajv against `specs.opds.io/schema/feed.schema.json` (and the Readium graph it
   references). An empty result has no publication to list, so the feed offers the templated search link as `navigation`
   (the schema requires one non-empty collection). `/opds/osd` has no 2.0 form and stays Atom.
-- Capability limits (documented, not worked around): `/opds/hot`, `/opds/rated`, `/opds/discover` are not ported even for
-  a guest whose sidebar shows them, and a guest with the language/rating/series sidebar bits set still gets Flask's
-  feeds for those URLs. OPDS 2.0 is Rust-only output: Flask never produced it, so there is no parity baseline.
+- Capability limits (documented, not worked around): `/opds/hot` and `/opds/discover` are not ported even for a guest
+  whose sidebar shows them, and a guest with the language/rating/series sidebar bits set still gets Flask's feeds for
+  those URLs. `/opds/rated` is Rust's only when the guest's sidebar has the best-rated bit (Flask 404s otherwise, so
+  Rust hands the request over); it lists books with a rating above 9 (`ratings.rating > 9`, i.e. more than four stars),
+  newest `timestamp` first. OPDS 2.0 is Rust-only output: Flask never produced it, so there is no parity baseline.
 - The production Caddyfile already sends `/opds /opds/*` to Rust first with Flask as failover (its comment there still
   says "OPDS feeds and downloads stay Flask's" — stale, update on the next Caddy edit).
 

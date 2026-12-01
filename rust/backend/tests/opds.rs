@@ -11,6 +11,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 const GUEST_VIEW: i64 = 20553; // recent, author, category, publisher, format
+const RATED_VIEW: i64 = GUEST_VIEW | 128; // plus best rated
 
 struct Fixture {
     _dir: TempDir,
@@ -20,6 +21,11 @@ struct Fixture {
 /// Three books (1 "Alpha book" by Author One, 2 "Beta book" by Author Two, 3 "Gamma essays" by Author One), one tag,
 /// one series, two languages and one comment; `config_books_per_page` 2 so pagination is visible.
 fn fixture() -> Fixture {
+    fixture_with_view(GUEST_VIEW)
+}
+
+/// Ratings: books 1 and 3 hold 10 (five stars), book 2 holds 8 (four stars), so `/opds/rated` lists 1 then 3.
+fn fixture_with_view(guest_view: i64) -> Fixture {
     let dir = TempDir::new().unwrap();
     let library = dir.path().join("library");
     std::fs::create_dir_all(library.join("Alpha (1)")).unwrap();
@@ -66,6 +72,8 @@ fn fixture() -> Fixture {
          INSERT INTO languages VALUES (1, 'ind'), (2, 'eng');
          INSERT INTO books_languages_link (book, lang_code) VALUES (1, 1), (2, 2);
          INSERT INTO comments (book, text) VALUES (1, 'Catatan penting');
+         INSERT INTO ratings VALUES (1, 10), (2, 8);
+         INSERT INTO books_ratings_link (book, rating) VALUES (1, 1), (2, 2), (3, 1);
          INSERT INTO data (book, format, uncompressed_size, name) VALUES
             (1, 'EPUB', 4, 'Alpha book'), (1, 'PDF', 8, 'Alpha book');",
     )
@@ -88,7 +96,7 @@ fn fixture() -> Fixture {
          CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB);
          INSERT INTO flask_settings VALUES (1, x'00');
          INSERT INTO settings VALUES (0, 0, 0, '', '', '{library}', 0, '', 'example', 'Pustaka', 1, 0, 0, '', 0, 0, '', 2);
-         INSERT INTO user VALUES (1, 'Guest', 32, 'all', '', '', {GUEST_VIEW}, 'en');",
+         INSERT INTO user VALUES (1, 'Guest', 32, 'all', '', '', {guest_view}, 'en');",
         library = library.to_str().unwrap()
     ))
     .unwrap();
@@ -379,4 +387,68 @@ async fn search_redirects_and_matches_like_flask() {
         "{}",
         &body[..600]
     );
+}
+
+#[tokio::test]
+async fn rated_feed_lists_five_star_books_for_a_guest_that_may_see_it() {
+    let f = fixture_with_view(RATED_VIEW);
+    // rating > 9 only (book 2 holds 8), newest `timestamp` first (book 1 is 2026-01-02, book 3 is 2026-01-01)
+    let (status, headers, body) = get(&f, "/opds/rated", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        "application/atom+xml; charset=utf-8"
+    );
+    let alpha = body.find("    <title>Alpha book</title>").expect("alpha");
+    let gamma = body.find("    <title>Gamma essays</title>").expect("gamma");
+    assert!(alpha < gamma, "newest first");
+    assert!(!body.contains("<title>Beta book</title>"));
+    assert!(!body.contains("rel=\"next\"") && !body.contains("rel=\"previous\""));
+    assert!(body.contains("<link rel=\"self\"\n        href=\"/opds/rated?\""));
+
+    // the second page holds no book; the previous link keeps the rated base
+    let (status, _, body) = get(&f, "/opds/rated?offset=2", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("<entry>"));
+    assert!(body.contains("href=\"/opds/rated?offset=0\""), "{body}");
+
+    // OPDS 2.0 on the same URL
+    let (status, headers, body) =
+        get(&f, "/opds/rated", &[("accept", "application/opds+json")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/opds+json");
+    let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let titles: Vec<&str> = doc["publications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["metadata"]["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Alpha book", "Gamma essays"]);
+    assert!(
+        doc["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["rel"] == "self"
+                && link["href"] == "http://pustaka.example/opds/rated?")
+    );
+}
+
+#[tokio::test]
+async fn rated_feed_stays_on_flask_when_the_guest_cannot_see_it_or_has_an_identity() {
+    // sidebar without the best-rated bit: Flask answers 404, so Rust hands the request over
+    let f = fixture();
+    let (status, _, _) = get(&f, "/opds/rated", &[]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let f = fixture_with_view(RATED_VIEW);
+    for extra in [
+        vec![("cookie", "session=abc")],
+        vec![("authorization", "Basic eDp5")],
+    ] {
+        let (status, _, _) = get(&f, "/opds/rated", &extra).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?}");
+    }
+    let (status, _, _) = get(&f, "/opds/rated?offset=abc", &[]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
 }
