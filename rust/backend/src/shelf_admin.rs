@@ -97,9 +97,7 @@ async fn signed_in_user(
 }
 
 fn can_edit(user: &User, public: bool, owner: i64) -> bool {
-    user.role & ROLE_ADMIN != 0
-        || (public && user.role & ROLE_EDIT_SHELFS != 0)
-        || (!public && owner == user.id)
+    (public && user.role & ROLE_EDIT_SHELFS != 0) || (!public && owner == user.id)
 }
 
 fn html(body: String, status: StatusCode) -> Response {
@@ -772,6 +770,16 @@ async fn link_change(
             return Err("book".to_owned());
         }
         if add {
+            let duplicate: i64 = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM book_shelf_link WHERE shelf=?1 AND book_id=?2)",
+                    params![shelf, book],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if duplicate != 0 {
+                return Err("duplicate".to_owned());
+            }
             let max: i64 = transaction
                 .query_row(
                     "SELECT COALESCE(max(\"order\"),0) FROM book_shelf_link WHERE shelf=?1",
@@ -781,17 +789,20 @@ async fn link_change(
                 .map_err(|error| error.to_string())?;
             transaction
                 .execute(
-                    "INSERT OR IGNORE INTO book_shelf_link(book_id,\"order\",shelf,date_added) VALUES(?1,?2,?3,datetime('now'))",
+                    "INSERT INTO book_shelf_link(book_id,\"order\",shelf,date_added) VALUES(?1,?2,?3,datetime('now'))",
                     params![book, max + 1, shelf],
                 )
                 .map_err(|error| error.to_string())?;
         } else {
-            transaction
+            let deleted = transaction
                 .execute(
                     "DELETE FROM book_shelf_link WHERE shelf=?1 AND book_id=?2",
                     params![shelf, book],
                 )
                 .map_err(|error| error.to_string())?;
+            if deleted == 0 {
+                return Err("already removed".to_owned());
+            }
         }
         transaction
             .execute("UPDATE shelf SET last_modified=datetime('now') WHERE id=?1", [shelf])
