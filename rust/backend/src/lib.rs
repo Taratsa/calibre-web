@@ -67,6 +67,7 @@ pub mod rebuild_admin;
 pub mod recovery;
 pub mod restrictions;
 pub mod retired;
+pub mod retired_legacy;
 pub mod schedule_admin;
 pub mod secretbox;
 pub mod security;
@@ -225,7 +226,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::analysis::routes())
         .merge(ocr_status::routes())
         .merge(readium::routes())
-        .merge(crate::retired::routes())
+        .merge(crate::retired_legacy::routes())
         .merge(legacy::routes())
         .merge(legacy_basic::routes())
         .merge(shelf_admin::routes())

@@ -1276,6 +1276,7 @@ Two live search systems (plus the legacy advanced-search form):
   remains enabled and public registration is disabled. The legacy `/ajax/bookmark/*`, `/ajax/toggleread/*`,
   `/ajax/togglearchived/*` and `/ajax/view` endpoints are not visitor requirements and should not be ported merely for the
   new PDF/EPUB readers; the anonymous Rust EPUB shell deliberately sets `useBookmarks=false`.
+- **Legacy/account-only route retirement (2026-12-01):** Rust's `retired_legacy.rs` answers every method on `/send/*`, `/downloadlist`, `/table`, the retired book/user/bookmark/read/archive/view AJAX endpoints, the typeahead JSON endpoints and `/metadata/*` with a plain `404 Not found` and `Cache-Control: no-store`. It does not claim the active admin `/ajax/updateThumbnails`, the already-retired `/ajax/verify_token`, or public download/files/read paths.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
   The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
