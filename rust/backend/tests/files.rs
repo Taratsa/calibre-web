@@ -334,6 +334,21 @@ async fn health_reports_a_missing_library() {
 }
 
 #[tokio::test]
+async fn metrics_is_prometheus_text_with_only_rust_series() {
+    let f = fixture(false);
+    let (status, headers, body) = get(&f, "/metrics", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+    let text = String::from_utf8(body).unwrap();
+    assert!(text.contains("# TYPE taratsa_backend_uptime_seconds gauge\n"));
+    assert!(text.contains("\ntaratsa_backend_start_time_seconds "));
+    assert!(!text.contains("calibre_"), "Flask series must not be faked");
+}
+
+#[tokio::test]
 async fn cover_original_serves_cached_jpeg_or_prebuilt_webp() {
     let f = fixture(false);
     let (status, headers, body) = get(&f, "/cover/7", None).await;

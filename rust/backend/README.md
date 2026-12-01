@@ -20,6 +20,7 @@ backend answers. Nothing moves until its Rust version has been compared against 
 | Route | Rust | Notes |
 |---|---|---|
 | `/health`, `/healthz`, `/readyz`, `/healthz/live`, `/healthz/ready` | `src/health.rs` | same paths and payload keys as `cps/health.py`; `process` names the Rust runtime |
+| `/metrics` | `src/metrics.rs` | valid Prometheus text (`text/plain; version=0.0.4; charset=utf-8`) with only `taratsa_backend_{info,start_time_seconds,uptime_seconds}`; Flask's `calibre_*` counters are process-local to Flask and are NOT reproduced, so Caddy keeps `/metrics` on Flask. Not live |
 | `/files/<id>/<fmt>/<version>/<sig>[/<name>]` | `src/files.rs` | signed, immutable, never counts a download; `Range`/`ETag`/`Last-Modified` from `tower-http` |
 | `/cover/<id>[/<resolution>]`, `/cover_thumb/<id>[/<resolution>]` | `src/cover.rs` | anonymous unfiltered fast path reads cached JPEG/WebP files and the generated placeholder cards Flask rendered; all cookie/auth/restricted/Drive and cache-miss cases stay on Flask |
 | `/series_cover/<id>[/<resolution>]` | `src/cover.rs` | the cover of the series' first book with a cover (no visibility filter, like Flask); same fast path and fallbacks as `/cover`; stays on Flask while `app.db` holds any series thumbnail row |

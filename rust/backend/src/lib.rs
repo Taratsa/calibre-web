@@ -44,6 +44,7 @@ pub mod mail_admin;
 pub mod mailer;
 pub mod manticore;
 pub mod meta;
+pub mod metrics;
 pub mod mime;
 pub mod ocr_status;
 pub mod opds;
@@ -206,6 +207,7 @@ impl AppState {
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .merge(health::routes())
+        .merge(metrics::routes())
         .merge(cover::routes())
         .merge(download::routes())
         .merge(opds_download::routes())
