@@ -55,8 +55,8 @@ async fn user(
     let secret = state.secret(&settings);
     let locale = locale(headers);
     let access = match session::identify(state, &settings, headers).await {
-        Ok(session::Who::User(access)) => access,
-        _ => return Err(login(next)),
+        Ok(session::Who::User(access) | session::Who::Anonymous(access)) => access,
+        Err(_) => return Err(login(next)),
     };
     let id = access.id;
     let app_db = state.app_db.clone();
@@ -82,6 +82,18 @@ async fn user(
 fn login(next: &str) -> Box<Response> {
     let encoded: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
     Box::new(redirect(&format!("/login?next={encoded}"), None))
+}
+
+async fn signed_in_user(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    next: &str,
+) -> Result<User, Box<Response>> {
+    let user = user(state, headers, next).await?;
+    if user.id == 0 || user.role & 32 != 0 {
+        return Err(login(next));
+    }
+    Ok(user)
 }
 
 fn can_edit(user: &User, public: bool, owner: i64) -> bool {
@@ -338,7 +350,7 @@ async fn edit_form(
 }
 
 async fn form(State(state): State<Arc<AppState>>, headers: HeaderMap, id: Option<i64>) -> Response {
-    let user = match user(&state, &headers, "/shelf/create").await {
+    let user = match signed_in_user(&state, &headers, "/shelf/create").await {
         Ok(user) => user,
         Err(response) => return *response,
     };
@@ -408,7 +420,7 @@ async fn mutate_shelf(
     body: Bytes,
     id: Option<i64>,
 ) -> Response {
-    let user = match user(&state, &headers, "/shelf/create").await {
+    let user = match signed_in_user(&state, &headers, "/shelf/create").await {
         Ok(user) => user,
         Err(response) => return *response,
     };
@@ -513,7 +525,7 @@ async fn delete(
     let Some(id) = parse_id(&id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let user = match user(&state, &headers, "/shelf").await {
+    let user = match signed_in_user(&state, &headers, "/shelf").await {
         Ok(user) => user,
         Err(response) => return *response,
     };
@@ -580,7 +592,7 @@ async fn order_form(
     let Some(id) = parse_id(&id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let user = match user(&state, &headers, "/shelf/order").await {
+    let user = match signed_in_user(&state, &headers, "/shelf/order").await {
         Ok(user) => user,
         Err(response) => return *response,
     };
@@ -629,7 +641,7 @@ async fn order(
     let Some(id) = parse_id(&id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let user = match user(&state, &headers, "/shelf/order").await {
+    let user = match signed_in_user(&state, &headers, "/shelf/order").await {
         Ok(user) => user,
         Err(response) => return *response,
     };
@@ -726,7 +738,7 @@ async fn link_change(
     let (Some(shelf), Some(book)) = (parse_id(&shelf_value), parse_id(&book_value)) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let user = match user(&state, &headers, "/shelf").await {
+    let user = match signed_in_user(&state, &headers, "/shelf").await {
         Ok(user) => user,
         Err(response) => return *response,
     };
