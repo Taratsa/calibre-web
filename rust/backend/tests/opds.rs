@@ -472,3 +472,59 @@ async fn rated_feed_stays_on_flask_when_the_guest_cannot_see_it_or_has_an_identi
     let (status, _, _) = get(&f, "/opds/rated?offset=abc", &[]).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
 }
+
+#[tokio::test]
+async fn ratings_feeds_list_stars_and_their_books_for_a_guest_that_may_see_them() {
+    let f = fixture_with_view(GUEST_VIEW | 8192);
+    let (status, headers, body) = get(&f, "/opds/ratings", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        "application/atom+xml; charset=utf-8"
+    );
+    // ascending by rating; Flask prints the ten-place Decimal of `rating / 2`
+    let four = body.find("<title>4.0000000000 Stars</title>").expect("4");
+    let five = body.find("<title>5.0000000000 Stars</title>").expect("5");
+    assert!(four < five, "{body}");
+    assert!(body.contains("<id>/opds/ratings/2</id>") && body.contains("href=\"/opds/ratings/1\""));
+    assert!(body.contains("<link rel=\"self\"\n        href=\"/opds/ratings?\""));
+
+    // the dataset: books holding rating row 1 (books 1 and 3), newest first
+    let (status, _, body) = get(&f, "/opds/ratings/1", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let alpha = body.find("    <title>Alpha book</title>").expect("alpha");
+    let gamma = body.find("    <title>Gamma essays</title>").expect("gamma");
+    assert!(alpha < gamma && !body.contains("<title>Beta book</title>"));
+    let (status, _, body) = get(&f, "/opds/ratings/2", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("<title>Beta book</title>") && !body.contains("<title>Alpha book</title>")
+    );
+}
+
+#[tokio::test]
+async fn ratings_feeds_stay_on_flask_without_the_sidebar_bit_or_for_identities() {
+    let f = fixture();
+    for path in ["/opds/ratings", "/opds/ratings/1"] {
+        let (status, _, _) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+    }
+    let f = fixture_with_view(GUEST_VIEW | 8192);
+    for path in ["/opds/ratings", "/opds/ratings/1"] {
+        for extra in [
+            vec![("cookie", "session=abc")],
+            vec![("authorization", "Basic eDp5")],
+        ] {
+            let (status, _, _) = get(&f, path, &extra).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{path} {extra:?}");
+        }
+    }
+    for path in [
+        "/opds/ratings?offset=abc",
+        "/opds/ratings/x",
+        "/opds/ratings/-1",
+    ] {
+        let (status, _, _) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+    }
+}

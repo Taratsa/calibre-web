@@ -9,7 +9,7 @@
 //! login, anonymous browsing off, Google Drive, a restricted column, custom columns (their values are printed in every
 //! entry), an identity with archived books, a locale Rust cannot translate, `/hot` (it deletes download rows whose book
 //! is gone), `/discover` (random), `/readbooks` / `/unreadbooks` and the shelf feeds (per-user rows), `/language` and any
-//!
+//! error. All of those leave through [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth.
 //! `/opds/search/<q>` lives in [`crate::opds_search`].
 
 use crate::download::escape_html as e;
@@ -65,6 +65,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/opds/series/letter/{letter}", get(series_letter))
         .route("/opds/series/{id}", get(series_dataset))
         .route("/opds/formats", get(formats_index))
+        .route("/opds/ratings", get(ratings_index))
+        .route("/opds/ratings/{id}", get(ratings_dataset))
         .route("/opds/formats/{format}", get(formats_dataset))
         .route("/opds/search", get(search_redirect))
         .route("/opds/search/{*query}", get(search_feed))
@@ -93,6 +95,8 @@ pub enum Feed {
     SeriesDataset(i64),
     FormatsIndex,
     FormatsDataset(String),
+    RatingsIndex,
+    RatingsDataset(i64),
     /// `/opds/search/<q>` (`None` when the path had no query at all): rendered by [`crate::opds_search`].
     Search(String),
 }
@@ -112,6 +116,7 @@ impl Feed {
             }
             Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => SIDEBAR_SERIES,
             Feed::FormatsIndex | Feed::FormatsDataset(_) => SIDEBAR_FORMAT,
+            Feed::RatingsIndex | Feed::RatingsDataset(_) => SIDEBAR_RATING,
         })
     }
 }
@@ -350,6 +355,35 @@ async fn formats_dataset(
     headers: HeaderMap,
 ) -> Response {
     serve(state, uri, method, headers, Feed::FormatsDataset(format)).await
+}
+
+async fn ratings_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::RatingsIndex).await
+}
+
+/// Flask's route takes any string and compares it with `ratings.id`; only a plain decimal id has an answer Rust can
+/// reproduce, so anything else goes to Flask.
+async fn ratings_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let parsed = if id.bytes().all(|byte| byte.is_ascii_digit()) {
+        id.parse::<i64>().ok()
+    } else {
+        None
+    };
+    let Some(id) = parsed else {
+        return opds_guard::forward(state, &request_path(&uri.0), method, headers).await;
+    };
+    serve(state, uri, method, headers, Feed::RatingsDataset(id)).await
 }
 
 fn request_path(uri: &axum::http::Uri) -> String {
@@ -735,6 +769,10 @@ fn book_query(feed: &Feed) -> Option<Query> {
         Feed::SeriesDataset(_) => {
             "EXISTS (SELECT 1 FROM books_series_link l WHERE l.book = b.id AND l.series = ?)"
         }
+        Feed::RatingsDataset(_) => {
+            "EXISTS (SELECT 1 FROM books_ratings_link l JOIN ratings r ON r.id = l.rating
+                     WHERE l.book = b.id AND r.id = ?)"
+        }
         Feed::FormatsDataset(format) => {
             values.push(format.to_uppercase().into());
             "EXISTS (SELECT 1 FROM data d WHERE d.book = b.id AND d.format = ?)"
@@ -745,7 +783,8 @@ fn book_query(feed: &Feed) -> Option<Query> {
         Feed::AuthorDataset(id)
         | Feed::PublisherDataset(id)
         | Feed::CategoryDataset(id)
-        | Feed::SeriesDataset(id) => values.push((*id).into()),
+        | Feed::SeriesDataset(id)
+        | Feed::RatingsDataset(id) => values.push((*id).into()),
         _ => {}
     }
     let order = match feed {
@@ -768,6 +807,7 @@ pub fn build(
     per_page: i64,
     offset: i64,
     all_label: &str,
+    stars_label: &str,
 ) -> Render {
     match feed {
         Feed::Root => return Ok(Page::Root),
@@ -790,6 +830,7 @@ pub fn build(
         per_page,
         offset,
         all_label,
+        stars_label,
     )
 }
 
@@ -1091,6 +1132,7 @@ fn py_slice(len: usize, start: i64, stop: i64) -> (usize, usize) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn element_page(
     conn: &Connection,
     feed: &Feed,
@@ -1099,6 +1141,7 @@ fn element_page(
     per_page: i64,
     offset: i64,
     all_label: &str,
+    stars_label: &str,
 ) -> Render {
     match feed {
         Feed::BooksIndex => letters(
@@ -1189,6 +1232,7 @@ fn element_page(
             Some("publishers"),
         ),
         Feed::FormatsIndex => formats(conn, visibility, values),
+        Feed::RatingsIndex => ratings(conn, visibility, values, per_page, offset, stars_label),
         _ => Err(Refuse(format!("no element feed for {feed:?}"))),
     }
 }
@@ -1346,6 +1390,57 @@ fn formats(conn: &Connection, visibility: &str, values: Vec<rusqlite::types::Val
     Ok(Page::Elements {
         elements,
         pagination: Pagination::new(1, 30, total),
+        letters: false,
+    })
+}
+
+/// `feed_ratingindex`: every rating linked to a visible book, ascending, all on one page (Flask paginates the header
+/// only). The label is `_("{} Stars").format(rating / 2)` where SQLAlchemy yields a `Decimal` with ten places, so a
+/// rating of 8 reads `4.0000000000` and 0 reads `0E-10`.
+fn ratings(
+    conn: &Connection,
+    visibility: &str,
+    values: Vec<rusqlite::types::Value>,
+    per_page: i64,
+    offset: i64,
+    stars_label: &str,
+) -> Render {
+    let sql = format!(
+        "SELECT r.id, r.rating FROM ratings r JOIN books_ratings_link l ON l.rating = r.id
+         JOIN books b ON b.id = l.book WHERE 1 = 1{visibility}
+         GROUP BY l.rating ORDER BY r.rating"
+    );
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("ratings: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+        })
+        .map_err(|error| Refuse(format!("ratings: {error}")))?;
+    let mut elements = Vec::new();
+    for row in rows {
+        let (id, rating) = row.map_err(|error| Refuse(format!("ratings: {error}")))?;
+        let stars = match rating {
+            Some(0) => "0E-10".to_owned(),
+            Some(rating) if rating > 0 => {
+                format!(
+                    "{}.{}000000000",
+                    rating / 2,
+                    if rating % 2 == 1 { 5 } else { 0 }
+                )
+            }
+            _ => return Err(Refuse(format!("rating {id}: value {rating:?}"))),
+        };
+        elements.push(Element {
+            id: id.to_string(),
+            name: stars_label.replacen("{}", &stars, 1),
+        });
+    }
+    let total = elements.len() as i64;
+    Ok(Page::Elements {
+        elements,
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
         letters: false,
     })
 }
@@ -1702,6 +1797,7 @@ async fn serve(
     let per_page = ctx.settings.books_per_page;
     let task = feed.clone();
     let all_label = ctx.labels.get("All").to_owned();
+    let stars_label = ctx.labels.text("{} Stars").to_owned();
     let search_term = match &feed {
         Feed::Search(term) => Some(term.clone()),
         _ => None,
@@ -1717,7 +1813,15 @@ async fn serve(
             );
             search_page(&conn, &app_db, &visibility, values, per_page, offset, &term)
         }
-        None => build(&metadata_db, &task, &access, per_page, offset, &all_label),
+        None => build(
+            &metadata_db,
+            &task,
+            &access,
+            per_page,
+            offset,
+            &all_label,
+            &stars_label,
+        ),
     })
     .await;
     let page = match built {
@@ -1811,6 +1915,7 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
                 }
                 Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => "series",
                 Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
+                Feed::RatingsIndex | Feed::RatingsDataset(_) => "ratings",
                 _ => return None,
             };
             let mut out = feed_header(ctx, self_href, Some(pagination), None);
@@ -2463,6 +2568,7 @@ pub fn json_feed(
                 }
                 Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => "series",
                 Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
+                Feed::RatingsIndex | Feed::RatingsDataset(_) => "ratings",
                 _ => return None,
             };
             let json = Json {
