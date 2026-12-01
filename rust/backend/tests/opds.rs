@@ -98,6 +98,12 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
          CREATE TABLE book_shelf_link (id INTEGER PRIMARY KEY, book_id INTEGER, shelf INTEGER, sort_order INTEGER);
          INSERT INTO shelf VALUES (1, 'Public Shelf', 1, 1), (2, 'Private Shelf', 0, 1);
          INSERT INTO book_shelf_link VALUES (1, 1, 1, 1), (2, 3, 1, 2);
+         CREATE TABLE downloads (id INTEGER PRIMARY KEY, book_id INTEGER, user_id INTEGER, hit_count INTEGER,
+             last_hit DATETIME);
+         INSERT INTO downloads VALUES
+            (1, 1, 1, 5, '2026-01-03 00:00:00'),
+            (2, 2, 1, 3, '2026-01-03 00:00:00'),
+            (3, 99, 1, 1, '2026-01-03 00:00:00');
          INSERT INTO flask_settings VALUES (1, x'00');
          INSERT INTO settings VALUES (0, 0, 0, '', '', '{library}', 0, '', 'example', 'Pustaka', 1, 0, 0, '', 0, 0, '', 2);
          INSERT INTO user VALUES (1, 'Guest', 32, 'all', '', '', {guest_view}, 'en');",
@@ -293,11 +299,20 @@ async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
         let (status, _, _) = get(&f, "/opds/new", &extra).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?}");
     }
-    // `/opds/hot` deletes download rows and `/opds/discover` is random; they stay Flask-owned. Public shelves use Rust's
-    // read-only app.db path, so identity requests are tested separately below.
+    // Hot/discover are guest-only; lacking their sidebar bits still falls back to Flask.
     for path in ["/opds/hot", "/opds/discover"] {
         let (status, _, _) = get(&f, path, &[]).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+    }
+    let f = fixture_with_view(GUEST_VIEW | 16 | 32);
+    for path in ["/opds/hot", "/opds/discover"] {
+        for extra in [
+            vec![("cookie", "session=abc")],
+            vec![("authorization", "Basic eDp5")],
+        ] {
+            let (status, _, _) = get(&f, path, &extra).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{path} {extra:?}");
+        }
     }
     for path in ["/opds/shelfindex", "/opds/shelf/1"] {
         let (status, _, _) = get(&f, path, &[("cookie", "session=abc")]).await;
@@ -319,6 +334,36 @@ async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
     let response = f.app.clone().oneshot(request).await.unwrap();
     // Flask answers a non-GET on a GET-only route with 405 as well.
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn hot_feed_orders_downloads_omits_stale_rows_without_cleanup_and_discover_is_nonempty() {
+    let f = fixture_with_view(GUEST_VIEW | 16 | 32);
+    let (status, _, body) = get(&f, "/opds/hot", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let alpha = body.find("    <title>Alpha book</title>").expect("alpha");
+    let beta = body.find("    <title>Beta book</title>").expect("beta");
+    assert!(alpha < beta, "download count order");
+    assert!(!body.contains("Gamma essays"));
+
+    // The stale id occupies its ranked slot but is omitted from the rendered page; Rust must not delete it.
+    let (status, _, body) = get(&f, "/opds/hot?offset=2", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("<entry>"));
+    let db = Connection::open(f._dir.path().join("app.db")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM downloads", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+
+    let (status, _, body) = get(&f, "/opds/discover", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("<entry>"),
+        "discover should return a visible book"
+    );
 }
 
 #[tokio::test]

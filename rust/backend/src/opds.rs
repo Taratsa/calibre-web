@@ -7,10 +7,11 @@
 //!
 //! Everything that needs an identity or has side effects stays Flask's: a cookie or `Authorization` header, reverse-proxy
 //! login, anonymous browsing off, Google Drive, a restricted column, custom columns (their values are printed in every
-//! entry), an identity with archived books, a locale Rust cannot translate, `/hot` (it deletes download rows whose book
-//! is gone), `/discover` (random), `/readbooks` / `/unreadbooks` and the shelf feeds (per-user rows) and any
-//! error. All of those leave through [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth.
-//! `/opds/search/<q>` lives in [`crate::opds_search`].
+//! entry), an identity with archived books, a locale Rust cannot translate, `/opds/{readbooks,unreadbooks}` and the
+//! shelf feeds (per-user rows) and any error. `/opds/hot` reads download counts without Flask's stale-row cleanup;
+//! `/opds/discover` uses a read-only random query. All other fallbacks leave through
+//! [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth. `/opds/search/<q>` lives in
+//! [`crate::opds_search`].
 
 use crate::download::escape_html as e;
 use crate::{AppState, locale, mime, opds_guard, settings};
@@ -49,6 +50,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/opds/", get(root))
         .route("/opds/osd", get(osd))
         .route("/opds/new", get(new_feed))
+        .route("/opds/hot", get(hot_feed))
+        .route("/opds/discover", get(discover_feed))
         .route("/opds/rated", get(rated_feed))
         .route("/opds/stats", get(stats))
         .route("/opds/books", get(books_index))
@@ -83,6 +86,8 @@ pub enum Feed {
     Root,
     Osd,
     New,
+    Hot,
+    Discover,
     /// `/opds/rated`: books with a rating above 9 (Calibre stores stars × 2, so more than 4 stars).
     Rated,
     BooksIndex,
@@ -119,6 +124,8 @@ impl Feed {
             Feed::Search(_) => 0,
             Feed::Root | Feed::Osd | Feed::New | Feed::BooksIndex | Feed::BooksLetter(_) => 0,
             Feed::Rated => SIDEBAR_BEST_RATED,
+            Feed::Hot => SIDEBAR_HOT,
+            Feed::Discover => SIDEBAR_RANDOM,
             Feed::AuthorIndex | Feed::AuthorLetter(_) | Feed::AuthorDataset(_) => SIDEBAR_AUTHOR,
             Feed::PublisherIndex | Feed::PublisherDataset(_) => SIDEBAR_PUBLISHER,
             Feed::CategoryIndex | Feed::CategoryLetter(_) | Feed::CategoryDataset(_) => {
@@ -167,6 +174,24 @@ async fn rated_feed(
     headers: HeaderMap,
 ) -> Response {
     serve(state, uri, method, headers, Feed::Rated).await
+}
+
+async fn hot_feed(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::Hot).await
+}
+
+async fn discover_feed(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::Discover).await
 }
 
 async fn stats(
@@ -888,6 +913,8 @@ pub fn build(
         Feed::ShelfDataset(id) => {
             return shelf_dataset_page(app_db, metadata_db, *id, access, per_page, offset);
         }
+        Feed::Hot => return hot_page(app_db, metadata_db, access, per_page, offset),
+        Feed::Discover => return discover_page(metadata_db, access, per_page),
         _ => {}
     }
     let conn = settings::open_read_only(metadata_db)
@@ -1043,6 +1070,172 @@ fn shelf_dataset_page(
     Ok(Page::Books {
         books,
         pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+    })
+}
+
+/// The hot feed reads the global download counters from `app.db` but never cleans stale rows. Flask applies the offset
+/// and limit before checking that each book still exists, then applies the guest's common visibility filters. Its
+/// pagination total is the number of entries left on this page, not the number of counter rows.
+fn hot_page(
+    app_db: &FsPath,
+    metadata_db: &FsPath,
+    access: &settings::Access,
+    per_page: i64,
+    offset: i64,
+) -> Render {
+    let app =
+        settings::open_read_only(app_db).map_err(|error| Refuse(format!("app.db: {error}")))?;
+    let ids: Vec<i64> = {
+        let mut statement = app
+            .prepare(
+                "SELECT book_id
+                 FROM downloads
+                 GROUP BY book_id
+                 ORDER BY SUM(COALESCE(hit_count, 1)) DESC
+                 LIMIT ?1 OFFSET ?2",
+            )
+            .map_err(|error| Refuse(format!("downloads: {error}")))?;
+        let rows = statement
+            .query_map(rusqlite::params![per_page.max(0), offset.max(0)], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .map_err(|error| Refuse(format!("downloads: {error}")))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| Refuse(format!("downloads: {error}")))?
+            .into_iter()
+            .flatten()
+            .collect()
+    };
+    let metadata = settings::open_read_only(metadata_db)
+        .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
+    if ids.is_empty() {
+        return Ok(Page::Books {
+            books: Vec::new(),
+            pagination: Pagination::new(page_of(offset, per_page), per_page, 0),
+        });
+    }
+    let (visibility, visibility_values) =
+        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    let sql = format!(
+        "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
+                b.series_index, COALESCE(b.author_sort, '')
+         FROM books b WHERE b.id IN ({}){}",
+        in_list(&ids),
+        visibility
+    );
+    let mut values: Vec<rusqlite::types::Value> = ids.iter().map(|id| (*id).into()).collect();
+    values.extend(visibility_values);
+    let mut statement = metadata
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("hot books: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<f64>>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|error| Refuse(format!("hot books: {error}")))?;
+    let mut found = HashMap::with_capacity(ids.len());
+    for row in rows {
+        let (id, title, uuid, last_modified, pubdate, series_index, author_sort) =
+            row.map_err(|error| Refuse(format!("hot books: {error}")))?;
+        let updated = atom_time(last_modified.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: last_modified {last_modified:?}")))?;
+        let published = atom_time(pubdate.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: pubdate {pubdate:?}")))?;
+        found.insert(
+            id,
+            Book {
+                id,
+                title,
+                uuid,
+                updated,
+                published,
+                author_sort,
+                series_index,
+                ..Book::default()
+            },
+        );
+    }
+    let mut books = Vec::with_capacity(found.len());
+    for id in ids {
+        if let Some(book) = found.remove(&id) {
+            books.push(book);
+        }
+    }
+    if !books.is_empty() {
+        let ids: Vec<i64> = books.iter().map(|book| book.id).collect();
+        fill_relationships(&metadata, &mut books, &ids)?;
+    }
+    let total = books.len() as i64;
+    Ok(Page::Books {
+        books,
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+    })
+}
+
+/// Flask's discover feed ignores `offset`, chooses visible books randomly, and reports one full page in its
+/// pagination object even when fewer books exist. Keep the random selection in SQLite and read metadata only.
+fn discover_page(metadata_db: &FsPath, access: &settings::Access, per_page: i64) -> Render {
+    let conn = settings::open_read_only(metadata_db)
+        .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
+    let (visibility, mut values) =
+        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    let sql = format!(
+        "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
+                b.series_index, COALESCE(b.author_sort, '')
+         FROM books b WHERE 1 = 1{visibility}
+         ORDER BY RANDOM() LIMIT ?",
+    );
+    values.push(per_page.max(0).into());
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("discover: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<f64>>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|error| Refuse(format!("discover: {error}")))?;
+    let mut books = Vec::new();
+    for row in rows {
+        let (id, title, uuid, last_modified, pubdate, series_index, author_sort) =
+            row.map_err(|error| Refuse(format!("discover: {error}")))?;
+        let updated = atom_time(last_modified.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: last_modified {last_modified:?}")))?;
+        let published = atom_time(pubdate.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: pubdate {pubdate:?}")))?;
+        books.push(Book {
+            id,
+            title,
+            uuid,
+            updated,
+            published,
+            author_sort,
+            series_index,
+            ..Book::default()
+        });
+    }
+    if !books.is_empty() {
+        let ids: Vec<i64> = books.iter().map(|book| book.id).collect();
+        fill_relationships(&conn, &mut books, &ids)?;
+    }
+    Ok(Page::Books {
+        books,
+        pagination: Pagination::new(1, per_page, per_page),
     })
 }
 
