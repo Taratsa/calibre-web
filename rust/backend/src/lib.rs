@@ -66,6 +66,7 @@ pub mod security;
 pub mod session;
 pub mod settings;
 pub mod shelf_admin;
+pub mod show;
 pub mod signing;
 pub mod static_files;
 pub mod stats;
@@ -209,6 +210,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(download::routes())
         .merge(opds_download::routes())
         .merge(files::routes())
+        .merge(show::routes())
         .merge(static_files::routes())
         .merge(reader::routes())
         .merge(crate::analysis::routes())
