@@ -6,15 +6,15 @@
 //! "Wrong username or password" for an unknown account or a bad password. On top of that it adds Cloudflare Turnstile
 //! and, for accounts that enabled it, a second step: a TOTP code or a one-time recovery code.
 //!
-//! Anything this module does not own — the "Forgot password?" mail, LDAP and OAuth login — is proxied to Flask
-//! unchanged, so those paths keep working exactly as before.
+//! Anything this module does not own — the "Forgot password?" mail (404) and LDAP/OAuth login (501) — is refused
+//! with an explicit no-store answer. The form never offers "Forgot password?".
 
 use crate::auth_page::{self, CodePage, LoginPage};
 use crate::{AppState, authdb, random, recovery, secretbox, session, settings, totp};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use hmac::{Hmac, KeyInit, Mac};
@@ -265,8 +265,8 @@ async fn show_login(
             .turnstile
             .as_ref()
             .map(crate::turnstile::Turnstile::site_key),
-        mail_configured: settings.mail_configured,
-        remote_login: settings.remote_login,
+        mail_configured: false,
+        remote_login: false,
     });
     with_cookie(html(page, StatusCode::OK, true), minted)
 }
@@ -327,7 +327,6 @@ fn field<'a>(form: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 async fn submit_login(
     State(state): State<Arc<AppState>>,
-    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -346,9 +345,17 @@ async fn submit_login(
             .await;
         }
     };
-    // LDAP and OAuth accounts, and the password-reset mail, are Flask's; hand the exact request over.
-    if settings.login_type != 0 || field(&form, "forgot") == Some("forgot") {
-        return proxy_login(&state, &uri, &headers, body.to_vec()).await;
+    // LDAP and OAuth logins are inactive in this build: a library configured for one is refused, not guessed at.
+    if settings.login_type != 0 {
+        return plain(
+            StatusCode::NOT_IMPLEMENTED,
+            "LDAP and OAuth login are not supported by this build\n",
+        );
+    }
+    // "Forgot password?" is retired: it let any visitor reset a named account's password and mail the new one, which
+    // is a lock-out and mail-bombing lever, and nothing in this deployment needs it (accounts are for maintenance).
+    if field(&form, "forgot") == Some("forgot") {
+        return plain(StatusCode::NOT_FOUND, "Not found\n");
     }
     let secret = state.secret(&settings);
     let at = now();
@@ -370,8 +377,8 @@ async fn submit_login(
                 .turnstile
                 .as_ref()
                 .map(crate::turnstile::Turnstile::site_key),
-            mail_configured: settings.mail_configured,
-            remote_login: settings.remote_login,
+            mail_configured: false,
+            remote_login: false,
         });
         with_cookie(html(page, status, true), minted)
     };
@@ -396,7 +403,7 @@ async fn submit_login(
     if let Some(turnstile) = state.turnstile.as_ref() {
         let token = field(&form, "cf-turnstile-response").unwrap_or("");
         if !turnstile
-            .verify(&state.proxy_client, token, &client_ip(&headers))
+            .verify(&state.http_client, token, &client_ip(&headers))
             .await
         {
             return rerender(
@@ -572,17 +579,16 @@ async fn log_in(
     response
 }
 
-async fn proxy_login(
-    state: &Arc<AppState>,
-    uri: &axum::http::Uri,
-    headers: &HeaderMap,
-    body: Vec<u8>,
-) -> Response {
-    let path = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
-    crate::proxy::fallback_with_body(state.clone(), &path, Method::POST, headers.clone(), body)
-        .await
+/// A plain-text answer that no cache may keep.
+fn plain(status: StatusCode, text: &'static str) -> Response {
+    let mut response = (status, text).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn show_twofa(

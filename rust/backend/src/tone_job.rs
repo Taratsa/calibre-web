@@ -6,7 +6,7 @@
 //! models at their files and reports progress once per book.
 //!
 //! Models: `<SENTIMENT_MODEL_ROOT>/{sentiment,emotion_id,emotion_en}`; the root defaults to `sentiment_model/` beside the
-//! static directory (`/app/calibre-web/cps/sentiment_model` in the image). ONNX Runtime comes from `ORT_DYLIB_PATH` and
+//! static directory (`/app/calibre-web/assets/sentiment_model` in the image). ONNX Runtime comes from `ORT_DYLIB_PATH` and
 //! `SENTIMENT_THREADS` (default 4) sets its intra-op threads.
 
 use crate::AppState;
@@ -58,7 +58,7 @@ pub fn model_root(static_directory: &Path) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             static_directory.parent().map_or_else(
-                || PathBuf::from("/app/calibre-web/cps/sentiment_model"),
+                || PathBuf::from("/app/calibre-web/assets/sentiment_model"),
                 |parent| parent.join("sentiment_model"),
             )
         })
@@ -233,8 +233,8 @@ mod tests {
     fn model_root_sits_beside_the_static_directory() {
         if std::env::var_os("SENTIMENT_MODEL_ROOT").is_none() {
             assert_eq!(
-                model_root(Path::new("/app/calibre-web/cps/static")),
-                PathBuf::from("/app/calibre-web/cps/sentiment_model")
+                model_root(Path::new("/app/calibre-web/assets/static")),
+                PathBuf::from("/app/calibre-web/assets/sentiment_model")
             );
         }
     }

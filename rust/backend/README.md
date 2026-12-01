@@ -4,37 +4,33 @@ Rust (axum) side of the Pustaka backend. Branch `rewrite/rust-backend`.
 
 ## Strategy: strangler
 
-Flask (`cps/`) stays in production. This service takes over routes one at a time; Caddy decides, per path, which
-backend answers. Nothing moves until its Rust version has been compared against Flask on real data.
+Rust is the production backend. The runtime image contains no Flask or Python application; Caddy sends the supported site directly to Rust. The Rust tests retain Flask parity fixtures where byte compatibility matters.
 
-- **Shared databases, explicit Rust writers.** Flask owns the `app.db` and Calibre `metadata.db` schemas and worker tasks.
-  Rust writes only on ported paths: anonymous download counters, authentication state, book-manager delete/merge state and
-  webhook-upload book/files. Every other database and library operation remains Flask-owned.
-- **Settings are re-read from `app.db`** (at most once per second), so an admin change in the Flask UI applies here
-  too.
-- **Same signing key.** `flask_settings.flask_session_key` (or `SECRET_KEY`, as in `cps/__init__.py`) signs the
-  `/files` URLs. `src/signing.rs`, `cps/helper.py` and `frontend/scripts/seed.mjs` must stay byte-identical.
+ - **Shared databases, explicit Rust writers.** Rust owns the app.db initialization and ported writes: anonymous download counters,
+   authentication state, book-manager delete/merge state, metadata backup marks and webhook-upload book/files. Calibre metadata.db
+   remains Calibre-owned. Settings are re-read from app.db at most once per second.
+ - **Same signing key.** `flask_settings.flask_session_key` (or `SECRET_KEY`) signs the `/files` URLs; `src/signing.rs` and
+   `frontend/scripts/seed.mjs` stay byte-identical.
 
 ## Ported routes
 
 | Route | Rust | Notes |
 |---|---|---|
 | `/health`, `/healthz`, `/readyz`, `/healthz/live`, `/healthz/ready` | `src/health.rs` | same paths and payload keys as `cps/health.py`; `process` names the Rust runtime |
-| `/metrics` | `src/metrics.rs` | valid Prometheus text (`text/plain; version=0.0.4; charset=utf-8`) with only `taratsa_backend_{info,start_time_seconds,uptime_seconds}`; Flask's `calibre_*` counters are process-local to Flask and are NOT reproduced, so Caddy keeps `/metrics` on Flask. Not live |
+| `/metrics` | `src/metrics.rs` | valid Prometheus text with Rust and `calibre_*` families; database/query/cover counters are computed in Rust. No Flask fallback |
 | `/files/<id>/<fmt>/<version>/<sig>[/<name>]` | `src/files.rs` | signed, immutable, never counts a download; `Range`/`ETag`/`Last-Modified` from `tower-http` |
-| `/cover/<id>[/<resolution>]`, `/cover_thumb/<id>[/<resolution>]` | `src/cover.rs` | anonymous unfiltered fast path reads cached JPEG/WebP files and the generated placeholder cards Flask rendered; all cookie/auth/restricted/Drive and cache-miss cases stay on Flask |
-| `/series_cover/<id>[/<resolution>]` | `src/cover.rs` | the cover of the series' first book with a cover (no visibility filter, like Flask); same fast path and fallbacks as `/cover`; stays on Flask while `app.db` holds any series thumbnail row |
-| `/download/<id>/<fmt>[/<name>]` | `src/download.rs` | anonymous only: counts the download in `app.db` and 302s to the signed `/files` URL; identity and failure cases proxy to Flask |
-| `/opds/download/<id>/<fmt>/` | `src/opds_download.rs` | anonymous guest only: streams the file (a fresh `calibredb export` when metadata embedding is on, through `src/export.rs`, so it is Calibre's own export), counts the download for user 0; cookies, `Authorization`, Kobo, `kepub`, 404s, 416 and a locked library go to Flask. Live (Caddy `@rust_download`, `@rust_paths`) |
-| `/login`, `/login/2fa` | `src/login.rs`, `src/auth_page.rs` | the password step (Flask-WTF CSRF, Turnstile, werkzeug scrypt) and the second step (TOTP or a recovery code); mints Flask's `session`/`remember_token` cookies and the `user_session` row; LDAP/OAuth and `forgot` proxy to Flask |
+| `/cover/<id>[/<resolution>]`, `/cover_thumb/<id>[/<resolution>]` | `src/cover.rs` | Rust serves cached files, generates missing thumbnails/placeholders and converts WebP; inactive ACL/Drive branches are explicit 501 responses |
+| `/series_cover/<id>[/<resolution>]` | `src/cover.rs` | Rust serves the first cover with a cached/generated thumbnail; a configured series-thumbnail task is an explicit 501 |
+| `/download/<id>/<fmt>[/<name>]` | `src/download.rs` | anonymous only: counts the download in `app.db` and 302s to the signed `/files` URL; identity and failure cases return explicit Rust status responses |
+| `/opds/download/<id>/<fmt>/` | `src/opds_download.rs` | anonymous guest only: streams the file (a fresh `calibredb export` when metadata embedding is on, through `src/export.rs`, so it is Calibre's own export), counts the download for user 0; cookies and invalid Basic credentials are handled locally; Kobo/kepub/404/range/locked-library cases return explicit Rust responses. Live (Caddy `@rust_download`, `@rust_paths`) |
+| `/login`, `/login/2fa` | `src/login.rs`, `src/auth_page.rs` | the password step (Flask-WTF CSRF, Turnstile, werkzeug scrypt) and the second step (TOTP or a recovery code); mints Flask's `session`/`remember_token` cookies and the `user_session` row; LDAP/OAuth and `forgot` return explicit Rust unsupported/not-found responses |
 | `/me/2fa[/start|/confirm|/disable]` | `src/twofa.rs` | enrolment (QR + secret), the one-time recovery codes, and disabling with a current code; `src/secretbox.rs` seals the secret with the app's `.key` |
-| `/opds`, `/opds/`, `/opds/stats`, `/opds/{osd,new,rated,books,books/letter/<x>,author[…],publisher[…],category[…],series[…],formats[…],ratings[…],language[…],search…}` | `src/opds.rs` | the OPDS 1.2 Atom feeds for the anonymous guest, plus the read-only JSON database counts at `/opds/stats`; byte-identical to Flask on 50 real URLs in both shipped locales (`rated` was added later and is covered by tests only: a guest whose sidebar has the best-rated bit, `ratings.rating > 9`, newest first); OPDS 2.0 (`application/opds+json`) when the client ranks it above Atom. Identity, custom columns, restricted/Drive libraries and the unported feeds go to Flask through `src/opds_guard.rs` |
-| `/opds/cover/<id>`, `/opds/thumb_240_240/<id>`, `/opds/cover_240_240/<id>`, `/opds/cover_90_90/<id>` | `src/cover.rs` | Flask's `get_book_cover(book_id)` shape: the original JPEG, no `Accept` negotiation, no resolution; same visibility and fallbacks as `/cover` |
-| `/opds/*` (the rest) | `src/opds_guard.rs` | refuses Basic auth for an account with 2FA enabled (403) and proxies to Flask |
+| `/opds`, `/opds/…` | `src/opds.rs`, `src/opds_guard.rs` | public anonymous OPDS; optional Basic identity, 2FA Basic refusal (403), and explicit Rust 404/400/500/501 responses for unsupported shapes/settings |
+| `/opds/cover/<id>`, `/opds/thumb_240_240/<id>`, `/opds/cover_240_240/<id>`, `/opds/cover_90_90/<id>` | `src/cover.rs` | original JPEG shape, Rust-owned |
 | `/fulltext/run`, `/admin/fulltext/status` | `src/fulltext_index.rs` (chunker `src/fulltext.rs`, writer `src/manticore.rs`) | the full-text index rebuild the dashboard button queues: walks every PDF/EPUB `data` row, indexes the formats with cached text, removes books that left the library; one job at a time, `status` returns its progress. Chunker output and the written rows are identical to the deleted `cps/fulltext.py`/`fulltext_store.py` (2,961 chunks of book 19235, hash equal) |
 | `/internal/fulltext/{replace,delete-book,delete-format}` | `src/fulltext_index.rs` | loopback-only pushes from Flask after fresh OCR text, a deleted book or a deleted format (403 for any other peer) |
-| `/admin/clippings[/…]` | `src/clippings_admin.rs` (store: `src/clippings.rs`) | the clippings dashboard: list with search/status/publication filters and paging, the editor, `raw`, `delete` (to `.trash`), the multipart import, and the admin role check; the files it writes are byte-identical to Flask's (PyYAML-shaped frontmatter, checked by `tests/data/clippings.json`). `POST /admin/clippings/preview` proxies to Flask so the preview keeps `markdown2` + `nh3` |
-| `/static/<path>` | `src/static_files.rs` | GET/HEAD of an existing plain file under `cps/static`: werkzeug's ETag, `Last-Modified`, `no-cache`, 304 and single-range 206; a miss, odd path, symlink out, unknown type, other method, 412 or 416 goes to Flask |
+| `/admin/clippings[/…]` | `src/clippings_admin.rs` (store: `src/clippings.rs`) | the clippings dashboard: list with search/status/publication filters and paging, the editor, `raw`, `delete` (to `.trash`), the multipart import, and the admin role check; the files it writes are byte-identical to Flask's (PyYAML-shaped frontmatter, checked by `tests/data/clippings.json`). `POST /admin/clippings/preview` renders locally with pulldown-cmark + ammonia; its CommonMark/fence whitespace differs from markdown2 |
+| `/static/<path>` | `src/static_files.rs` | GET/HEAD of the relocated Rust asset tree; misses, odd paths, unsupported methods and range errors are explicit Rust responses |
 
 ### `/admin/books/bulk` and `/api/webhook/upload`
 
@@ -46,54 +42,37 @@ for it. Read/unread remain with Flask because those actions update Kobo reading-
 `src/webhook_upload.rs` sets a route-local 180 MiB multipart body limit for `/api/webhook/upload`; the proxy's Caddy
 limit is 500 MB. This avoids Axum's default small body cap while keeping the larger allowance off unrelated routes.
 
+`src/books_bulk.rs` handles archive/unarchive, set-one-field, delete and merge. Merge validates a selected keep-book and
+confirmation, copies only missing formats to the kept folder, inserts the target format rows, then deletes each source
+through `src/books_delete.rs`. A missing/unreadable source format leaves that source intact and removes any files copied
+for it. Read/unread are explicitly retired as account-only operations.
 
-Everything else remains Flask. The cover route serves an existing local source
-JPEG or prebuilt WebP, or an existing Flask thumbnail-cache file. On cache miss (including requested WebP without
-a prebuilt image), Rust proxies the original request to Flask; Flask generates/converts the asset and fills the
-shared cache. Generated placeholder cards are still served by Flask. The security headers of `add_security_headers`
-are applied here to every response (`src/security.rs`).
+`src/webhook_upload.rs` sets a route-local 180 MiB multipart body limit for `/api/webhook/upload`; the compose proxy's
+request limit is 500 MB.
 
-### Placeholder cards (2026-11-28)
+All routes are answered by Rust. Unsupported inactive integrations and compatibility shapes return explicit no-store
+responses; there is no Flask fallback. The security headers of `src/security.rs` apply to every response.
 
-A book without a cover (`has_cover = 0`, or `cover.jpg` missing) gets a generated card from Flask's
-`cover_placeholder.py`. Flask renders it once and keeps it in `<CACHE_DIRECTORY>/placeholders/`; Rust computes the same
-file name and serves that file. The name is `sha256("title \0 publisher \0 height \0 fmt")[:32]` plus `.webp`/`.jpg`
-(`cover::placeholder_name` mirrors `cover_placeholder.cache_name`). `height` is `255 * resolution` (sm/md/lg = 1/2/4) or
-1020 for the original and `og`; `fmt` is `webp` when Werkzeug's `MIMEAccept` contains `image/webp`, else `jpeg`. The
-publisher is the first `publishers` row by link id, which is what Flask's `book.publishers[0]` returns for every
-coverless book in this library (none has two publishers). A wrong or changed recipe cannot serve a wrong card: Rust
-misses the file and proxies, and Flask renders and stores it.
+### Cover cards and compatibility
 
-Rust reads `books.title` and that publisher in the same metadata query it already ran for `has_cover`/`path`. Serving the
-file matches Flask's `make_response(bytes)` exactly: 200 with `Content-Type`, `Content-Length`, `Cache-Control`
-(`public, max-age=86400` for `/cover*`, `public, max-age=604800` for `/cover_thumb*`) and `Vary`
-(`Accept, Cookie` / `Accept-Encoding, Cookie`), and NO `ETag`, `Last-Modified`, `Accept-Ranges` or `Content-Disposition`,
-so `Range` and `If-None-Match` are ignored and HEAD carries the length with no body.
+A coverless book gets a generated card from `src/cover_render.rs`, using the same cache-name recipe as the former
+placeholder implementation. Rust writes JPEG/WebP cards atomically and generates thumbnail/WebP cache misses locally.
+The rendering is visually equivalent to the former Pillow card; WebP bytes are intentionally lossless and therefore not
+byte-identical to Pillow's lossy encoder. Existing source and cache files preserve the tested headers and range behavior.
 
-Checked on a throwaway image with copies of `app.db`/`metadata.db` (no book files, so every book took the placeholder
-branch): 2,702 responses over 120 books, 10 URL shapes and both `Accept` values, plus HEAD, `Range` and
-`If-None-Match`: 0 mismatches in status, headers or bytes. A cached card takes Rust 2-7 ms against Flask's 22-54 ms.
+Series covers use the first linked book with a cover. A configured series-thumbnail task is explicitly unsupported.
 
-### Cover fallback requirements
+### OPDS feeds and 2.0 (`src/opds.rs`)
 
-- A request carrying `Cookie` or `Authorization`, a deployment with reverse-proxy-header login, hidden anonymous
-  browsing, restricted custom columns or Google Drive always proxies to Flask. The Rust service does not yet
-  decode Flask's signed session / remember cookies or implement per-user cover ACLs.
-- The anonymous fast-path query applies the guest language and tag filters from the anonymous user row. Restricted
-  custom columns still proxy to Flask.
-- Thumbnail cache misses and on-demand WebP conversion stay in Flask. Existing cache files are served with
-  Werkzeug-compatible path Adler-32 ETags, Last-Modified, Range, HEAD and conditional requests.
-  `/cover_thumb` defaults to `sm`; `/cover` does not.
+The feeds retain the byte-parity Atom/OPDS 2.0 shapes and the catalog translations. OPDS is public: no account is
+required, even when `config_anonbrowse` is off. Optional Basic auth identifies a user; invalid credentials get a Basic
+401, and valid credentials for a 2FA account get 403. Unsupported settings, malformed offsets and unregistered paths
+are answered locally with no-store responses. The FTS index is rebuilt in Rust when its fingerprint is stale.
 
-### `/series_cover/<id>[/<resolution>]`
+### Static files
 
-Flask looks for a series thumbnail (`thumbnail.type = 2`, made only by the optional `TaskGenerateSeriesThumbnails`), and
-otherwise serves the cover of the first book of the series that has one (`get_series_thumbnail_on_failure`, no
-visibility filter and no `ORDER BY`, i.e. the lowest `books_series_link` row). Production has no type-2 rows, so Rust
-answers it like `/cover/<book id>`. If such rows ever appear, `Settings.series_thumbnails` sends every series cover to
-Flask again, so a generated series thumbnail is never bypassed. Checked against live Flask for all 23 series plus an
-unknown id at original/`og`/`sm`/`md`/`lg`/unknown resolution, WebP and JPEG (288 requests): status, headers and body
-identical, as are HEAD, `Range` and `If-None-Match`. The route is NOT yet sent to Rust by Caddy.
+`src/static_files.rs` serves the relocated `assets/static` tree. Existing files preserve the tested ETag, ranges and
+conditional behavior; misses, unsafe paths, unsupported methods and invalid ranges are explicit Rust responses.
 
 ### OPDS feeds and 2.0 (`src/opds.rs`, written 2026-11-29)
 
@@ -110,12 +89,12 @@ restricted column, any custom column (its value is printed in every entry) or an
 request to Flask, as does a locale outside `en`/`id` and every feed that is not ported (`/opds/hot` deletes rows,
 `/opds/discover` is random, `/opds/shelfindex` is per-user, `/opds/{readbooks,unreadbooks}` are retired to a Rust 404 (`src/retired_legacy.rs`)
 and the four 404s a guest's sidebar produces). `/opds/stats` is the public JSON count endpoint; it
-reads `books`, `authors`, `tags` and `series` read-only. Every fallback goes through `opds_guard::forward`, which
+reads `books`, `authors`, `tags` and `series` read-only. Every unsupported OPDS shape is answered by Rust, which
 keeps the 2FA refusal for Basic auth; `opds_download` and the OPDS cover route use the same door.
 
 `/opds/search/<q>` is `search_query` + `get_search_results`: LIKE over title, every author word, tags, series and
 publishers, ordered by `books.sort`, narrowed by the trigram FTS index Flask keeps in `app.db` (read-only here; a stale
-fingerprint means the request goes to Flask, which rebuilds it). The window and total follow Flask's `limit+1`
+fingerprint means the request returns an explicit Rust response, which rebuilds it). The window and total follow Flask's `limit+1`
 estimate. Warm latency: ~15 ms against Flask's ~220 ms on the same box.
 
 OPDS 2.0 is content negotiation on the same URLs: when `Accept` ranks `application/opds+json` above
@@ -137,7 +116,7 @@ segments, whose extension is one of the types listed in `content_type()` (the ta
 extension under `cps/static`), and which does not resolve through a symlink out of the directory. It sends werkzeug's
 ETag (`mtime-size-adler32(path)`, shared with the cover code), `Last-Modified`, `Cache-Control: no-cache`,
 `Content-Disposition: inline; filename=...`, `Vary: Cookie`, `Accept-Ranges`, the 304 (no `Content-Type`/`Length`) and a
-single-range 206. Everything else goes to Flask: a miss (Flask's HTML 404), a directory, `/static` and `/static/`,
+single-range 206. Everything else returns an explicit Rust response: a miss (Flask's HTML 404), a directory, `/static` and `/static/`,
 `..`/encoded/doubled-slash paths (werkzeug's 308 and 404), a type not in the table, POST/PUT/..., a failed `If-Match` (412),
 an unsatisfiable range (416) and any `Range` header Rust cannot parse (werkzeug answers 416, not 200, for `bytes=a-b`;
 the first version answered 200 there, found by the comparison below).
@@ -288,7 +267,7 @@ Rules: no `session` cookie, or a verified session without `_user_id` → the ano
 a verified user with the revocation row → that user's own role, language and tag filters (`settings::load_access`);
 a cookie that does not verify, or any case this code cannot resolve → Flask. That last rule is deliberate: a user whose
 session Rust misreads must never receive the guest view of a book their own filters hide. `SECRET_KEY` overrides the
-stored key, `SECRET_KEY_FALLBACKS` is not modelled (unset in production), so an old-key cookie goes to Flask.
+stored key, `SECRET_KEY_FALLBACKS` is not modelled (unset in production), so an old-key cookie returns an explicit Rust response.
 
 Readium and both OCR routes now take `session::identify` instead of proxying every cookie. Verified against the app
 image's itsdangerous (byte-identical cookie decodes, a compressed and an uncompressed payload), a tampered cookie, an

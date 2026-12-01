@@ -234,7 +234,7 @@ fn process_book(
     Ok(generated)
 }
 
-fn thumbnail_path(cache_directory: &Path, filename: &str) -> PathBuf {
+pub(crate) fn thumbnail_path(cache_directory: &Path, filename: &str) -> PathBuf {
     let prefix = filename.get(..2).unwrap_or("__");
     cache_directory
         .join("thumbnails")
@@ -246,7 +246,7 @@ fn now_string() -> String {
     Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
-fn write_thumbnail(
+pub(crate) fn write_thumbnail(
     source: &Path,
     target: &Path,
     resolution: i64,

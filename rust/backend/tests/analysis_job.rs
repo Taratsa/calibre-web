@@ -63,7 +63,6 @@ fn fixture() -> Fixture {
     {
         let state_mut = Arc::get_mut(&mut state).unwrap();
         state_mut.secret_key_override = Some(KEY.to_vec());
-        state_mut.proxy_url = "http://127.0.0.1:1".into();
         state_mut.umami_url = None;
     }
     let app = axum::Router::new()

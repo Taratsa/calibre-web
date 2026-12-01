@@ -1280,10 +1280,8 @@ pub fn plan_edit(
     }
     let kobo = settings_kobo && value(form, "kobo_only_shelves_sync") == Some("on");
     if kobo && !user.kobo_only_shelves_sync {
-        // Flask archives the account's synced books and shelves here (`update_on_sync_shelfs`); not ported.
-        return Err(refuse(
-            "Turning on Kobo shelf sync is done in the Flask admin",
-        ));
+        // Kobo is retired in this build (Flask archived the account's synced books and shelves here).
+        return Err(refuse("Kobo shelf sync is not supported by this build"));
     }
     let default_language = value(form, "default_language")
         .filter(|v| !v.is_empty())
@@ -1510,7 +1508,7 @@ mod tests {
     }
 
     #[test]
-    fn turning_on_kobo_shelf_sync_is_left_to_flask_but_off_and_unchanged_are_fine() {
+    fn turning_on_kobo_shelf_sync_is_refused_but_off_and_unchanged_are_fine() {
         let policy = password::Policy::default();
         let on = form(&[
             ("email", "aaa@example.org"),
@@ -1518,9 +1516,7 @@ mod tests {
         ]);
         assert_eq!(
             plan_edit(&user(), &on, &SIDEBAR_BITS, &facts(1), &policy, true),
-            Err(refuse(
-                "Turning on Kobo shelf sync is done in the Flask admin"
-            ))
+            Err(refuse("Kobo shelf sync is not supported by this build"))
         );
         // library with Kobo sync off: the box is not shown, a posted value is ignored
         assert!(plan_edit(&user(), &on, &SIDEBAR_BITS, &facts(1), &policy, false).is_ok());

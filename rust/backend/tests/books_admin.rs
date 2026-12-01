@@ -112,7 +112,6 @@ fn fixture() -> Fixture {
     {
         let state = Arc::get_mut(&mut state).unwrap();
         state.secret_key_override = Some(KEY.to_vec());
-        state.proxy_url = "http://127.0.0.1:1".into();
         state.umami_url = None;
     }
     Fixture {
@@ -510,7 +509,7 @@ async fn bulk_set_needs_confirmation_and_archive_runs_directly() {
 }
 
 #[tokio::test]
-async fn read_actions_still_go_to_flask_but_delete_is_answered_here() {
+async fn read_actions_are_retired_and_delete_is_answered_here() {
     let f = fixture();
     let admin = login(&f, "adminzxc").await;
     let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
@@ -523,7 +522,7 @@ async fn read_actions_still_go_to_flask_but_delete_is_answered_here() {
         .find(|s| s.len() > 20)
         .unwrap()
         .to_owned();
-    // Flask is down in the fixture: a proxied request answers 502, a locally answered one does not.
+    // Read/unread rows were retired: an unknown action is a 400, and nothing reaches the proxy (502).
     for (action, extra) in [("read", ""), ("unread", "")] {
         let body = format!("action={action}&confirm=yes&ids=10&ids=11{extra}&csrf_token={token}");
         let reply = call(
@@ -534,8 +533,21 @@ async fn read_actions_still_go_to_flask_but_delete_is_answered_here() {
             Some(body),
         )
         .await;
-        assert_eq!(reply.status, StatusCode::BAD_GATEWAY, "{action}");
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{action}");
     }
+    let preview = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/preview",
+        Some(&admin),
+        Some("action=delete&ids=10&ids=11&ids=999".into()),
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert!(preview.body.contains("name=\"action\" value=\"delete\""));
+    assert!(preview.body.contains("name=\"ids\" value=\"10\""));
+    assert!(!preview.body.contains("value=\"999\""));
+    assert!(preview.body.contains("1 buku terpilih tidak tersedia"));
     let delete = call(
         &f,
         "POST",
@@ -957,4 +969,33 @@ async fn legacy_full_editor_is_redirected_or_retired_without_mutation() {
         .query_row("SELECT title FROM books WHERE id=10", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "Solo <b>");
+}
+
+/// A library with a custom column is refused with a definite 501 (`no-store`), never handed to Flask (502 here).
+#[tokio::test]
+async fn a_library_with_custom_columns_is_not_supported() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    Connection::open(&f.metadata)
+        .unwrap()
+        .execute(
+            "INSERT INTO custom_columns (id, label) VALUES (1, 'extra')",
+            [],
+        )
+        .unwrap();
+    for (method, uri, body) in [
+        ("GET", "/admin/books", None),
+        ("GET", "/admin/books/rows", None),
+        ("GET", "/admin/books/10/title", None),
+        ("GET", "/admin/books/10/title/edit", None),
+        (
+            "POST",
+            "/admin/books/bulk/preview",
+            Some("action=delete&ids=10".to_owned()),
+        ),
+    ] {
+        let reply = call(&f, method, uri, Some(&admin), body).await;
+        assert_eq!(reply.status, StatusCode::NOT_IMPLEMENTED, "{uri}");
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store", "{uri}");
+    }
 }

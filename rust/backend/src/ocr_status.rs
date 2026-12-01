@@ -2,18 +2,18 @@
 //! `GET /api/read/<id>/ocr/status[/<fmt>]` and `GET /api/read/<id>/ocr[/<fmt>]` (the cached document).
 //!
 //! Flask answers the status as `{"available": true, "state": null}` and the document as a small `jsonify` object as
-//! soon as the OCR cache file exists and is `ready`. Everything else needs state Rust does not have and is proxied
-//! unchanged: an EPUB cache miss extracts the text inline, a PDF miss asks the in-memory job queue
-//! (`ocr_job_state`) or answers 202, a non-PDF file under the PDF format raises, and every 404 is Flask's own page.
-//! So these routes never answer anything but the cache-hit bodies, and a failed or odd lookup of any kind is Flask's
-//! job.
+//! soon as the OCR cache file exists and is `ready`; a miss asks the in-memory job queue (`ocr_job`) or answers 202.
+//! Rust answers all of it. Identity follows the product boundary: a cookie that does not verify is the anonymous
+//! visitor (as in Flask), `Authorization` is ignored (these routes never read it), reverse-proxy login, a restricted
+//! custom column and Google Drive are answered 501, and a missing book (including one the identity archived) is a
+//! plain 404.
 //!
 //! The cache file name is `<book id>-<sha256 of the request>.json`, where the request is
 //! `json.dumps({version, book_id, format, name, size, mtime_ns, extract_version|layout_version}, sort_keys=True,
 //! separators=(",", ":"))` (`cps/ocr_service._cache_details`). `build.rs` reads the version numbers from that file.
 
 use crate::ocr_extract::{self, OcrError};
-use crate::{AppState, library, ocr_job, proxy, pyjson};
+use crate::{AppState, library, ocr_job, pyjson};
 use axum::Router;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -24,21 +24,12 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 const ROLE_VIEWER: i64 = 1 << 8;
-pub(crate) const CACHE_VERSION: u32 = parse(env!("OCR_CACHE_VERSION"));
-pub(crate) const EPUB_EXTRACT_VERSION: u32 = parse(env!("OCR_EPUB_EXTRACT_VERSION"));
-pub(crate) const PDF_LAYOUT_VERSION: u32 = parse(env!("OCR_PDF_LAYOUT_VERSION"));
-
-/// `u32::from_str` is not `const`; the numbers come from `build.rs` and are plain digits.
-const fn parse(digits: &str) -> u32 {
-    let bytes = digits.as_bytes();
-    let mut value = 0u32;
-    let mut index = 0;
-    while index < bytes.len() {
-        value = value * 10 + (bytes[index] - b'0') as u32;
-        index += 1;
-    }
-    value
-}
+/// The OCR cache key versions: the single definition (the Flask `ocr_service.py` they were read from is gone). A bump
+/// changes every cache file name, so old files are ignored and a book is extracted again; bump the one the change
+/// touches: `CACHE_VERSION` for the key layout, `EPUB_EXTRACT_VERSION` for EPUB extraction, `PDF_LAYOUT_VERSION` for PDFs.
+pub(crate) const CACHE_VERSION: u32 = 6;
+pub(crate) const EPUB_EXTRACT_VERSION: u32 = 2;
+pub(crate) const PDF_LAYOUT_VERSION: u32 = 2;
 
 #[derive(Clone, Copy)]
 enum Body {
@@ -77,7 +68,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 /// Everything this module has no handler for. An anonymous POST (no cookie, no credential header, no reverse-proxy
-/// login) is answered 501 here: queuing OCR work is not a public feature. Any other method is Flask's `405 Method Not
+/// login) is answered 501 here: queuing OCR work is not a public feature. Any other method is `405 Method Not
 /// Allowed` (the routes there accept GET, and POST with a format only); without a fallback axum would answer its own
 /// 405 without the `Allow` header the OCR button's error path ignores anyway.
 async fn other_method(
@@ -216,6 +207,47 @@ fn json_body(status: StatusCode, content: &str, cache_control: Option<&'static s
     response
 }
 
+/// Did this identity archive the book? (`common_filters`' `ArchivedBook` clause.)
+fn archived(app_db: &FsPath, user_id: i64, book_id: i64) -> rusqlite::Result<bool> {
+    let conn = crate::settings::open_read_only(app_db)?;
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM archived_book WHERE user_id = ?1 AND book_id = ?2 AND is_archived)",
+        [user_id, book_id],
+        |row| row.get(0),
+    )
+}
+
+/// A library setting this build does not serve (reverse-proxy login, restricted custom column, Google Drive).
+fn not_supported() -> Response {
+    let mut response = (
+        StatusCode::NOT_IMPLEMENTED,
+        "{\"error\":\"This library configuration is not supported\"}\n",
+    )
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn unavailable() -> Response {
+    let mut response = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{\"error\":\"OCR is not available\"}\n",
+    )
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 fn not_found() -> Response {
     let mut response = (StatusCode::NOT_FOUND, "Not Found\n").into_response();
     response.headers_mut().insert(
@@ -337,10 +369,6 @@ async fn answer(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let path = uri
-        .0
-        .path_and_query()
-        .map_or_else(|| uri.0.path().to_owned(), |v| v.as_str().to_owned());
     // Flask's `<int:book_id>` takes ASCII digits only, a trailing slash is a 404 there (the rules have none), and the
     // format must be `pdf` or `epub` once upper-cased (`_ocr_format`), so `PDF` is accepted too.
     let plain_digits = !book_id.is_empty() && book_id.bytes().all(|b| b.is_ascii_digit());
@@ -358,29 +386,38 @@ async fn answer(
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("OCR reader settings unavailable: {error}");
-            return proxy::fallback_reconstructed(state, &path, method, headers).await;
+            return unavailable();
         }
     };
-    // Reverse-proxy login, custom-column ACLs and Google Drive stay in Flask.
-    if headers.contains_key(header::AUTHORIZATION)
-        || settings.reverse_proxy_login
-        || settings.restricted_column != 0
-        || settings.use_google_drive
+    // Inactive in production: refuse loudly instead of answering with the wrong rules.
+    if settings.reverse_proxy_login || settings.restricted_column != 0 || settings.use_google_drive
     {
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
+        return not_supported();
     }
-    // Flask's own session: anonymous visitors and logged-in users alike (a cookie it cannot verify, or a revoked
-    // user_session row that this code does not model, is Flask's).
+    // A cookie that does not verify is the anonymous visitor, as in Flask. `Authorization` is not read by these routes.
     let (access, signed_in) = match crate::session::identify(&state, &settings, &headers).await {
-        Ok(crate::session::Who::Anonymous(_access)) if !settings.anonymous_browse => {
-            return proxy::fallback_reconstructed(state, &path, method, headers).await;
-        }
-        Ok(crate::session::Who::Anonymous(access)) => (access, false),
         Ok(crate::session::Who::User(access)) => (access, true),
-        Err(_) => return proxy::fallback_reconstructed(state, &path, method, headers).await,
+        Ok(crate::session::Who::Anonymous(access)) => (access, false),
+        Err(_) => {
+            let app_db = state.app_db.clone();
+            match tokio::task::spawn_blocking(move || crate::settings::load_guest_access(&app_db))
+                .await
+            {
+                Ok(Ok(access)) => (access, false),
+                _ => return unavailable(),
+            }
+        }
     };
-    if access.role & ROLE_VIEWER == 0 || access.has_archived {
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
+    if !signed_in && !settings.anonymous_browse {
+        // `login_required_if_no_ano` redirects to the login page; this is a JSON API.
+        return json_body(
+            StatusCode::UNAUTHORIZED,
+            "{\"error\":\"Login required\"}",
+            Some("no-store"),
+        );
+    }
+    if access.role & ROLE_VIEWER == 0 {
+        return (StatusCode::FORBIDDEN, "Forbidden\n").into_response();
     }
     if posting {
         // Queuing GPU work is not a public feature: only a signed-in reader may, and 10 per minute per client.
@@ -412,9 +449,19 @@ async fn answer(
         index_fulltext: true,
     };
     let metadata_db = settings.metadata_db();
+    let app_db = state.app_db.clone();
     let kind = body;
     let lookup_format = upper;
     let found = tokio::task::spawn_blocking(move || {
+        // `get_filtered_book` hides what this identity archived.
+        match archived(&app_db, access.id, book_id) {
+            Ok(false) => {}
+            Ok(true) => return not_found(),
+            Err(error) => {
+                tracing::error!("OCR archive lookup failed: {error}");
+                return unavailable();
+            }
+        }
         let Some(found) = library::find_visible_format(
             &metadata_db,
             book_id,

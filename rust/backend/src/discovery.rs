@@ -4,10 +4,8 @@
 //! JSON is rendered with Python's insertion order and escaping so that the Rust answers retain
 //! the shape (and bytes) of the Flask `json.dumps(..., indent=2)` responses.
 
-use crate::{AppState, proxy, pyjson};
+use crate::{AppState, pyjson};
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -21,9 +19,8 @@ const AGENT_SKILL_DIGEST: &str =
 
 /// Register the four public discovery documents.
 ///
-/// Flask's routes are GET routes (with Werkzeug's automatic HEAD/OPTIONS handling).  Rust
-/// answers GET itself; other methods go to Flask so that unsupported-method behavior remains
-/// owned by the existing application rather than becoming an accidental Rust 405.
+/// Flask's routes are GET routes with Werkzeug's automatic HEAD/OPTIONS handling, which Rust reproduces: GET and HEAD
+/// render the document, OPTIONS answers 200 with `Allow`, and every other method is `405` with `Allow`.
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/.well-known/agent-skills/index.json", any(agent_skills))
@@ -143,62 +140,38 @@ fn response(body: String, content_type: &'static str, cors: bool) -> Response {
     response
 }
 
-async fn serve(
-    state: Arc<AppState>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-    render: fn(&str) -> Response,
-) -> Response {
-    if method != Method::GET {
-        let path = uri
-            .0
-            .path_and_query()
-            .map_or_else(|| uri.0.path().to_owned(), ToString::to_string);
-        return proxy::fallback_with_body(state, &path, method, headers, body.to_vec()).await;
+async fn serve(method: Method, headers: HeaderMap, render: fn(&str) -> Response) -> Response {
+    const ALLOW: HeaderValue = HeaderValue::from_static("GET, HEAD, OPTIONS");
+    match method {
+        Method::GET | Method::HEAD => render(&origin(&headers)),
+        Method::OPTIONS => {
+            let mut response = (StatusCode::OK, "").into_response();
+            response.headers_mut().insert(header::ALLOW, ALLOW);
+            response
+        }
+        _ => {
+            let mut response =
+                (StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n").into_response();
+            response.headers_mut().insert(header::ALLOW, ALLOW);
+            response
+        }
     }
-    render(&origin(&headers))
 }
 
-async fn agent_skills(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    serve(state, uri, method, headers, body, render_agent_skills).await
+async fn agent_skills(method: Method, headers: HeaderMap) -> Response {
+    serve(method, headers, render_agent_skills).await
 }
 
-async fn server_card(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    serve(state, uri, method, headers, body, render_server_card).await
+async fn server_card(method: Method, headers: HeaderMap) -> Response {
+    serve(method, headers, render_server_card).await
 }
 
-async fn api_catalog(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    serve(state, uri, method, headers, body, render_api_catalog).await
+async fn api_catalog(method: Method, headers: HeaderMap) -> Response {
+    serve(method, headers, render_api_catalog).await
 }
 
-async fn ai_catalog(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    serve(state, uri, method, headers, body, render_ai_catalog).await
+async fn ai_catalog(method: Method, headers: HeaderMap) -> Response {
+    serve(method, headers, render_ai_catalog).await
 }
 
 fn render_agent_skills(base_url: &str) -> Response {
@@ -408,9 +381,8 @@ mod tests {
 
     use tower::ServiceExt;
 
-    fn app(proxy_url: &str) -> Router {
-        let mut state = AppState::new("/nonexistent/app.db".into(), 1);
-        state.proxy_url = proxy_url.to_owned();
+    fn app() -> Router {
+        let state = AppState::new("/nonexistent/app.db".into(), 1);
         routes().with_state(Arc::new(state))
     }
 
@@ -441,7 +413,7 @@ mod tests {
 
     #[tokio::test]
     async fn all_documents_are_public_get_json_with_expected_urls() {
-        let app = app("http://127.0.0.1:1");
+        let app = app();
         let (status, headers, body) = get(
             &app,
             "/.well-known/agent-skills/index.json",
@@ -525,8 +497,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unsupported_methods_are_sent_to_flask() {
-        let app = app("http://127.0.0.1:1");
+    async fn other_methods_are_answered_without_flask() {
+        let app = app();
         let response = app
             .oneshot(
                 Request::builder()
@@ -538,7 +510,8 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers()[header::ALLOW], "GET, HEAD, OPTIONS");
     }
 
     #[tokio::test]

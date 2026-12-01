@@ -109,7 +109,6 @@ fn fixture(hermes_twofa_secret: Option<&str>) -> Fixture {
     {
         let state = Arc::get_mut(&mut state).unwrap();
         state.secret_key_override = Some(KEY.to_vec());
-        state.proxy_url = "http://127.0.0.1:1".into();
         state.umami_url = None;
     }
     Fixture {
@@ -234,8 +233,8 @@ async fn the_login_page_renders_and_starts_a_session_for_the_csrf_token() {
     assert!(page.body.contains("name=\"username\""));
     assert!(page.body.contains("name=\"remember_me\""));
     assert!(
-        page.body.contains("name=\"forgot\""),
-        "a mail server is configured"
+        !page.body.contains("name=\"forgot\""),
+        "the password-reset mail is retired, so the form never offers it"
     );
     assert!(
         !page.body.contains("challenges.cloudflare.com"),
@@ -610,7 +609,8 @@ async fn opds_basic_auth_is_refused_for_an_account_with_2fa_and_proxied_otherwis
     let body = response.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("two-step verification"));
 
-    // an account without 2FA is proxied unchanged (the closed proxy port answers 502 here)
+    // An account without 2FA is handled locally now. This fixture has no metadata.db, so the unsupported
+    // custom-column safety check returns 501 rather than reaching a Flask failover.
     let proxied = Request::builder()
         .uri("/opds/new")
         .header(header::HOST, "pustaka.example")
@@ -618,7 +618,7 @@ async fn opds_basic_auth_is_refused_for_an_account_with_2fa_and_proxied_otherwis
         .body(Body::empty())
         .unwrap();
     let response = f.app.clone().oneshot(proxied).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
 
     // a wrong password is Flask's to refuse, not this guard's
     let wrong = Request::builder()
@@ -634,7 +634,7 @@ async fn opds_basic_auth_is_refused_for_an_account_with_2fa_and_proxied_otherwis
         .body(Body::empty())
         .unwrap();
     let response = f.app.clone().oneshot(wrong).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// The routes Rust answers itself reach Flask only through the guard: a Basic-auth request for an account with 2FA is
@@ -658,8 +658,17 @@ async fn opds_covers_and_downloads_refuse_basic_auth_for_an_account_with_2fa() {
     ] {
         for (user, expected) in [
             ("hermes", StatusCode::FORBIDDEN),
-            // no second factor: handed to Flask unchanged (the closed proxy port answers 502 here)
-            ("adminzxc", StatusCode::BAD_GATEWAY),
+            // Local Rust handling has no Flask failover; unknown cover ids are 404, valid ids need metadata.
+            (
+                "adminzxc",
+                if path.ends_with("/abc") {
+                    StatusCode::NOT_FOUND
+                } else if path.contains("/download/") {
+                    StatusCode::NOT_IMPLEMENTED
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                },
+            ),
         ] {
             let request = Request::builder()
                 .uri(path)
@@ -954,4 +963,109 @@ async fn logout_uses_login_as_the_safe_next_fallback() {
     .await;
     assert_eq!(response.status, StatusCode::FOUND);
     assert_eq!(response.location(), "/login");
+}
+
+/// The password-reset mail is retired (404) and LDAP/OAuth login types are refused (501), both `no-store`, and
+/// neither reaches the proxy (a closed port, 502) or touches the account.
+#[tokio::test]
+async fn forgot_password_is_retired_and_other_login_types_are_refused() {
+    let f = fixture(None);
+    let page = request(&f, "GET", "/login", None, None).await;
+    let cookie = page.cookie_pair().unwrap();
+    let token = page.csrf();
+    let forgot = request(
+        &f,
+        "POST",
+        "/login",
+        Some(&cookie),
+        Some(format!(
+            "username=adminzxc&forgot=forgot&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert_eq!(forgot.status, StatusCode::NOT_FOUND);
+    assert_eq!(forgot.headers[header::CACHE_CONTROL], "no-store");
+    let password_before: String = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT password FROM user WHERE name = 'adminzxc'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!password_before.is_empty());
+
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute("UPDATE settings SET config_login_type = 1", [])
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let ldap = request(
+        &f,
+        "POST",
+        "/login",
+        Some(&cookie),
+        Some(format!(
+            "username=adminzxc&password=correct+horse&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert_eq!(ldap.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(ldap.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(sessions(&f), 0);
+}
+
+/// `/me` with Kobo sync or an LDAP/OAuth login type switched on is a definite 501 (`no-store`), other methods 405;
+/// `POST /upload` refuses the retired new-book field (410), non-PDF/EPUB formats (415) and Google Drive (501) itself.
+#[tokio::test]
+async fn profile_and_upload_answer_unsupported_cases_without_flask() {
+    let f = fixture(None);
+    let (login, _, _) = password_login(&f, "adminzxc").await;
+    let minted = login.cookie_pair().expect("session");
+    let me = request(&f, "GET", "/me", Some(&minted), None).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.body);
+    let token = me.csrf();
+    let put = request(&f, "PUT", "/me", Some(&minted), None).await;
+    assert_eq!(put.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let upload = |field: &'static str, file: &'static str| {
+        let body = format!(
+            "--B\r\nContent-Disposition: form-data; name=\"book_id\"\r\n\r\n1\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{file}\"\r\nContent-Type: application/octet-stream\r\n\r\nxx\r\n--B--\r\n"
+        );
+        let request = Request::builder()
+            .method("POST")
+            .uri("/upload")
+            .header(header::HOST, "pustaka.example")
+            .header(header::COOKIE, minted.clone())
+            .header("x-csrftoken", token.clone())
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=B")
+            .body(Body::from(body))
+            .unwrap();
+        let app = f.app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+    assert_eq!(upload("btn-upload", "a.epub").await, StatusCode::GONE);
+    assert_eq!(
+        upload("btn-upload-format", "a.mobi").await,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+
+    let conn = Connection::open(&f.app_db).unwrap();
+    conn.execute("UPDATE settings SET config_use_google_drive = 1", [])
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(
+        upload("btn-upload-format", "a.epub").await,
+        StatusCode::NOT_IMPLEMENTED
+    );
+    conn.execute(
+        "UPDATE settings SET config_use_google_drive = 0, config_kobo_sync = 1",
+        [],
+    )
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let kobo = request(&f, "GET", "/me", Some(&minted), None).await;
+    assert_eq!(kobo.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(kobo.headers[header::CACHE_CONTROL], "no-store");
 }

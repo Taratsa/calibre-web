@@ -5,8 +5,9 @@
 //! the role check is Flask's `ROLE_ADMIN` bit. Flask's `flash()` has no counterpart here (Rust does not write the
 //! session cookie), so a result is carried in the redirect's query string (`?saved=1`) and shown once.
 //!
-//! The Markdown PREVIEW (`POST /admin/clippings/preview`) is not rendered here: it is proxied to Flask, whose
-//! `markdown2` + `nh3` output is what the editor has always shown.
+//! The Markdown PREVIEW (`POST /admin/clippings/preview`) renders with `pulldown-cmark` (tables, strikethrough, a
+//! newline is a `<br>`) and the same sanitiser as book comments (`ocr_epub::clean_string`, ammonia with Flask's
+//! `clean_html` tag list). Flask used `markdown2` with the same extras; the differences are listed on [`render_markdown`].
 
 use crate::admin::{Admin, csrf_value, require_admin};
 use crate::clippings::{self, Clipping, Error as StoreError, Meta, STATUSES, Store, Summary};
@@ -1048,28 +1049,73 @@ fn import_one(store: &mut Store, name: &str, data: &[u8]) -> Result<(), StoreErr
     store.create(&meta, &body, &extra).map(|_| ())
 }
 
-/// The Markdown preview is Flask's: markdown2 plus nh3 produce the HTML the editor has always shown, and a second
-/// renderer here would drift from it. Rust only answers who may ask.
-async fn preview(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: axum::http::Uri,
-    body: Bytes,
-) -> Response {
-    if let Err(response) = require_admin(&state, &headers, "/admin/clippings", FORBIDDEN).await {
-        return *response;
+/// `render_markdown` of the old Flask blueprint: Markdown to sanitised HTML.
+///
+/// `markdown2` ran with `tables`, `fenced-code-blocks`, `strike`, `cuddled-lists` and `break-on-newline`; this does the
+/// same with `pulldown-cmark` (CommonMark). Known differences, all cosmetic in a preview: a fenced block is a plain
+/// `<pre><code>` (markdown2 wrapped it in a pygments `codehilite` div with token spans), `markdown2` separates blocks
+/// with a blank line and indents table cells (the browser renders both alike), a line that starts with an HTML tag is a raw block
+/// (not wrapped in `<p>`), and the other CommonMark edge rules apply; raw HTML passes through to the sanitiser as it
+/// did in markdown2.
+fn render_markdown(body: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let events = Parser::new_ext(body, options).map(|event| match event {
+        Event::SoftBreak => Event::HardBreak,
+        // markdown2 writes `<s>`, pulldown-cmark `<del>`.
+        Event::Start(Tag::Strikethrough) => Event::Html("<s>".into()),
+        Event::End(TagEnd::Strikethrough) => Event::Html("</s>".into()),
+        other => other,
+    });
+    let mut out = String::new();
+    html::push_html(&mut out, events);
+    crate::ocr_epub::clean_string(&out)
+}
+
+/// `POST /admin/clippings/preview`: `{"html": ...}` for the editor's live preview, administrators only.
+async fn preview(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    let admin = match require_admin(&state, &headers, "/admin/clippings", FORBIDDEN).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let mut form = parse_form(&String::from_utf8_lossy(&body));
+    if let Some(token) = headers.get("x-csrftoken").and_then(|v| v.to_str().ok()) {
+        form.push(("csrf_token".to_owned(), token.to_owned()));
     }
-    let path = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
-    crate::proxy::fallback_with_body(
-        state.clone(),
-        &path,
-        axum::http::Method::POST,
-        headers,
-        body.to_vec(),
-    )
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return (
+            StatusCode::BAD_REQUEST,
+            "The CSRF token is missing or invalid.\n",
+        )
+            .into_response();
+    }
+    let markdown = form
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "body")
+        .map_or("", |(_, value)| value.as_str());
+    let html = tokio::task::spawn_blocking({
+        let markdown = markdown.to_owned();
+        move || render_markdown(&markdown)
+    })
     .await
+    .unwrap_or_default();
+    let mut response = (
+        StatusCode::OK,
+        format!("{{\"html\":{}}}\n", crate::pyjson::dumps_string(&html)),
+    )
+        .into_response();
+    let out = response.headers_mut();
+    out.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    out.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    out.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response
 }
 
 /// Flask's `redirect()` answers 302, which is what a browser expects from these forms.
@@ -1077,4 +1123,50 @@ fn redirect_302(location: &str) -> Response {
     let mut response = redirect(location, None);
     *response.status_mut() = StatusCode::FOUND;
     response
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::render_markdown;
+
+    /// Whitespace between tags is not significant in a browser; markdown2 and pulldown-cmark lay it out differently.
+    fn squash(html: &str) -> String {
+        html.replace(">\n", ">")
+            .replace("\n<", "<")
+            .replace("\n  ", "")
+    }
+
+    /// Inputs reconstructed from the expected HTML of the 12 `md_*` vectors in `tests/data/clippings.json` (the
+    /// recorded markdown2 + nh3 output; the vector file keeps only the output). Same elements; markdown2 separates
+    /// blocks with a blank line, which `squash` removes. The fenced-code vector is not repeated: pygments token spans
+    /// are the one visible difference.
+    #[test]
+    fn the_preview_matches_markdown2_apart_from_layout_and_code_highlighting() {
+        for (input, markdown2) in [
+            ("Hello\n\nWorld", "<p>Hello</p><p>World</p>"),
+            ("one\ntwo", "<p>one<br>two</p>"),
+            (
+                "**bold** *em* `code` ~~strike~~ [link](https://e.x)",
+                "<p><strong>bold</strong> <em>em</em> <code>code</code> <s>strike</s> <a href=\"https://e.x\">link</a></p>",
+            ),
+            (
+                "| a | b |\n|---|---|\n| 1 | 2 |",
+                "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
+            ),
+            ("text\n- a\n- b", "<p>text</p><ul><li>a</li><li>b</li></ul>"),
+            ("<script>x</script>\n\nafter", "<p>after</p>"),
+            // CommonMark: a line that starts with an HTML tag is a raw HTML block, so it is not wrapped in `<p>`.
+            ("<img src=x onerror=alert(1)>", "<img src=\"x\">"),
+            ("a <img src=x onerror=alert(1)>", "<p>a <img src=\"x\"></p>"),
+            ("[x](javascript:alert(1))", "<p><a>x</a></p>"),
+            (
+                "# H1\n\n## H2\n\nplain",
+                "<h1>H1</h1><h2>H2</h2><p>plain</p>",
+            ),
+            ("a & b &amp; c < d", "<p>a &amp; b &amp; c &lt; d</p>"),
+        ] {
+            let ours = squash(&render_markdown(input));
+            assert_eq!(ours, markdown2, "{input:?}");
+        }
+    }
 }

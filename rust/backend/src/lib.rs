@@ -23,6 +23,7 @@ pub mod clippings;
 pub mod clippings_admin;
 pub mod config_admin;
 pub mod cover;
+pub mod cover_render;
 pub mod dbconfig_admin;
 pub mod discovery;
 pub mod download;
@@ -65,8 +66,8 @@ pub mod opds;
 pub mod opds_download;
 pub mod opds_guard;
 pub mod password;
+pub mod plain;
 pub mod profile;
-pub mod proxy;
 pub mod pyjson;
 pub mod random;
 pub mod ratelimit;
@@ -120,8 +121,8 @@ pub struct AppState {
     pub onion_location: Option<String>,
     pub secret_key_override: Option<Vec<u8>>,
     pub exports: Semaphore,
-    pub proxy_url: String,
-    pub proxy_client: reqwest::Client,
+    /// Shared outbound client for integrations owned by Rust (Umami and Turnstile). It never targets a backend fallback.
+    pub http_client: reqwest::Client,
     pub cache_directory: PathBuf,
     pub static_directory: PathBuf,
     /// Where Flask's OCR service writes its text cache (`OCR_CACHE_DIR`); read-only here.
@@ -158,21 +159,17 @@ impl AppState {
                 .filter(|v| !v.is_empty())
                 .map(String::into_bytes),
             exports: Semaphore::new(max_exports.max(1)),
-            proxy_url: env("FLASK_BACKEND_URL").unwrap_or_else(|| "http://127.0.0.1:8083".into()),
-            proxy_client: reqwest::Client::builder()
+            http_client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(2))
-                // Not `.timeout()`: that bounds the WHOLE response, so a Flask answer that is merely slow (its single
-                // gevent loop answers covers in 13-24 s at p95-p99 under load) became a 502 here, where Caddy talking
-                // to Flask directly would have waited. A read timeout only fires when Flask stops sending.
                 .read_timeout(Duration::from_secs(120))
                 .build()
-                .expect("valid proxy client configuration"),
+                .expect("valid integration HTTP client configuration"),
             cache_directory: env("CACHE_DIRECTORY")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/config/cache")),
             static_directory: env("STATIC_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/app/calibre-web/cps/static")),
+                .unwrap_or_else(|| PathBuf::from("/app/calibre-web/assets/static")),
             // The same variable and default as `cache_directory()` in `cps/ocr_service.py`.
             ocr_cache_directory: env("OCR_CACHE_DIR")
                 .map(PathBuf::from)

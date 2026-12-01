@@ -1,18 +1,18 @@
 //! `GET|HEAD /static/<path>`: the files under `cps/static`. Port of Flask's `send_from_directory` static view
 //! (`cps/cache_buster.py` only strips the `?q=<hash>` query, which Rust ignores as well).
 //!
-//! Anything that is not a plain existing file under the static directory goes to Flask unchanged, so every 404,
-//! 412, 416 and every non-GET method keeps Flask's own answer. What Rust serves is byte- and header-identical:
+//! Anything that is not a plain existing file under the static directory answers a plain 404, and every non-GET/HEAD
+//! method a plain 405. What Rust serves is byte- and header-identical:
 //! werkzeug's ETag (`mtime-size-adler32(path)`), `Last-Modified`, `Cache-Control: no-cache`,
 //! `Content-Disposition: inline; filename=...`, `Vary: Cookie`, `Accept-Ranges`, 304 and single-range 206.
 
 use crate::cover::{
     conditional_not_modified, failed_precondition, if_range_matches, parse_range, werkzeug_etag,
 };
-use crate::{AppState, proxy};
+use crate::{AppState, plain};
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{OriginalUri, Path, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::any;
@@ -23,13 +23,13 @@ use tokio_util::io::ReaderStream;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/static", any(to_flask))
-        .route("/static/", any(to_flask))
+        .route("/static", any(not_found))
+        .route("/static/", any(not_found))
         .route("/static/{*path}", any(serve))
 }
 
 /// `mimetypes.guess_type` as the live app answers it for every file type under `cps/static`, with the charset
-/// werkzeug appends to text types. `None` for a type Rust has not been compared with: Flask answers those.
+/// werkzeug appends to text types. `None` for a type Rust has not been compared with (a plain 404).
 fn content_type(file_name: &str) -> Option<&'static str> {
     let extension = match file_name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => extension.to_ascii_lowercase(),
@@ -59,7 +59,7 @@ fn content_type(file_name: &str) -> Option<&'static str> {
 }
 
 /// The path under `root` for a request path, or `None` when it is anything but plain `a/b/c.ext` segments. A name
-/// outside `[A-Za-z0-9._-]` is left to Flask too: its `Content-Disposition` quoting is not reproduced here.
+/// outside `[A-Za-z0-9._-]` is a miss too: its `Content-Disposition` quoting is not reproduced here.
 fn resolve(root: &FsPath, requested: &str) -> Option<PathBuf> {
     if requested.is_empty() {
         return None;
@@ -84,40 +84,46 @@ fn resolve(root: &FsPath, requested: &str) -> Option<PathBuf> {
         .then_some(path)
 }
 
-async fn to_flask(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    let target = uri
-        .0
-        .path_and_query()
-        .map_or_else(|| uri.0.path().to_owned(), |v| v.as_str().to_owned());
-    proxy::fallback_reconstructed(state, &target, method, headers).await
+async fn not_found() -> Response {
+    plain::not_found()
 }
 
 async fn serve(
     State(state): State<Arc<AppState>>,
     Path(requested): Path<String>,
-    uri: OriginalUri,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let target = uri
-        .0
-        .path_and_query()
-        .map_or_else(|| uri.0.path().to_owned(), |v| v.as_str().to_owned());
     if method != Method::GET && method != Method::HEAD {
-        return proxy::fallback_reconstructed(state, &target, method, headers).await;
+        return plain::method_not_allowed("GET, HEAD, OPTIONS");
     }
-    match send(&state.static_directory, &requested, &method, &headers).await {
-        Some(response) => response,
-        None => proxy::fallback_reconstructed(state, &target, method, headers).await,
-    }
+    send(&state.static_directory, &requested, &method, &headers)
+        .await
+        .unwrap_or_else(plain::not_found)
 }
 
-/// `None` means "let Flask answer".
+/// A bodiless-looking error answer: no-store, plus `Content-Range: bytes */<size>` for a 416.
+pub(crate) fn plain_status(status: StatusCode, size: Option<u64>) -> Response {
+    let mut response = Response::new(Body::from(format!(
+        "{}\n",
+        status.canonical_reason().unwrap_or("Error")
+    )));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(value) =
+        size.and_then(|size| HeaderValue::from_str(&format!("bytes */{size}")).ok())
+    {
+        headers.insert(header::CONTENT_RANGE, value);
+    }
+    response
+}
+
+/// `None` means a plain 404 (a miss, an odd path, a type nobody compared, a failed precondition).
 async fn send(
     root: &FsPath,
     requested: &str,
@@ -159,17 +165,19 @@ async fn send(
         common(&mut response);
         return Some(response);
     }
-    // A failed precondition (412), an unsatisfiable range (416) and a Range header Rust cannot read (werkzeug
-    // answers 416 for `bytes=a-b` or `items=0-1`, not a full 200) are rendered by Flask.
+    // A failed precondition is a plain 412; an unsatisfiable range, and a Range header Rust cannot read (werkzeug
+    // answers 416 for `bytes=a-b` or `items=0-1`, not a full 200), a plain 416 naming the size.
     if failed_precondition(request_headers, &etag, modified_secs).is_some() {
-        return None;
+        return Some(plain_status(StatusCode::PRECONDITION_FAILED, None));
     }
     let range_header = request_headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
     let range = if if_range_matches(request_headers, &etag, modified_secs) {
         match (range_header, parse_range(range_header, size)) {
-            (Some(_), None) => return None,
+            (Some(_), None) => {
+                return Some(plain_status(StatusCode::RANGE_NOT_SATISFIABLE, Some(size)));
+            }
             (_, parsed) => parsed,
         }
     } else {
@@ -177,7 +185,7 @@ async fn send(
     };
     let (status, start, length) = match range {
         Some(Ok((start, length))) => (StatusCode::PARTIAL_CONTENT, start, length),
-        Some(Err(())) => return None,
+        Some(Err(())) => return Some(plain_status(StatusCode::RANGE_NOT_SATISFIABLE, Some(size))),
         None => (StatusCode::OK, 0, size),
     };
 
@@ -262,7 +270,7 @@ mod tests {
             "a\0b",
             "css/ünï.css",
         ] {
-            assert!(resolve(root, bad).is_none(), "{bad:?} must go to Flask");
+            assert!(resolve(root, bad).is_none(), "{bad:?} must be a miss");
         }
     }
 }

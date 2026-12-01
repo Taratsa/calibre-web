@@ -1,26 +1,25 @@
 //! `GET|HEAD /show/<id>/<format>[/<anyname>]`: the inline copy of a book file (`serve_book` in `cps/web.py`).
 //!
-//! Rust answers only the anonymous, local, non-TXT case with a visible file on disk. Everything else (any cookie or
-//! `Authorization`, TXT, Google Drive, restricted columns, unusual names, missing rows or files, errors, every other
-//! method) goes to Flask with the original method, headers, query and body.
+//! Only PDF and EPUB exist in this library; every other format is a plain 404 and every method but GET/HEAD a plain
+//! 405. A verified session keeps its user's role and filters; a cookie that does not verify, an expired session and an
+//! `Authorization` header are the anonymous visitor. Reverse-proxy login, Google Drive and restricted columns answer 501.
 
 use crate::cover::{
     conditional_not_modified, failed_precondition, if_range_matches, parse_range, werkzeug_etag,
 };
-use crate::{AppState, filename, library, mime, proxy, signing};
+use crate::static_files::plain_status;
+use crate::{AppState, download, filename, library, mime, plain, signing};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::any;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 const ROLE_VIEWER: i64 = 1 << 8;
-/// Request bodies Rust forwards for methods it does not serve itself.
-const MAX_FORWARDED_BODY: usize = 64 * 1024 * 1024;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -50,68 +49,55 @@ async fn handle(
     book_format: &str,
     request: Request<Body>,
 ) -> Response {
-    let (parts, body) = request.into_parts();
+    let (parts, _body) = request.into_parts();
+    if parts.method != Method::GET && parts.method != Method::HEAD {
+        return plain::method_not_allowed("GET, HEAD, OPTIONS");
+    }
     let uri = parts
         .extensions
         .get::<OriginalUri>()
         .map_or_else(|| parts.uri.clone(), |original| original.0.clone());
-    let target = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), |v| v.as_str().to_owned());
-    if parts.method != Method::GET && parts.method != Method::HEAD {
-        return forward_with_body(state, &target, parts.method, parts.headers, body).await;
-    }
-    if let Some(response) = serve(&state, book_id, book_format, &parts.method, &parts.headers).await
-    {
-        return response;
-    }
-    proxy::fallback_reconstructed(state, &target, parts.method, parts.headers).await
+    serve(
+        &state,
+        book_id,
+        book_format,
+        &uri,
+        &parts.method,
+        &parts.headers,
+    )
+    .await
+    .unwrap_or_else(plain::not_found)
 }
 
-/// Every method Rust does not serve keeps its body: it is collected and handed to Flask unchanged.
-async fn forward_with_body(
-    state: Arc<AppState>,
-    target: &str,
-    method: Method,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_FORWARDED_BODY).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "Request body too large").into_response();
-    };
-    proxy::fallback_with_body(state, target, method, headers, bytes.to_vec()).await
-}
-
-/// `None` means "let Flask answer".
+/// `None` is a plain 404 (unknown or hidden book, unsupported format, missing file, unusual name).
 async fn serve(
     state: &Arc<AppState>,
     book_id: &str,
     book_format: &str,
+    uri: &axum::http::Uri,
     method: &Method,
     request_headers: &HeaderMap,
 ) -> Option<Response> {
     let book_id = plain_book_id(book_id)?;
     let book_format = plain_format(book_format)?;
-    if request_headers.contains_key(header::COOKIE)
-        || request_headers.contains_key(header::AUTHORIZATION)
+    let Ok(settings) = state.settings().await else {
+        return Some(plain::internal_error());
+    };
+    if settings.reverse_proxy_login || settings.restricted_column != 0 || settings.use_google_drive
     {
-        return None;
+        return Some(plain::not_supported(
+            "This library setting is not supported\n",
+        ));
     }
-    let settings = state.settings().await.ok()?;
-    if settings.reverse_proxy_login
-        || settings.restricted_column != 0
-        || settings.use_google_drive
-        || !settings.anonymous_browse
-    {
-        return None;
+    let Some((access, signed_in)) = download::identity(state, &settings, request_headers).await
+    else {
+        return Some(plain::internal_error());
+    };
+    if !signed_in && !settings.anonymous_browse {
+        return Some(download::login_redirect(uri));
     }
-    let app_db = state.app_db.clone();
-    let guest = tokio::task::spawn_blocking(move || crate::settings::load_guest_access(&app_db))
-        .await
-        .ok()?
-        .ok()?;
-    // `get_filtered_book` also hides the guest's archived books, which the query below does not model.
-    if guest.role & ROLE_VIEWER == 0 || guest.has_archived {
+    // A role that may not view, and a book this identity archived, are as hidden as a book that does not exist.
+    if access.role & ROLE_VIEWER == 0 || archived(state, access.id, book_id).await? {
         return None;
     }
     let metadata_db = settings.metadata_db();
@@ -121,9 +107,9 @@ async fn serve(
             &metadata_db,
             book_id,
             &lookup,
-            &guest.language,
-            &guest.denied,
-            &guest.allowed,
+            &access.language,
+            &access.denied,
+            &access.allowed,
         )
     })
     .await
@@ -163,6 +149,21 @@ async fn serve(
     .await
 }
 
+/// Did this identity archive the book? (`common_filters`' `ArchivedBook` clause.) `None` on a database error.
+pub(crate) async fn archived(state: &Arc<AppState>, user_id: i64, book_id: i64) -> Option<bool> {
+    let app_db = state.app_db.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::settings::open_read_only(&app_db)?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM archived_book WHERE user_id = ?1 AND book_id = ?2 AND is_archived = 1)",
+            [user_id, book_id],
+            |row| row.get::<_, bool>(0),
+        )
+    })
+    .await
+    .ok()?
+    .ok()
+}
+
 /// `<int:book_id>`: ASCII digits only.
 fn plain_book_id(value: &str) -> Option<i64> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
@@ -171,17 +172,14 @@ fn plain_book_id(value: &str) -> Option<i64> {
     value.parse().ok()
 }
 
-/// `book_format.split(".")[0]`, limited to names that cannot leave the book folder; TXT is Flask's (charset sniffing).
+/// `book_format.split(".")[0]`: only the formats this library holds (PDF, EPUB) are served.
 fn plain_format(value: &str) -> Option<String> {
     let format = value.split('.').next()?;
-    let plain = !format.is_empty()
-        && format
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    (plain && !format.eq_ignore_ascii_case("txt")).then(|| format.to_owned())
+    (format.eq_ignore_ascii_case("pdf") || format.eq_ignore_ascii_case("epub"))
+        .then(|| format.to_owned())
 }
 
-/// werkzeug's `inline; filename=<quote_header_value(name)>` for an ASCII name; anything else is Flask's.
+/// werkzeug's `inline; filename=<quote_header_value(name)>` for an ASCII name; anything else is a plain 404.
 fn inline_disposition(name: &str) -> Option<HeaderValue> {
     if !name.is_ascii() {
         return None;
@@ -265,16 +263,18 @@ async fn send(
         common(&mut response);
         return Some(response);
     }
-    // 412, 416 and a Range header Rust cannot read are rendered by Flask.
+    // 412, 416 and a Range header Rust cannot read are plain answers.
     if failed_precondition(request_headers, &etag_text, modified_secs).is_some() {
-        return None;
+        return Some(plain_status(StatusCode::PRECONDITION_FAILED, None));
     }
     let range_header = request_headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
     let range = if if_range_matches(request_headers, &etag_text, modified_secs) {
         match (range_header, parse_range(range_header, size)) {
-            (Some(_), None) => return None,
+            (Some(_), None) => {
+                return Some(plain_status(StatusCode::RANGE_NOT_SATISFIABLE, Some(size)));
+            }
             (_, parsed) => parsed,
         }
     } else {
@@ -282,7 +282,7 @@ async fn send(
     };
     let (status, start, length) = match range {
         Some(Ok((start, length))) => (StatusCode::PARTIAL_CONTENT, start, length),
-        Some(Err(())) => return None,
+        Some(Err(())) => return Some(plain_status(StatusCode::RANGE_NOT_SATISFIABLE, Some(size))),
         None => (StatusCode::OK, 0, size),
     };
 
@@ -331,10 +331,12 @@ mod tests {
     }
 
     #[test]
-    fn format_is_cut_at_the_first_dot_and_txt_goes_to_flask() {
+    fn format_is_cut_at_the_first_dot_and_only_pdf_and_epub_serve() {
         assert_eq!(plain_format("pdf").as_deref(), Some("pdf"));
         assert_eq!(plain_format("epub.zip").as_deref(), Some("epub"));
-        for bad in ["", ".pdf", "txt", "TXT", "txt.x", "p/df", "pd f", "é"] {
+        for bad in [
+            "", ".pdf", "txt", "TXT", "txt.x", "p/df", "pd f", "é", "mobi",
+        ] {
             assert_eq!(plain_format(bad), None, "{bad:?}");
         }
     }
@@ -367,22 +369,5 @@ mod tests {
             "application/xhtml+xml; charset=utf-8"
         );
         assert_eq!(content_type("zzz"), "application/octet-stream");
-    }
-
-    #[tokio::test]
-    async fn bodies_of_unsupported_methods_reach_flask() {
-        // Flask is not reachable here, so the proxy answers 502; what matters is that the body is consumed and
-        // forwarded rather than dropped, which `forward_with_body` does before it calls the proxy.
-        let mut state = AppState::new(std::path::PathBuf::from("/nonexistent/app.db"), 1);
-        state.proxy_url = "http://127.0.0.1:1".into();
-        let response = forward_with_body(
-            Arc::new(state),
-            "/show/1/pdf?x=1",
-            Method::POST,
-            HeaderMap::new(),
-            Body::from("payload"),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     }
 }

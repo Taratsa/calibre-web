@@ -6,7 +6,7 @@
 //!
 //! Two details decide the file format: `serde_yaml_ng` parses YAML (serde does the type mapping) and the writer below
 //! reproduces PyYAML's `safe_dump` output for the values a clipping holds, because `seed-clippings.mjs` and the Flask
-//! admin read the same files. The Markdown PREVIEW stays Flask's (`POST /admin/clippings/preview`: markdown2 plus nh3);
+//! admin read the same files. The Markdown PREVIEW is rendered by `clippings_admin` (pulldown-cmark plus ammonia);
 //! a second renderer here would drift from it, and the file format above is what Rust owns.
 
 use std::collections::BTreeMap;
@@ -1056,7 +1056,8 @@ mod tests {
                 }
                 n if n.starts_with("dump_") => dump_case(name),
                 n if n.starts_with("slug_") => slug_case(name),
-                // The Markdown preview stays Flask's (`markdown2` + `nh3`), so those vectors are not compared.
+                // The Markdown preview is rendered by pulldown-cmark, not markdown2, so those vectors are not compared (the
+                // output differs cosmetically; see `clippings_admin::render_markdown`).
                 n if n.starts_with("md_") => continue,
                 n if n.starts_with("store_") => store_case.run(name),
                 other => {
@@ -1091,7 +1092,7 @@ mod tests {
                 ));
             }
         }
-        // 67 vectors, minus the 12 Markdown-preview cases that stay Flask's.
+        // 67 vectors, minus the 12 markdown2 preview cases.
         assert!(checked == 55, "only {checked} cases ran");
         assert!(
             failures.is_empty(),

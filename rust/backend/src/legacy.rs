@@ -1,17 +1,20 @@
 //! The legacy numeric URLs of the main host: `/book/<id>[/...]` and `/author/<id>[/<page>]`. Flask answers them with a
-//! `301` to the canonical slug page; Rust does the same lookup for the visitor who sent no cookie or credential.
+//! `301` to the canonical slug page; Rust does the same lookup and nothing else answers for it.
 //!
 //! * Book (`web.show_book`, `web.redirect_book_slug`): `book-slugs.json` maps id to slug (the file `seed.mjs` writes and
 //!   Flask re-reads when its mtime changes). A known id answers `/book/<slug>/`; the `/book/<id>/<anything>[/<extra>]`
-//!   aliases answer `/book/<id>/`. An id missing from the map is Flask's HTML 404 page, so it is proxied.
+//!   aliases answer `/book/<id>/`. An id missing from the map is a 404 page.
 //! * Author (`web.redirect_author_slug`): the slug is computed from the author's name, with a `-<id>` suffix when two
 //!   names collapse to the same slug (`_author_slug` in `cps/web.py`, reproduced here including its transliterations).
 //!
-//! Everything else goes to Flask unchanged: a request with a cookie or `Authorization` (Flask may refresh its session),
-//! reverse-proxy login, a library that needs a login for `show_book`, the legacy host (which renders the real page), a
-//! percent-encoded or oddly shaped path, an unknown book or author, and every method but GET and HEAD.
+//! Product boundary: a cookie that does not verify (or any cookie at all: the answer is the same for everyone) and an
+//! `Authorization` header do not change a redirect, so both are ignored. Flask's `show_book` also rendered the whole
+//! page on `old-pustaka.taratsa.id`; that page is retired, so that host gets the same redirects as every other host.
+//! A library that turns on reverse-proxy login answers 501, one with anonymous browsing off sends a visitor without
+//! a session to the login page, a percent-encoded path is decoded first (as WSGI does), a shape Flask does not route
+//! is a 404, and every method but GET and HEAD is `405`.
 
-use crate::{AppState, download, proxy};
+use crate::{AppState, auth_page, download, twofa};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path as AxPath, State};
@@ -31,23 +34,10 @@ const BOOK_SLUGS_FILE: &str = "book-slugs.json";
 const MAX_BASE_LENGTH: usize = 96;
 
 pub fn routes() -> Router<Arc<AppState>> {
-    // Wildcards, so a shape Flask does not route (and Rust does not parse) is proxied instead of becoming a bare 404.
+    // Wildcards, so a shape Flask does not route (and Rust does not parse) is answered 404 here, not by the fallback.
     Router::new()
         .route("/book/{*rest}", any(book))
         .route("/author/{*rest}", any(author))
-}
-
-/// `request.host.split(":")[0] == "old-pustaka.taratsa.id"` renders the whole book page in Flask. Matched loosely: any
-/// host naming the legacy site goes to Flask.
-fn legacy_host(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_none_or(|host| host.to_ascii_lowercase().contains("old-pustaka"))
-}
-
-fn has_identity(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::COOKIE) || headers.contains_key(header::AUTHORIZATION)
 }
 
 fn digits(text: &str) -> Option<i64> {
@@ -66,11 +56,8 @@ enum BookShape {
 }
 
 /// The three route families of `web.py`. A trailing slash is allowed after the id and after the slug only, exactly like
-/// the werkzeug rules; `%` anywhere means the server would have decoded it before routing, so it is not parsed here.
+/// the werkzeug rules. `rest` is already percent-decoded, as `PATH_INFO` is.
 fn book_shape(rest: &str) -> Option<BookShape> {
-    if rest.contains('%') {
-        return None;
-    }
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [id] | [id, ""] => digits(id).map(BookShape::Show),
@@ -82,40 +69,128 @@ fn book_shape(rest: &str) -> Option<BookShape> {
     }
 }
 
+/// The path as WSGI hands it to werkzeug: percent-decoded (so `%2F` splits segments), invalid UTF-8 replaced.
+fn decoded(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = |byte: u8| char::from(byte).to_digit(16);
+        if bytes[index] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(index + 1).and_then(|b| hex(*b)),
+                bytes.get(index + 2).and_then(|b| hex(*b)),
+            )
+        {
+            out.push(u8::try_from(high * 16 + low).unwrap_or(b'?'));
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A plain answer that no cache may keep.
+pub(crate) fn plain(status: StatusCode, text: &'static str) -> Response {
+    let mut response = (status, text).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Flask's `405 Method Not Allowed` for a GET-only route.
+pub(crate) fn method_not_allowed() -> Response {
+    let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+    response.headers_mut().insert(
+        header::ALLOW,
+        HeaderValue::from_static("GET, HEAD, OPTIONS"),
+    );
+    response
+}
+
+/// The 404 page, in the visitor's language (the site's own is Indonesian).
+pub(crate) async fn not_found_page(state: &Arc<AppState>, headers: &HeaderMap) -> Response {
+    let Ok(settings) = state.settings().await else {
+        return plain(StatusCode::NOT_FOUND, "Not found\n");
+    };
+    let locale = match headers.get(header::ACCEPT_LANGUAGE) {
+        None => "id",
+        Some(value) => crate::locale::select(value.to_str().ok()).unwrap_or("en"),
+    };
+    let (title, message) = if locale.starts_with("en") {
+        ("Not found", "The page you asked for does not exist.")
+    } else {
+        ("Tidak ditemukan", "Halaman yang diminta tidak ada.")
+    };
+    let body = auth_page::notice_page(&settings.title, locale, title, message, None);
+    twofa::page(body, StatusCode::NOT_FOUND)
+}
+
+/// `login_required_if_no_ano`: reverse-proxy login is not served (501); with anonymous browsing off a visitor without
+/// a verified session is sent to the login page; otherwise the request goes on as the anonymous (or signed-in) visitor.
+pub(crate) async fn gate(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    path_and_query: &str,
+) -> Result<(), Box<Response>> {
+    let settings = state.settings().await.map_err(|error| {
+        tracing::error!("legacy URL settings unavailable: {error}");
+        Box::new(plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Service unavailable\n",
+        ))
+    })?;
+    if settings.reverse_proxy_login {
+        return Err(Box::new(plain(
+            StatusCode::NOT_IMPLEMENTED,
+            "Reverse-proxy login is not supported by this build\n",
+        )));
+    }
+    if settings.anonymous_browse {
+        return Ok(());
+    }
+    if let Ok(crate::session::Who::User(_)) =
+        crate::session::identify(state, &settings, headers).await
+    {
+        return Ok(());
+    }
+    let next: String = form_urlencoded::byte_serialize(path_and_query.as_bytes()).collect();
+    Err(Box::new(twofa::redirect(
+        &format!("/login?next={next}"),
+        None,
+    )))
+}
+
 async fn book(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
+    if !matches!(method, Method::GET | Method::HEAD) {
+        return method_not_allowed();
+    }
     let path_and_query = uri
         .0
         .path_and_query()
         .map_or_else(|| uri.0.path().to_owned(), |v| v.as_str().to_owned());
-    let to_flask = |state, method, headers| {
-        proxy::fallback_reconstructed(state, &path_and_query, method, headers)
-    };
-    let shape = uri
-        .0
-        .path()
-        .strip_prefix("/book/")
-        .and_then(book_shape)
-        .filter(|_| matches!(method, Method::GET | Method::HEAD))
-        .filter(|_| !has_identity(&headers) && !legacy_host(&headers));
-    let Some(shape) = shape else {
-        return to_flask(state, method, headers).await;
-    };
-    match shape {
-        BookShape::Alias(id) => redirect(&format!("/book/{id}/")),
-        BookShape::Show(id) => {
-            // `login_required_if_no_ano`: a library that needs a login is Flask's to answer.
-            let open = state
-                .settings()
-                .await
-                .is_ok_and(|s| s.anonymous_browse && !s.reverse_proxy_login);
-            match open.then(|| state.book_slug(id)).flatten() {
+    let rest = decoded(uri.0.path().strip_prefix("/book/").unwrap_or(""));
+    match book_shape(&rest) {
+        None => not_found_page(&state, &headers).await,
+        Some(BookShape::Alias(id)) => redirect(&format!("/book/{id}/")),
+        Some(BookShape::Show(id)) => {
+            if let Err(response) = gate(&state, &headers, &path_and_query).await {
+                return *response;
+            }
+            match state.book_slug(id) {
                 Some(slug) => redirect(&format!("/book/{slug}/")),
-                None => to_flask(state, method, headers).await,
+                None => not_found_page(&state, &headers).await,
             }
         }
     }
@@ -123,9 +198,6 @@ async fn book(
 
 /// `/author/<id>`, `/author/<id>/`, `/author/<id>/<page>[/]`, `/author/<id>/page/<page>[/]`.
 fn author_shape(rest: &str) -> Option<(i64, i64)> {
-    if rest.contains('%') {
-        return None;
-    }
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [id] | [id, ""] => Some((digits(id)?, 1)),
@@ -143,33 +215,30 @@ async fn author(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let path_and_query = uri
-        .0
-        .path_and_query()
-        .map_or_else(|| uri.0.path().to_owned(), |v| v.as_str().to_owned());
-    let parsed = uri
-        .0
-        .path()
-        .strip_prefix("/author/")
-        .and_then(author_shape)
-        .filter(|_| matches!(method, Method::GET | Method::HEAD))
-        .filter(|_| !has_identity(&headers));
-    let answer = match (parsed, state.settings().await) {
-        (Some((id, page)), Ok(settings)) if !settings.reverse_proxy_login => {
-            let metadata = settings.metadata_db();
-            tokio::task::spawn_blocking(move || slug_for_author(&metadata, id))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-                .map(|slug| (slug, page))
-        }
-        _ => None,
+    if !matches!(method, Method::GET | Method::HEAD) {
+        return method_not_allowed();
+    }
+    let rest = decoded(uri.0.path().strip_prefix("/author/").unwrap_or(""));
+    let Some((id, page)) = author_shape(&rest) else {
+        return not_found_page(&state, &headers).await;
     };
-    match answer {
-        Some((slug, page)) if page > 1 => redirect(&format!("/author/{slug}/page/{page}/")),
-        Some((slug, _)) => redirect(&format!("/author/{slug}/")),
-        None => proxy::fallback_reconstructed(state, &path_and_query, method, headers).await,
+    let settings = match state.settings().await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::error!("legacy author settings unavailable: {error}");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable\n");
+        }
+    };
+    let metadata = settings.metadata_db();
+    let slug = tokio::task::spawn_blocking(move || slug_for_author(&metadata, id))
+        .await
+        .ok()
+        .and_then(Result::ok);
+    match slug {
+        None => plain(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable\n"),
+        Some(None) => not_found_page(&state, &headers).await,
+        Some(Some(slug)) if page > 1 => redirect(&format!("/author/{slug}/page/{page}/")),
+        Some(Some(slug)) => redirect(&format!("/author/{slug}/")),
     }
 }
 
@@ -238,7 +307,7 @@ impl AppState {
     }
 
     /// Slug of a book, re-reading the file when its mtime changed (like `_get_book_slugs`). `None` for an id that is
-    /// not in the map and when the map cannot be read: both are Flask's to answer.
+    /// not in the map and when the map cannot be read: both are a 404.
     pub(crate) fn book_slug(&self, id: i64) -> Option<String> {
         let path = self.book_slugs_file()?;
         let mtime = std::fs::metadata(&path)
@@ -396,6 +465,16 @@ mod tests {
     }
 
     #[test]
+    fn the_path_is_percent_decoded_like_wsgi() {
+        assert_eq!(decoded("7/%2e"), "7/.");
+        assert_eq!(decoded("1/%2F"), "1//");
+        assert_eq!(decoded("a%zz%4"), "a%zz%4");
+        assert_eq!(decoded("%C3%A9"), "é");
+        assert_eq!(book_shape(&decoded("1/%2F")), None);
+        assert_eq!(book_shape(&decoded("7/%2e")), Some(BookShape::Alias(7)));
+    }
+
+    #[test]
     fn route_shapes_follow_the_werkzeug_rules() {
         assert_eq!(book_shape("22695"), Some(BookShape::Show(22695)));
         assert_eq!(book_shape("22695/"), Some(BookShape::Show(22695)));
@@ -409,7 +488,6 @@ mod tests {
             "22695/s//",
             "x",
             "",
-            "1/%2F",
             "-1",
             "1/s/e/f",
         ] {

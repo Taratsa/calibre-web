@@ -5,26 +5,30 @@
 //! same per-book entry body (TAGS/SERIES/RATING lines, Dublin Core language, BISAC categories, acquisition links), the
 //! same pagination links and the same translations from the app's gettext catalogs.
 //!
-//! Everything that needs an identity or has side effects stays Flask's: a cookie or `Authorization` header, reverse-proxy
-//! login, anonymous browsing off, Google Drive, a restricted column, custom columns (their values are printed in every
-//! entry), an identity with archived books, a locale Rust cannot translate, `/opds/shelfindex` and the
-//! shelf feeds (per-user rows) and any error (`/opds/{readbooks,unreadbooks}` are a Rust 404 in [`crate::retired_legacy`]). `/opds/hot` reads download counts without Flask's stale-row cleanup;
-//! `/opds/discover` uses a read-only random query. All other fallbacks leave through
-//! [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth. `/opds/search/<q>` lives in
-//! [`crate::opds_search`].
+//! Identity follows the product boundary: a verified session cookie is that user (role, language and tag filters,
+//! sidebar bits, archived books), a cookie that does not verify is the anonymous visitor, `Authorization: Basic` is
+//! checked against the user table (a wrong password is `401` with a Basic challenge, an account with two-step
+//! verification is refused with the 403 of [`crate::opds_guard`]) and anonymous browsing off without an identity is that
+//! same `401`. Reverse-proxy login, Google Drive, a restricted column and custom columns are answered `501`; a feed whose
+//! sidebar bit is off for the identity is a plain 404, as is every id that is not a number. Books the identity archived
+//! are left out of the feeds. A locale outside `en`/`id` is negotiated to `en`. `/opds/hot` reads download counts
+//! without Flask's stale-row cleanup; `/opds/discover` uses a read-only random query. `/opds/search/<q>` is rendered
+//! here as well.
 
 use crate::download::escape_html as e;
-use crate::{AppState, locale, mime, opds_guard, settings};
+use crate::opds_guard::{self, BasicOutcome};
+use crate::{AppState, locale, mime, plain, session, settings};
 use axum::Router;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{MethodRouter, get};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
+const ROLE_ANONYMOUS: i64 = 1 << 5;
 pub const SIDEBAR_LANGUAGE: i64 = 1 << 1;
 pub const SIDEBAR_SERIES: i64 = 1 << 2;
 pub const SIDEBAR_CATEGORY: i64 = 1 << 3;
@@ -44,40 +48,53 @@ const ATOM_NAV: &str = "application/atom+xml;profile=opds-catalog;type=feed;kind
 const ATOM_FEED: &str = "application/atom+xml;profile=opds-catalog";
 const BISAC: &str = "http://www.bisg.org/standards/bisac_subject/index.html";
 
+/// A GET route (HEAD comes with it); any other method is a plain 405.
+fn read<H, T>(handler: H) -> MethodRouter<Arc<AppState>>
+where
+    H: axum::handler::Handler<T, Arc<AppState>>,
+    T: 'static,
+{
+    get(handler).fallback(other_method)
+}
+
+async fn other_method() -> Response {
+    plain::method_not_allowed("GET, HEAD, OPTIONS")
+}
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/opds", get(root))
-        .route("/opds/", get(root))
-        .route("/opds/osd", get(osd))
-        .route("/opds/new", get(new_feed))
-        .route("/opds/hot", get(hot_feed))
-        .route("/opds/discover", get(discover_feed))
-        .route("/opds/rated", get(rated_feed))
-        .route("/opds/stats", get(stats))
-        .route("/opds/books", get(books_index))
-        .route("/opds/books/letter/{letter}", get(books_letter))
-        .route("/opds/author", get(author_index))
-        .route("/opds/author/letter/{letter}", get(author_letter))
-        .route("/opds/author/{id}", get(author_dataset))
-        .route("/opds/publisher", get(publisher_index))
-        .route("/opds/publisher/{id}", get(publisher_dataset))
-        .route("/opds/category", get(category_index))
-        .route("/opds/category/letter/{letter}", get(category_letter))
-        .route("/opds/category/{id}", get(category_dataset))
-        .route("/opds/series", get(series_index))
-        .route("/opds/series/letter/{letter}", get(series_letter))
-        .route("/opds/series/{id}", get(series_dataset))
-        .route("/opds/formats", get(formats_index))
-        .route("/opds/ratings", get(ratings_index))
-        .route("/opds/ratings/{id}", get(ratings_dataset))
-        .route("/opds/language", get(language_index))
-        .route("/opds/language/", get(language_index))
-        .route("/opds/language/{id}", get(language_dataset))
-        .route("/opds/formats/{format}", get(formats_dataset))
-        .route("/opds/shelfindex", get(shelf_index))
-        .route("/opds/shelf/{id}", get(shelf_dataset))
-        .route("/opds/search", get(search_redirect))
-        .route("/opds/search/{*query}", get(search_feed))
+        .route("/opds", read(root))
+        .route("/opds/", read(root))
+        .route("/opds/osd", read(osd))
+        .route("/opds/new", read(new_feed))
+        .route("/opds/hot", read(hot_feed))
+        .route("/opds/discover", read(discover_feed))
+        .route("/opds/rated", read(rated_feed))
+        .route("/opds/stats", read(stats))
+        .route("/opds/books", read(books_index))
+        .route("/opds/books/letter/{letter}", read(books_letter))
+        .route("/opds/author", read(author_index))
+        .route("/opds/author/letter/{letter}", read(author_letter))
+        .route("/opds/author/{id}", read(author_dataset))
+        .route("/opds/publisher", read(publisher_index))
+        .route("/opds/publisher/{id}", read(publisher_dataset))
+        .route("/opds/category", read(category_index))
+        .route("/opds/category/letter/{letter}", read(category_letter))
+        .route("/opds/category/{id}", read(category_dataset))
+        .route("/opds/series", read(series_index))
+        .route("/opds/series/letter/{letter}", read(series_letter))
+        .route("/opds/series/{id}", read(series_dataset))
+        .route("/opds/formats", read(formats_index))
+        .route("/opds/ratings", read(ratings_index))
+        .route("/opds/ratings/{id}", read(ratings_dataset))
+        .route("/opds/language", read(language_index))
+        .route("/opds/language/", read(language_index))
+        .route("/opds/language/{id}", read(language_dataset))
+        .route("/opds/formats/{format}", read(formats_dataset))
+        .route("/opds/shelfindex", read(shelf_index))
+        .route("/opds/shelf/{id}", read(shelf_dataset))
+        .route("/opds/search", read(search_redirect))
+        .route("/opds/search/{*query}", read(search_feed))
 }
 
 /// The feed a URL names; it decides the query, the pagination base and the sidebar bit that must be set.
@@ -117,10 +134,9 @@ pub enum Feed {
 }
 
 impl Feed {
-    /// The sidebar bit Flask's view checks, `0` for the always-available ones. `None` means "ask Flask": these views
-    /// either 404 for the guest here or are not ported.
-    fn visibility(&self) -> Option<i64> {
-        Some(match self {
+    /// The sidebar bit Flask's view checks, `0` for the always-available ones.
+    fn visibility(&self) -> i64 {
+        match self {
             Feed::Search(_) => 0,
             Feed::Root | Feed::Osd | Feed::New | Feed::BooksIndex | Feed::BooksLetter(_) => 0,
             Feed::Rated => SIDEBAR_BEST_RATED,
@@ -136,92 +152,70 @@ impl Feed {
             Feed::RatingsIndex | Feed::RatingsDataset(_) => SIDEBAR_RATING,
             Feed::LanguageIndex | Feed::LanguageDataset(_) => SIDEBAR_LANGUAGE,
             Feed::ShelfIndex | Feed::ShelfDataset(_) => 0,
-        })
+        }
     }
 }
 
 async fn root(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::Root).await
+    serve(state, uri, headers, Feed::Root).await
 }
 
-async fn osd(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    serve(state, uri, method, headers, Feed::Osd).await
+async fn osd(State(state): State<Arc<AppState>>, uri: OriginalUri, headers: HeaderMap) -> Response {
+    serve(state, uri, headers, Feed::Osd).await
 }
 
 async fn new_feed(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::New).await
+    serve(state, uri, headers, Feed::New).await
 }
 
 async fn rated_feed(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::Rated).await
+    serve(state, uri, headers, Feed::Rated).await
 }
 
 async fn hot_feed(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::Hot).await
+    serve(state, uri, headers, Feed::Hot).await
 }
 
 async fn discover_feed(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::Discover).await
+    serve(state, uri, headers, Feed::Discover).await
 }
 
-async fn stats(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    let path = request_path(&uri.0);
-    let proxy = |state: Arc<AppState>, method: Method, headers: HeaderMap| {
-        let path = path.clone();
-        async move { opds_guard::forward(state, &path, method, headers).await }
-    };
-    if !matches!(method, Method::GET | Method::HEAD) {
-        return proxy(state, method, headers).await;
-    }
-    let Some(ctx) = gate(&state, &headers, &Feed::Root).await else {
-        return proxy(state, method, headers).await;
+async fn stats(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let ctx = match gate(&state, &headers, &Feed::Root).await {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
     };
     let metadata_db = ctx.settings.metadata_db();
     let counts = tokio::task::spawn_blocking(move || database_stats(&metadata_db)).await;
     let (books, authors, categories, series) = match counts {
         Ok(Ok(counts)) => counts,
         Ok(Err(error)) => {
-            tracing::warn!("opds stats: {error}; asking Flask");
-            return proxy(state, method, headers).await;
+            tracing::error!("opds stats: {error}");
+            return plain::internal_error();
         }
         Err(error) => {
             tracing::error!("opds stats task failed: {error}");
-            return proxy(state, method, headers).await;
+            return plain::internal_error();
         }
     };
     let mut response = (
@@ -253,224 +247,212 @@ fn database_stats(metadata_db: &FsPath) -> rusqlite::Result<(i64, i64, i64, i64)
 async fn books_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::BooksIndex).await
+    serve(state, uri, headers, Feed::BooksIndex).await
 }
 
 async fn books_letter(
     State(state): State<Arc<AppState>>,
     Path(letter): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::BooksLetter(letter)).await
+    serve(state, uri, headers, Feed::BooksLetter(letter)).await
 }
 
 async fn author_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::AuthorIndex).await
+    serve(state, uri, headers, Feed::AuthorIndex).await
 }
 
 async fn author_letter(
     State(state): State<Arc<AppState>>,
     Path(letter): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::AuthorLetter(letter)).await
+    serve(state, uri, headers, Feed::AuthorLetter(letter)).await
 }
 
 async fn author_dataset(
     State(state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::AuthorDataset(id)).await
+    let Some(id) = numeric_id(&id) else {
+        return plain::not_found();
+    };
+    serve(state, uri, headers, Feed::AuthorDataset(id)).await
 }
 
 async fn publisher_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::PublisherIndex).await
+    serve(state, uri, headers, Feed::PublisherIndex).await
 }
 
 async fn publisher_dataset(
     State(state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::PublisherDataset(id)).await
+    let Some(id) = numeric_id(&id) else {
+        return plain::not_found();
+    };
+    serve(state, uri, headers, Feed::PublisherDataset(id)).await
 }
 
 async fn category_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::CategoryIndex).await
+    serve(state, uri, headers, Feed::CategoryIndex).await
 }
 
 async fn category_letter(
     State(state): State<Arc<AppState>>,
     Path(letter): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::CategoryLetter(letter)).await
+    serve(state, uri, headers, Feed::CategoryLetter(letter)).await
 }
 
 async fn category_dataset(
     State(state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::CategoryDataset(id)).await
+    let Some(id) = numeric_id(&id) else {
+        return plain::not_found();
+    };
+    serve(state, uri, headers, Feed::CategoryDataset(id)).await
 }
 
 async fn series_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::SeriesIndex).await
+    serve(state, uri, headers, Feed::SeriesIndex).await
 }
 
 async fn series_letter(
     State(state): State<Arc<AppState>>,
     Path(letter): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::SeriesLetter(letter)).await
+    serve(state, uri, headers, Feed::SeriesLetter(letter)).await
 }
 
 async fn series_dataset(
     State(state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::SeriesDataset(id)).await
+    let Some(id) = numeric_id(&id) else {
+        return plain::not_found();
+    };
+    serve(state, uri, headers, Feed::SeriesDataset(id)).await
 }
 
 async fn formats_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::FormatsIndex).await
+    serve(state, uri, headers, Feed::FormatsIndex).await
 }
 
 async fn formats_dataset(
     State(state): State<Arc<AppState>>,
     Path(format): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::FormatsDataset(format)).await
+    serve(state, uri, headers, Feed::FormatsDataset(format)).await
 }
 
 async fn ratings_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::RatingsIndex).await
+    serve(state, uri, headers, Feed::RatingsIndex).await
 }
 
-/// Flask's route takes any string and compares it with `ratings.id`; only a plain decimal id has an answer Rust can
-/// reproduce, so anything else goes to Flask.
+/// Flask's `<int:book_id>` converters match a run of ASCII digits; anything else (or a value that does not fit) is a
+/// 404.
+fn numeric_id(text: &str) -> Option<i64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
+/// `/opds/ratings/<book_id>` takes any string and compares it with `ratings.id`: a non-number matches no row.
 async fn ratings_dataset(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let parsed = if id.bytes().all(|byte| byte.is_ascii_digit()) {
-        id.parse::<i64>().ok()
-    } else {
-        None
+    let Some(id) = numeric_id(&id) else {
+        return plain::not_found();
     };
-    let Some(id) = parsed else {
-        return opds_guard::forward(state, &request_path(&uri.0), method, headers).await;
-    };
-    serve(state, uri, method, headers, Feed::RatingsDataset(id)).await
+    serve(state, uri, headers, Feed::RatingsDataset(id)).await
 }
 
 async fn language_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::LanguageIndex).await
+    serve(state, uri, headers, Feed::LanguageIndex).await
 }
 
-/// Flask's `<int:book_id>` converter matches a run of digits; only a plain ASCII decimal that fits has an answer here.
 async fn language_dataset(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let parsed = if id.bytes().all(|byte| byte.is_ascii_digit()) {
-        id.parse::<i64>().ok()
-    } else {
-        None
+    let Some(id) = numeric_id(&id) else {
+        return plain::not_found();
     };
-    let Some(id) = parsed else {
-        return opds_guard::forward(state, &request_path(&uri.0), method, headers).await;
-    };
-    serve(state, uri, method, headers, Feed::LanguageDataset(id)).await
+    serve(state, uri, headers, Feed::LanguageDataset(id)).await
 }
 
 async fn shelf_index(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::ShelfIndex).await
+    serve(state, uri, headers, Feed::ShelfIndex).await
 }
 
 async fn shelf_dataset(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(id) = id.parse::<i64>().ok().filter(|id| *id >= 0) else {
-        return opds_guard::forward(state, &request_path(&uri.0), method, headers).await;
+    let Some(id) = numeric_id(&id) else {
+        return plain::not_found();
     };
-    serve(state, uri, method, headers, Feed::ShelfDataset(id)).await
+    serve(state, uri, headers, Feed::ShelfDataset(id)).await
 }
 
 fn request_path(uri: &axum::http::Uri) -> String {
@@ -598,82 +580,90 @@ pub(crate) fn catalog_at(path: &FsPath) -> Option<Arc<Catalog>> {
     Some(parsed)
 }
 
-/// The gettext locale Flask renders for this request, and `None` when Rust cannot say (then Flask answers):
-/// `cw_babel.get_locale` uses the account's locale, but not for the Guest account, which follows `Accept-Language`;
-/// Babel negotiates among the shipped catalogs, and Rust only carries `en` and `id`.
+/// The gettext locale Flask renders for this request: every account uses its own locale except the Guest account
+/// (the one with the anonymous role), which negotiates `Accept-Language` against the shipped catalogs. Rust carries
+/// `en` and `id`; any other locale is negotiated to `en`.
 fn labels_for(
     state: &AppState,
-    settings: &settings::Settings,
     access: &settings::Access,
     accept_language: Option<&str>,
-) -> Option<(Labels, String)> {
-    // `get_locale`: every account uses its own locale except the account literally named "Guest", which negotiates
-    // `Accept-Language` against the shipped catalogs.
-    let locale: String = if settings.guest_name == "Guest" {
-        locale::select(accept_language)?.to_owned()
+) -> (Labels, String) {
+    let locale: String = if access.role & ROLE_ANONYMOUS != 0 {
+        locale::select(accept_language).unwrap_or("en").to_owned()
     } else {
-        let lower = access.locale.replace('-', "_").to_ascii_lowercase();
-        if lower.is_empty() {
-            "en".to_owned()
-        } else {
-            lower
-        }
+        access.locale.replace('-', "_").to_ascii_lowercase()
     };
-    match locale.as_str() {
-        "en" => Some((Labels::English, locale)),
-        "id" => {
-            let path = state
-                .static_directory
-                .parent()?
-                .join("translations/id/LC_MESSAGES/messages.mo");
-            catalog_at(&path).map(|catalog| (Labels::Catalog(catalog), locale))
-        }
-        _ => None,
+    if locale == "id"
+        && let Some(catalog) = state
+            .static_directory
+            .parent()
+            .map(|dir| dir.join("translations/id/LC_MESSAGES/messages.mo"))
+            .and_then(|path| catalog_at(&path))
+    {
+        return (Labels::Catalog(catalog), locale);
     }
+    (Labels::English, "en".to_owned())
 }
 
 pub fn translate_pick(labels: &Labels, msgid: &'static str) -> String {
     labels.get(msgid).to_owned()
 }
 
-/// The identity and settings a feed render needs, or `None` when Flask has to answer.
-pub async fn gate(state: &Arc<AppState>, headers: &HeaderMap, feed: &Feed) -> Option<Ctx> {
+/// The identity and settings a feed render needs, or the response that refuses the request.
+#[allow(clippy::result_large_err)]
+pub async fn gate(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    feed: &Feed,
+) -> Result<Ctx, Response> {
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("opds settings unavailable: {error}");
-            return None;
+            return Err(plain::internal_error());
         }
     };
-    if headers.contains_key(header::COOKIE)
-        || headers.contains_key(header::AUTHORIZATION)
-        || settings.reverse_proxy_login
-        || !settings.anonymous_browse
+    let basic = opds_guard::basic_identity(state, headers).await;
+    let (access, _signed_in) = match basic {
+        BasicOutcome::User(access) => (access, true),
+        BasicOutcome::Invalid => return Err(plain::basic_challenge()),
+        BasicOutcome::TwoFactor(refusal) => return Err(refusal),
+        // A cookie that does not verify is the anonymous visitor, as in Flask.
+        BasicOutcome::Absent => match session::identify(state, &settings, headers).await {
+            Ok(session::Who::User(access)) => (access, true),
+            Ok(session::Who::Anonymous(access)) => (access, false),
+            Err(_) => {
+                let app_db = state.app_db.clone();
+                match tokio::task::spawn_blocking(move || settings::load_guest_access(&app_db))
+                    .await
+                {
+                    Ok(Ok(access)) => (access, false),
+                    _ => return Err(plain::internal_error()),
+                }
+            }
+        },
+    };
+    // Inactive in production: refuse loudly instead of answering with the wrong rules.
+    if settings.reverse_proxy_login
         || settings.use_google_drive
         || settings.restricted_column != 0
         || settings.custom_columns
     {
-        return None;
+        return Err(plain::not_supported(
+            "This library setting is not supported\n",
+        ));
     }
-    let app_db = state.app_db.clone();
-    let access = tokio::task::spawn_blocking(move || settings::load_guest_access(&app_db))
-        .await
-        .ok()?
-        .ok()?;
-    if access.has_archived {
-        return None;
-    }
-    if let Some(bit) = feed.visibility()
-        && bit != 0
-        && access.sidebar_view & bit == 0
-    {
-        return None;
+    // OPDS is a public reader interface: do not turn a settings toggle into a login wall. A valid Basic credential
+    // may identify an account, and a verified account with 2FA is refused before feed rendering.
+    let bit = feed.visibility();
+    if bit != 0 && access.sidebar_view & bit == 0 {
+        return Err(plain::not_found());
     }
     let accept_language = headers
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok());
-    let (labels, locale) = labels_for(state, &settings, &access, accept_language)?;
-    Some(Ctx {
+    let (labels, locale) = labels_for(state, &access, accept_language);
+    Ok(Ctx {
         settings,
         access,
         labels,
@@ -753,7 +743,7 @@ impl Pagination {
 }
 
 /// `int(request.args.get("offset") or 0)`: anything Flask would fail to convert (`ValueError` → 500) is `None` here,
-/// and the caller proxies.
+/// and the caller answers an explicit 500.
 pub fn offset_of(uri: &axum::http::Uri) -> Option<i64> {
     let query = uri.query().unwrap_or("");
     for pair in query.split('&') {
@@ -893,6 +883,39 @@ fn book_query(feed: &Feed) -> Option<Query> {
     })
 }
 
+/// `common_filters()`: the language and tag rules of the identity, and the books it archived left out (`get_filtered_book`
+/// hides them). The archived ids are integers read from `app.db`, so they go into the SQL as literals and add no
+/// placeholders.
+fn visible(
+    app_db: &FsPath,
+    access: &settings::Access,
+) -> Result<(String, Vec<rusqlite::types::Value>), Refuse> {
+    let (mut clause, values) =
+        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    if access.has_archived {
+        let conn =
+            settings::open_read_only(app_db).map_err(|error| Refuse(format!("app.db: {error}")))?;
+        let mut statement = conn
+            .prepare("SELECT book_id FROM archived_book WHERE user_id = ?1 AND is_archived")
+            .map_err(|error| Refuse(format!("archived: {error}")))?;
+        let ids = statement
+            .query_map([access.id], |row| row.get::<_, Option<i64>>(0))
+            .map_err(|error| Refuse(format!("archived: {error}")))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| Refuse(format!("archived: {error}")))?;
+        let ids: Vec<i64> = ids.into_iter().flatten().collect();
+        if !ids.is_empty() {
+            let ids = ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            clause.push_str(&format!(" AND b.id NOT IN ({ids})"));
+        }
+    }
+    Ok((clause, values))
+}
+
 /// Builds the page inside `spawn_blocking`. `None` feeds are handled by [`Page::Root`]/[`Page::Osd`].
 #[allow(clippy::too_many_arguments)]
 pub fn build(
@@ -914,16 +937,17 @@ pub fn build(
             return shelf_dataset_page(app_db, metadata_db, *id, access, per_page, offset);
         }
         Feed::Hot => return hot_page(app_db, metadata_db, access, per_page, offset),
-        Feed::Discover => return discover_page(metadata_db, access, per_page),
+        Feed::Discover => return discover_page(app_db, metadata_db, access, per_page),
         _ => {}
     }
     let conn = settings::open_read_only(metadata_db)
         .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
-    let (visibility, mut values) =
-        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    let (visibility, mut values) = visible(app_db, access)?;
     if let Some(query) = book_query(feed) {
-        values.extend(query.values.clone());
-        return book_page(&conn, feed, query, &visibility, values, per_page, offset);
+        // The filter's placeholders come before the visibility clause's in the SQL.
+        let mut ordered = query.values.clone();
+        ordered.append(&mut values);
+        return book_page(&conn, feed, query, &visibility, ordered, per_page, offset);
     }
     element_page(
         &conn,
@@ -1005,8 +1029,7 @@ fn shelf_dataset_page(
     }
     let metadata = settings::open_read_only(metadata_db)
         .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
-    let (visibility, visibility_values) =
-        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    let (visibility, visibility_values) = visible(app_db, access)?;
     let sql = format!(
         "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
                 b.series_index, COALESCE(b.author_sort, '')
@@ -1114,8 +1137,7 @@ fn hot_page(
             pagination: Pagination::new(page_of(offset, per_page), per_page, 0),
         });
     }
-    let (visibility, visibility_values) =
-        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    let (visibility, visibility_values) = visible(app_db, access)?;
     let sql = format!(
         "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
                 b.series_index, COALESCE(b.author_sort, '')
@@ -1182,11 +1204,15 @@ fn hot_page(
 
 /// Flask's discover feed ignores `offset`, chooses visible books randomly, and reports one full page in its
 /// pagination object even when fewer books exist. Keep the random selection in SQLite and read metadata only.
-fn discover_page(metadata_db: &FsPath, access: &settings::Access, per_page: i64) -> Render {
+fn discover_page(
+    app_db: &FsPath,
+    metadata_db: &FsPath,
+    access: &settings::Access,
+    per_page: i64,
+) -> Render {
     let conn = settings::open_read_only(metadata_db)
         .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
-    let (visibility, mut values) =
-        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    let (visibility, mut values) = visible(app_db, access)?;
     let sql = format!(
         "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
                 b.series_index, COALESCE(b.author_sort, '')
@@ -2251,36 +2277,24 @@ fn atom_response(body: String) -> Response {
     response
 }
 
-async fn serve(
-    state: Arc<AppState>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    feed: Feed,
-) -> Response {
+async fn serve(state: Arc<AppState>, uri: OriginalUri, headers: HeaderMap, feed: Feed) -> Response {
     let path = request_path(&uri.0);
-    let proxy = |state: Arc<AppState>, method: Method, headers: HeaderMap| {
-        let path = path.clone();
-        async move { opds_guard::forward(state, &path, method, headers).await }
+    let offset = match offset_of(&uri.0) {
+        Some(offset) => offset,
+        None => return plain::internal_error(),
     };
-    if !matches!(method, Method::GET | Method::HEAD) {
-        return proxy(state, method, headers).await;
-    }
-    let Some(offset) = offset_of(&uri.0) else {
-        return proxy(state, method, headers).await;
-    };
-    let Some(ctx) = gate(&state, &headers, &feed).await else {
-        return proxy(state, method, headers).await;
+    let ctx = match gate(&state, &headers, &feed).await {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
     };
     if let Feed::Search(term) = &feed
         && term.is_empty()
     {
-        // `/opds/search` without a path: Flask's 302 to the path form.
+        // `/opds/search` redirects to the path form; `/opds/search/` is Flask's 404.
         if uri.0.path() == "/opds/search" {
             return redirect_response(&search_location(&uri.0));
         }
-        // `/opds/search/`: no route in Flask (404).
-        return proxy(state, method, headers).await;
+        return plain::not_found();
     }
     let metadata_db = ctx.settings.metadata_db();
     let app_db = state.app_db.clone();
@@ -2298,11 +2312,7 @@ async fn serve(
         Some(term) => {
             let conn = settings::open_read_only(&metadata_db)
                 .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
-            let (visibility, values) = crate::library::visibility_clause(
-                &access.language,
-                &access.denied,
-                &access.allowed,
-            );
+            let (visibility, values) = visible(&app_db, &access)?;
             search_page(
                 &conn,
                 &app_db,
@@ -2330,12 +2340,12 @@ async fn serve(
     let page = match built {
         Ok(Ok(page)) => page,
         Ok(Err(Refuse(reason))) => {
-            tracing::warn!("opds {path}: {reason}; asking Flask");
-            return proxy(state, method, headers).await;
+            tracing::error!("opds {path}: {reason}");
+            return plain::internal_error();
         }
         Err(error) => {
             tracing::error!("opds {path}: task failed: {error}");
-            return proxy(state, method, headers).await;
+            return plain::internal_error();
         }
     };
     // `request.full_path`: the path, a `?` and the raw query (a `?` even when the query is empty).
@@ -2352,7 +2362,7 @@ async fn serve(
     }
     match render(&ctx, &feed, &page, &self_href) {
         Some(body) => atom_response(body),
-        None => proxy(state, method, headers).await,
+        None => plain::internal_error(),
     }
 }
 
@@ -2462,17 +2472,15 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
 async fn search_redirect(
     State(state): State<Arc<AppState>>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, uri, method, headers, Feed::Search(String::new())).await
+    serve(state, uri, headers, Feed::Search(String::new())).await
 }
 
 async fn search_feed(
     State(state): State<Arc<AppState>>,
     Path(query): Path<String>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
     // Flask decodes `RAW_URI` after `/opds/search/` with `unquote_plus` (a `+` is a space) and strips it.
@@ -2481,7 +2489,7 @@ async fn search_feed(
     let term = raw
         .split_once("/opds/search/")
         .map_or_else(String::new, |(_, rest)| rest.to_owned());
-    serve(state, uri, method, headers, Feed::Search(term)).await
+    serve(state, uri, headers, Feed::Search(term)).await
 }
 
 /// `urllib.parse.unquote_plus`: `%XX` first, then `+` as a space.

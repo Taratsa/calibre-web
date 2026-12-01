@@ -67,7 +67,6 @@ fn fixture() -> (TempDir, axum::Router) {
     .unwrap();
 
     let mut state = AppState::new(app_db, 1);
-    state.proxy_url = "http://127.0.0.1:1".into();
     state.umami_url = None;
     (dir, router(Arc::new(state)))
 }
@@ -161,31 +160,43 @@ async fn head_ranges_and_conditionals() {
     assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
 }
 
-/// Flask is down in the fixture, so a request Rust hands over answers 502 and never carries file bytes.
+/// Unsupported formats, missing files/books, and identity headers are answered without a Flask hop.
 #[tokio::test]
-async fn everything_else_goes_to_flask() {
+async fn unsupported_and_odd_requests_are_plain_answers() {
     let (_dir, app) = fixture();
-    for (method, uri, extra) in [
-        (Method::GET, "/show/7/txt", vec![]),
-        (Method::GET, "/show/7/epub", vec![]),
-        (Method::GET, "/show/8/pdf", vec![]),
-        (Method::GET, "/show/07x/pdf", vec![]),
-        (Method::GET, "/show/7/PDF", vec![]),
+    for (method, uri, extra, expected) in [
+        (Method::GET, "/show/7/txt", vec![], StatusCode::NOT_FOUND),
+        (Method::GET, "/show/7/epub", vec![], StatusCode::NOT_FOUND),
+        (Method::GET, "/show/8/pdf", vec![], StatusCode::NOT_FOUND),
+        (Method::GET, "/show/07x/pdf", vec![], StatusCode::NOT_FOUND),
+        (Method::GET, "/show/7/mobi", vec![], StatusCode::NOT_FOUND),
         (
             Method::GET,
             "/show/7/pdf",
             vec![(header::COOKIE, "session=x")],
+            StatusCode::OK,
         ),
         (
             Method::GET,
             "/show/7/pdf",
             vec![(header::AUTHORIZATION, "Basic eA==")],
+            StatusCode::OK,
         ),
-        (Method::POST, "/show/7/pdf", vec![]),
-        (Method::OPTIONS, "/show/7/pdf?x=1", vec![]),
+        (
+            Method::POST,
+            "/show/7/pdf",
+            vec![],
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            Method::OPTIONS,
+            "/show/7/pdf?x=1",
+            vec![],
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
     ] {
         let (status, _, body) = call(&app, method.clone(), uri, &extra).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{method} {uri}");
-        assert!(!body.windows(3).any(|w| w == b"PDF"));
+        assert_eq!(status, expected, "{method} {uri}");
+        assert!(!body.windows(3).any(|w| w == b"PDF") || expected == StatusCode::OK);
     }
 }

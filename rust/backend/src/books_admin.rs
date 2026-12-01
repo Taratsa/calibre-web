@@ -1,9 +1,10 @@
 //! The plain book manager (`/admin/books`): search the catalogue, page through it and edit one field of a book in
 //! place. A Rust port of `manage_books*` in `cps/editbooks.py`; the saves are `bookedit::save_field`.
 //!
-//! What Rust does not reproduce goes to Flask unchanged: language filters on libraries with a restricted custom column
-//! or searchable custom columns. The listing follows Flask's visibility rules (`common_filters`): allowed/denied tags
-//! and language. Bulk delete and merge are Rust-owned; read/unread remain Flask-owned because they mutate Kobo state.
+//! A library with a restricted custom column or any custom column is answered `501` (`no-store`): the visibility and
+//! search rules over custom-column tables are not modelled (the production library has none). The listing follows
+//! Flask's visibility rules (`common_filters`): allowed/denied tags and language. Bulk delete and merge are
+//! Rust-owned; bulk read/unread are retired (they only mutated per-account and Kobo reading state).
 
 use crate::bookedit::{Env, Field, SaveError};
 use crate::download::escape_html as e;
@@ -258,9 +259,9 @@ pub(crate) fn visibility(access: &settings::Access) -> (String, Vec<String>) {
     (sql, args)
 }
 
-/// Things this port does not model, so the request is left to Flask: a restricted custom column (an extra visibility
-/// rule over custom-column tables) and searchable custom columns (the search would need them too).
-fn needs_flask(app_db: &std::path::Path, metadata: &Connection) -> bool {
+/// Things this port does not model: a restricted custom column (an extra visibility rule over custom-column tables)
+/// and searchable custom columns (the search would need them too).
+fn unmodelled_columns(app_db: &std::path::Path, metadata: &Connection) -> bool {
     let restricted = settings::open_read_only(app_db)
         .and_then(|conn| {
             conn.query_row(
@@ -671,44 +672,67 @@ fn html(body: String, status: StatusCode) -> Response {
     page(body, status)
 }
 
-/// Run a read on the catalogue, off the async threads. `None` means "let Flask answer" (a shape this port does not
-/// model, or a database error).
+/// Why a catalogue read gave no answer.
+pub(crate) enum ReadFailure {
+    /// The library has a restricted or a custom column, which this manager does not model.
+    Unsupported,
+    /// The database could not be read.
+    Failed,
+}
+
+impl ReadFailure {
+    pub(crate) fn response(&self) -> Response {
+        let (status, text) = match self {
+            Self::Unsupported => (
+                StatusCode::NOT_IMPLEMENTED,
+                "The book manager does not support libraries with custom columns\n",
+            ),
+            Self::Failed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The catalogue could not be read\n",
+            ),
+        };
+        let mut response = (status, text).into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        headers.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        response
+    }
+}
+
+/// Run a read on the catalogue, off the async threads.
 async fn read<T: Send + 'static>(
     state: &Arc<AppState>,
     editor: &Editor,
     job: impl FnOnce(&Connection, &settings::Settings) -> rusqlite::Result<T> + Send + 'static,
-) -> Option<T> {
+) -> Result<T, ReadFailure> {
     let settings = editor.settings.clone();
     let app_db = state.app_db.clone();
     tokio::task::spawn_blocking(move || {
-        let conn = read_connection(&settings).ok()?;
-        if needs_flask(&app_db, &conn) {
-            return None;
+        let conn = read_connection(&settings).map_err(|_| ReadFailure::Failed)?;
+        if unmodelled_columns(&app_db, &conn) {
+            return Err(ReadFailure::Unsupported);
         }
-        job(&conn, &settings).ok()
+        job(&conn, &settings).map_err(|_| ReadFailure::Failed)
     })
     .await
-    .ok()
-    .flatten()
+    .map_err(|_| ReadFailure::Failed)?
 }
 
-async fn to_flask(
-    state: &Arc<AppState>,
-    uri: &axum::http::Uri,
-    method: axum::http::Method,
-    headers: HeaderMap,
-    body: Vec<u8>,
-) -> Response {
-    let path = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), |p| p.as_str().to_owned());
-    crate::proxy::fallback_with_body(state.clone(), &path, method, headers, body).await
+/// `Err` carries the 501 for a library the manager does not model, for the callers that read the catalogue themselves.
+pub(crate) async fn supported(state: &Arc<AppState>, editor: &Editor) -> Result<(), ReadFailure> {
+    read(state, editor, |_, _| Ok(())).await
 }
 
 async fn manage(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let editor = match editor(&state, &headers, "/admin/books").await {
@@ -730,8 +754,9 @@ async fn manage(
         Ok((found, rows))
     })
     .await;
-    let Some((found, rows)) = result else {
-        return to_flask(&state, &uri, axum::http::Method::GET, headers, Vec::new()).await;
+    let (found, rows) = match result {
+        Ok(found) => found,
+        Err(failure) => return failure.response(),
     };
     let csrf = csrf_value(&editor, &headers);
     let table = rows_html(locale, &q, &found, &rows);
@@ -757,7 +782,6 @@ async fn manage(
 async fn rows(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let editor = match editor(&state, &headers, "/admin/books").await {
@@ -779,13 +803,17 @@ async fn rows(
     })
     .await;
     match result {
-        Some((found, rows)) => html(rows_html(locale, &q, &found, &rows), StatusCode::OK),
-        None => to_flask(&state, &uri, axum::http::Method::GET, headers, Vec::new()).await,
+        Ok((found, rows)) => html(rows_html(locale, &q, &found, &rows), StatusCode::OK),
+        Err(failure) => failure.response(),
     }
 }
 
 /// The book the account may see (`_managed_book`), else the 404 Flask gives.
-async fn visible_book(state: &Arc<AppState>, editor: &Editor, id: i64) -> Result<bool, ()> {
+async fn visible_book(
+    state: &Arc<AppState>,
+    editor: &Editor,
+    id: i64,
+) -> Result<bool, ReadFailure> {
     let access = editor.access.clone();
     read(state, editor, move |conn, _| {
         let (visible, args) = visibility(&access);
@@ -799,7 +827,6 @@ async fn visible_book(state: &Arc<AppState>, editor: &Editor, id: i64) -> Result
         .map(|n| n > 0)
     })
     .await
-    .ok_or(())
 }
 
 fn not_found() -> Response {
@@ -815,7 +842,7 @@ async fn cell_response(
     field: Field,
     edit: bool,
     value: Option<(String, String)>,
-) -> Option<Response> {
+) -> Result<Response, ReadFailure> {
     let user_locale = editor.user_locale.clone();
     let locale = editor.locale;
     let text_value = read(state, editor, move |conn, _| {
@@ -830,13 +857,12 @@ async fn cell_response(
     } else {
         cell_html(locale, id, field, &text_value)
     };
-    Some(html(body, StatusCode::OK))
+    Ok(html(body, StatusCode::OK))
 }
 
 async fn cell_common(
     state: Arc<AppState>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
     id: i64,
     field: String,
     edit: bool,
@@ -851,38 +877,33 @@ async fn cell_common(
     match visible_book(&state, &editor, id).await {
         Ok(true) => {}
         Ok(false) => return not_found(),
-        Err(()) => {
-            return to_flask(&state, &uri, axum::http::Method::GET, headers, Vec::new()).await;
-        }
+        Err(failure) => return failure.response(),
     }
     match cell_response(&state, &editor, id, field, edit, None).await {
-        Some(response) => response,
-        None => to_flask(&state, &uri, axum::http::Method::GET, headers, Vec::new()).await,
+        Ok(response) => response,
+        Err(failure) => failure.response(),
     }
 }
 
 async fn cell(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
     Path((id, field)): Path<(i64, String)>,
 ) -> Response {
-    cell_common(state, headers, uri, id, field, false).await
+    cell_common(state, headers, id, field, false).await
 }
 
 async fn cell_edit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
     Path((id, field)): Path<(i64, String)>,
 ) -> Response {
-    cell_common(state, headers, uri, id, field, true).await
+    cell_common(state, headers, id, field, true).await
 }
 
 async fn save(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    uri: axum::http::Uri,
     Path((id, field)): Path<(i64, String)>,
     body: Bytes,
 ) -> Response {
@@ -910,16 +931,7 @@ async fn save(
     match visible_book(&state, &editor, id).await {
         Ok(true) => {}
         Ok(false) => return not_found(),
-        Err(()) => {
-            return to_flask(
-                &state,
-                &uri,
-                axum::http::Method::POST,
-                headers,
-                body.to_vec(),
-            )
-            .await;
-        }
+        Err(failure) => return failure.response(),
     }
     let value = form
         .iter()
@@ -930,14 +942,13 @@ async fn save(
     match outcome {
         Ok(()) => {
             audit_edit(&state, &editor, &headers, field, &[id]).await;
-            match cell_response(&state, &editor, id, field, false, None).await {
-                Some(response) => response,
-                None => to_flask(&state, &uri, axum::http::Method::GET, headers, Vec::new()).await,
-            }
+            cell_response(&state, &editor, id, field, false, None)
+                .await
+                .unwrap_or_else(|failure| failure.response())
         }
         Err(message) => cell_response(&state, &editor, id, field, true, Some((value, message)))
             .await
-            .unwrap_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "error").into_response()),
+            .unwrap_or_else(|failure| failure.response()),
     }
 }
 

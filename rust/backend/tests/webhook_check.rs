@@ -118,7 +118,6 @@ fn fixture() -> Fixture {
     {
         let state = Arc::get_mut(&mut state).unwrap();
         state.secret_key_override = Some(KEY.to_vec());
-        state.proxy_url = "http://127.0.0.1:1".into();
         state.umami_url = None;
     }
     Fixture {

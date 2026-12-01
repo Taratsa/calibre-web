@@ -1,11 +1,10 @@
-//! The guest-accessible PDF viewer shell (`GET /read/<id>/pdf`). A request that carries any cookie or credential
-//! stays on Flask: the session holds revocable identity, per-user archive state and the permissions PDF.js renders
-//! into its toolbar. Rust renders only the page Flask would give an anonymous visitor when guest browsing is on.
+//! The guest-accessible PDF viewer shell (`GET /read/<id>/pdf`) and the EPUB reader dispatch.
+//! These shells render only the public reader pages; every case that cannot be answered here gets a plain response.
 
-use crate::{AppState, library, locale, proxy, signing};
+use crate::{AppState, library, locale, plain, signing};
 use axum::Router;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use std::sync::Arc;
@@ -13,7 +12,7 @@ use std::sync::Arc;
 const ROLE_DOWNLOAD: i64 = 1 << 1;
 const ROLE_VIEWER: i64 = 1 << 8;
 
-const TEMPLATE: &str = include_str!("../../../cps/templates/readpdf.html");
+const TEMPLATE: &str = include_str!("templates/readpdf.html");
 const GOOGLE_BLOCK: &str = "    {% if g.google_site_verification|length > 0 %}\n      <meta name=\"google-site-verification\" content=\"{{g.google_site_verification}}\">\n    {% endif %}\n";
 // no trailing newline: the template's own newline after the include stays
 const UMAMI_BLOCK: &str = "    {% set umami_event = 'pdf-read' %}{% set umami_book_id = pdffile %}{% set umami_format = 'pdf' %}\n    {% include 'umami_reader.html' %}";
@@ -21,8 +20,6 @@ const DOWNLOAD_OPEN: &str = "{% if current_user.role_download() %}\n";
 const DOWNLOAD_CLOSE: &str = "{% endif %}\n";
 
 pub fn routes() -> Router<Arc<AppState>> {
-    // Every `/read/<id>/<format>` and its trailing-slash/unknown shapes reach one handler, which answers only the exact
-    // guest PDF page and proxies the rest unchanged, so the route table here cannot make a Flask URL a bare 404.
     Router::new()
         .route("/read/{book_id}/{format}", get(pdf_reader))
         .route("/read/{book_id}/{format}/", get(pdf_reader))
@@ -32,86 +29,93 @@ async fn pdf_reader(
     State(state): State<Arc<AppState>>,
     Path((book_id, format)): Path<(String, String)>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let path = uri
-        .0
-        .path_and_query()
-        .map_or_else(|| uri.0.path().to_owned(), |v| v.as_str().to_owned());
-    // Flask's `<int:book_id>` converter accepts only ASCII digits, and the format is matched exactly (`pdf`).
-    let plain_digits = !book_id.is_empty() && book_id.bytes().all(|b| b.is_ascii_digit());
+    let path = uri.0.path_and_query().map_or_else(
+        || uri.0.path().to_owned(),
+        |value| value.as_str().to_owned(),
+    );
+    // Flask's `<int:book_id>` converter accepts only ASCII digits. A trailing slash is not part of this route.
+    let plain_digits = !book_id.is_empty() && book_id.bytes().all(|byte| byte.is_ascii_digit());
     let parsed = match book_id.parse::<i64>() {
         Ok(id) if plain_digits && !uri.0.path().ends_with('/') => id,
-        _ => return proxy::fallback_reconstructed(state, &path, method, headers).await,
+        _ => return plain::not_found(),
     };
-    // The other reader shell this service owns: `read.html` for an anonymous visitor (see `epub_page`).
+    // The EPUB shell is owned by `epub_page`; a missing response is its explicit not-found boundary.
     if format == "epub" {
-        if let Some(response) = crate::epub_page::render(&state, parsed, &format, &headers).await {
-            return response;
-        }
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
+        return crate::epub_page::render(&state, parsed, &format, &headers)
+            .await
+            .unwrap_or_else(plain::not_found);
     }
-    let book_id = match (format.as_str(), parsed) {
-        ("pdf", id) => id,
-        _ => return proxy::fallback_reconstructed(state, &path, method, headers).await,
-    };
+    if format != "pdf" {
+        return plain::not_found();
+    }
+    let book_id = parsed;
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("PDF reader settings unavailable: {error}");
-            return proxy::fallback_reconstructed(state, &path, method, headers).await;
+            return plain::internal_error();
         }
     };
-
-    // Identity, reverse-proxy login, custom-column ACLs and Google Drive stay in Flask.
-    if headers.contains_key(header::COOKIE)
-        || headers.contains_key(header::AUTHORIZATION)
-        || settings.reverse_proxy_login
-        || settings.restricted_column != 0
-        || settings.use_google_drive
-        || !settings.anonymous_browse
+    if settings.reverse_proxy_login || settings.restricted_column != 0 || settings.use_google_drive
     {
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
+        return plain::not_supported("This library setting is not supported\n");
     }
-
-    // The guest's role and filters decide what this page may show, so they are read fresh, not from the 1 s cache.
-    let app_db = state.app_db.clone();
-    let guest =
-        tokio::task::spawn_blocking(move || crate::settings::load_guest_access(&app_db)).await;
-    let guest = match guest {
-        Ok(Ok(guest)) => guest,
-        Ok(Err(error)) => {
-            tracing::error!("PDF reader guest settings unavailable: {error}");
-            return proxy::fallback_reconstructed(state, &path, method, headers).await;
-        }
-        Err(error) => {
-            tracing::error!("PDF reader guest settings task failed: {error}");
-            return proxy::fallback_reconstructed(state, &path, method, headers).await;
-        }
+    // Reuse Flask's login_required gate. Identity itself is resolved below so an invalid cookie remains anonymous.
+    if let Err(response) = crate::legacy::gate(&state, &headers, &path).await {
+        return *response;
+    }
+    let Some((access, _signed_in)) = crate::download::identity(&state, &settings, &headers).await
+    else {
+        return plain::internal_error();
     };
-    // `get_filtered_book` also hides the guest's archived books, which the query below does not model.
-    if guest.role & ROLE_VIEWER == 0 || guest.has_archived {
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
+    if access.role & ROLE_VIEWER == 0 {
+        return plain::not_found();
     }
-    let guest_role = guest.role;
-
-    let metadata_db = settings.metadata_db();
-    let found = tokio::task::spawn_blocking(move || {
-        library::find_visible_pdf_reader_book(
-            &metadata_db,
-            book_id,
-            &guest.language,
-            &guest.denied,
-            &guest.allowed,
+    // Flask's common_filters excludes only the archived book for the current identity, not every book when any archive row exists.
+    let app_db = state.app_db.clone();
+    let identity_id = access.id;
+    let archived = tokio::task::spawn_blocking(move || {
+        let conn = crate::settings::open_read_only(&app_db)?;
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM archived_book WHERE user_id = ?1 AND book_id = ?2 AND is_archived)",
+            [identity_id, book_id],
+            |row| row.get::<_, i64>(0),
         )
     })
     .await;
-    // A hidden or missing book is a flash message and a redirect in Flask, and so is any database error here.
+    match archived {
+        Ok(Ok(value)) if value != 0 => return plain::not_found(),
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::error!("PDF reader archive query failed: {error}");
+            return plain::internal_error();
+        }
+        Err(error) => {
+            tracing::error!("PDF reader archive task failed: {error}");
+            return plain::internal_error();
+        }
+    }
+    let guest_role = access.role;
+    let language = access.language;
+    let denied = access.denied;
+    let allowed = access.allowed;
+    let metadata_db = settings.metadata_db();
+    let found = tokio::task::spawn_blocking(move || {
+        library::find_visible_pdf_reader_book(&metadata_db, book_id, &language, &denied, &allowed)
+    })
+    .await;
     let book = match found {
         Ok(Ok(Some(book))) => book,
-        Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {
-            return proxy::fallback_reconstructed(state, &path, method, headers).await;
+        Ok(Ok(None)) => return plain::not_found(),
+        Ok(Err(error)) => {
+            tracing::error!("PDF reader metadata query failed: {error}");
+            return plain::internal_error();
+        }
+        Err(error) => {
+            tracing::error!("PDF reader metadata task failed: {error}");
+            return plain::internal_error();
         }
     };
 
@@ -126,14 +130,14 @@ async fn pdf_reader(
         // No PDF format: Flask points the viewer at `/show`, whose own 404 the reader then shows.
         _ => format!("/show/{book_id}/pdf"),
     };
-    let Some(label) = locale::pdf_reader_label(
+    // An unmodelled header shape negotiates to the generated English catalog rather than going to Flask.
+    let label = locale::pdf_reader_label(
         headers
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|value| value.to_str().ok()),
-    ) else {
-        // A header shape the generated table cannot answer exactly: let Flask choose the translation.
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
-    };
+    )
+    .or_else(|| locale::pdf_reader_label(Some("en")))
+    .unwrap_or("PDF Reader");
     // Jinja (no trim_blocks) keeps the whitespace around a block tag: the tag becomes empty but its indentation and
     // newline stay. A false `if` leaves the text before the tag and the newline after `endif`.
     let verification = std::env::var("GOOGLE_SITE_VERIFICATION").unwrap_or_default();
@@ -162,7 +166,7 @@ async fn pdf_reader(
     };
     if page.contains("{{") || page.contains("{%") {
         tracing::error!("unresolved Jinja markup in the PDF reader template");
-        return proxy::fallback_reconstructed(state, &path, method, headers).await;
+        return plain::internal_error();
     }
 
     let mut response = (StatusCode::OK, page).into_response();

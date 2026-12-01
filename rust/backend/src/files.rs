@@ -3,6 +3,7 @@
 //!
 //! The signature is the authorization, so the response is the same for everyone and never counts a download.
 
+use crate::plain;
 use crate::{AppState, export, filename, library, mime, signing};
 use axum::Router;
 use axum::body::Body;
@@ -84,15 +85,30 @@ fn server_error(message: &str) -> Response {
         .into_response()
 }
 
-/// The 404 (unknown book, bad signature, missing file) and error pages are Flask's rendered HTML (title, language,
-/// `Vary: Cookie`, no-store headers), so those requests go to Flask instead of getting a bare Rust body.
-async fn to_flask(
-    state: Arc<AppState>,
-    path_and_query: &str,
-    method: axum::http::Method,
-    headers: HeaderMap,
-) -> Response {
-    crate::proxy::fallback_reconstructed(state, path_and_query, method, headers).await
+/// Every export lock wait ran out: the stored file would be different bytes under a URL the CDN keeps for a year, so
+/// the client is told to retry instead.
+fn export_busy() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (header::RETRY_AFTER, "5"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        "Service Unavailable\n",
+    )
+        .into_response()
+}
+
+/// `416` for an unsatisfiable Range, naming the file size.
+fn range_not_satisfiable(size: u64) -> Response {
+    let mut response =
+        (StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable\n").into_response();
+    let out = response.headers_mut();
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
+        out.insert(header::CONTENT_RANGE, value);
+    }
+    response
 }
 
 async fn serve_inner(
@@ -104,11 +120,6 @@ async fn serve_inner(
     headers: HeaderMap,
     request: Request<Body>,
 ) -> Response {
-    let path_and_query = request.uri().path_and_query().map_or_else(
-        || request.uri().path().to_owned(),
-        |v| v.as_str().to_owned(),
-    );
-    let method = request.method().clone();
     // `book_format.split(".")[0]`
     let book_format = book_format.split('.').next().unwrap_or("").to_owned();
     let settings = match state.settings().await {
@@ -122,7 +133,15 @@ async fn serve_inner(
         &version,
         &sig,
     ) {
-        return to_flask(state, &path_and_query, method, headers).await;
+        return (
+            StatusCode::FOUND,
+            [(
+                header::LOCATION,
+                format!("/download/{book_id}/{book_format}"),
+            )],
+            "",
+        )
+            .into_response();
     }
 
     let metadata_db = settings.metadata_db();
@@ -133,7 +152,7 @@ async fn serve_inner(
     .await;
     let record = match found {
         Ok(Ok(Some(record))) => record,
-        Ok(Ok(None)) => return to_flask(state, &path_and_query, method, headers).await,
+        Ok(Ok(None)) => return plain::not_found(),
         Ok(Err(error)) => return server_error(&format!("metadata.db query failed: {error}")),
         Err(error) => return server_error(&format!("lookup task failed: {error}")),
     };
@@ -158,12 +177,7 @@ async fn serve_inner(
     }
 
     if settings.use_google_drive {
-        // Google Drive libraries are not served from Rust; Caddy must keep them on Flask.
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            "Google Drive libraries are served by Flask",
-        )
-            .into_response();
+        return plain::not_supported("Google Drive libraries are not supported\n");
     }
     let disk = settings
         .book_path()
@@ -171,7 +185,7 @@ async fn serve_inner(
         .join(format!("{}.{book_format}", record.name));
     if !disk.is_file() {
         tracing::error!("File not found: {}", disk.display());
-        return to_flask(state, &path_and_query, method, headers).await;
+        return plain::not_found();
     }
 
     // Embedded metadata: the file is re-exported with the book's current metadata written in.
@@ -199,22 +213,18 @@ async fn serve_inner(
                     path = file.path.clone();
                     staged = Some(file);
                 }
-                // Another calibre process holds the library: the stored file would be different bytes under a URL the
-                // CDN keeps for a year, so Flask (which queues its own exports) answers this one.
+                // Another calibre process holds the library for every retry: never serve the stored file under a
+                // signed URL.
                 export::Outcome::Busy => {
                     drop(permit);
-                    return to_flask(state, &path_and_query, method, headers).await;
+                    return export_busy();
                 }
-                // Flask serves the stored file when the export fails for any other reason.
+                // The stored file is served when the export fails for any other reason.
                 export::Outcome::Failed => {}
             }
         }
     } else if book_format == "kepub" && settings.embed_metadata && settings.kepubify_configured {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            "kepub with embedded metadata is served by Flask",
-        )
-            .into_response();
+        return plain::not_supported("kepub with embedded metadata is not supported\n");
     }
 
     let host = headers
@@ -237,6 +247,7 @@ async fn serve_inner(
         )
     });
 
+    let size = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
     let mut response = match ServeFile::new(&path).oneshot(request).await {
         Ok(response) => response.map(Body::new),
         Err(error) => match error {},
@@ -245,9 +256,14 @@ async fn serve_inner(
     if let Some(staged) = staged {
         staged.remove();
     }
-    // An error from the file service (416 for an unsatisfiable Range) is Flask's rendered error page, not a bare one.
+    if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        return range_not_satisfiable(size);
+    }
     if response.status().is_client_error() || response.status().is_server_error() {
-        return to_flask(state, &path_and_query, method, headers).await;
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
     }
 
     let status = response.status();

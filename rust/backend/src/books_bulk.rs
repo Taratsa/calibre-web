@@ -1,12 +1,14 @@
 //! Bulk actions of the book manager, ported from `cps/editbooks.py`.
 //!
-//! Rust handles archive/unarchive, set, delete and merge. Read/unread remain Flask-owned because they mutate Kobo
-//! reading-state tables. Set, delete and merge require confirmation; merge copies only missing formats, then deletes
-//! each source through the shared delete path.
+//! Rust handles archive/unarchive, set, delete and merge. Read/unread are retired (400, like any unknown action): they
+//! only wrote per-account read state and Kobo reading state, neither of which this public build keeps, and the bar no
+//! longer offers them. A library with custom columns is answered 501 (see `books_admin`). Set, delete and merge
+//! require confirmation; merge copies only missing formats, then deletes each source through the shared delete path.
 
 use crate::bookedit::Field;
 use crate::books_admin::{
-    Editor, audit_edit, editor, field_label, read_connection, run_save, text, visibility,
+    Editor, ReadFailure, audit_edit, editor, field_label, read_connection, run_save, supported,
+    text, visibility,
 };
 use crate::download::escape_html as e;
 use crate::twofa::{client_ip, csrf_ok, now, page, parse_form};
@@ -28,14 +30,9 @@ const SET_FIELDS: [Field; 5] = [
     Field::Languages,
 ];
 
-/// The bar above the table: ticked-row counter, direct actions, the set-a-field form and the Flask-owned actions.
+/// The bar above the table: ticked-row counter, direct actions, and the set-a-field form.
 pub fn bar(locale: &str, can_delete: bool) -> String {
-    let direct: String = [
-        ("archive", "archive"),
-        ("unarchive", "unarchive"),
-        ("read", "read"),
-        ("unread", "unread"),
-    ]
+    let direct: String = [("archive", "archive"), ("unarchive", "unarchive")]
     .iter()
     .map(|(action, key)| {
         format!(
@@ -122,7 +119,12 @@ fn value_of<'a>(form: &'a [(String, String)], name: &str) -> &'a str {
 }
 
 /// The posted books this account may see, in the order posted, with titles; `skipped` counts the rest.
-async fn selection(editor: &Editor, ids: Vec<i64>) -> Option<(Vec<(i64, String)>, usize)> {
+async fn selection(
+    state: &Arc<AppState>,
+    editor: &Editor,
+    ids: Vec<i64>,
+) -> Result<(Vec<(i64, String)>, usize), ReadFailure> {
+    supported(state, editor).await?;
     let access = editor.access.clone();
     let settings = editor.settings.clone();
     let asked = ids.len();
@@ -150,20 +152,10 @@ async fn selection(editor: &Editor, ids: Vec<i64>) -> Option<(Vec<(i64, String)>
     })
     .await
     .ok()
-    .flatten()?;
+    .flatten()
+    .ok_or(ReadFailure::Failed)?;
     let skipped = asked - found.len();
-    Some((found, skipped))
-}
-
-async fn flask(state: &Arc<AppState>, path: &str, headers: HeaderMap, body: Bytes) -> Response {
-    crate::proxy::fallback_with_body(
-        state.clone(),
-        path,
-        axum::http::Method::POST,
-        headers,
-        body.to_vec(),
-    )
-    .await
+    Ok((found, skipped))
 }
 
 pub async fn preview(
@@ -177,23 +169,27 @@ pub async fn preview(
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
     let action = value_of(&form, "action").to_owned();
-    if action == "delete" {
-        return flask(&state, "/admin/books/bulk/preview", headers, body).await;
-    }
-    if !matches!(action.as_str(), "set" | "merge") {
+    if !matches!(action.as_str(), "set" | "merge" | "delete") {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let l = editor.locale;
-    let Some((books, skipped)) = selection(&editor, ids_of(&form)).await else {
-        return flask(&state, "/admin/books/bulk/preview", headers, body).await;
+    let (books, skipped) = match selection(&state, &editor, ids_of(&form)).await {
+        Ok(found) => found,
+        Err(failure) => return failure.response(),
     };
     if books.is_empty() {
         return message(l, "error", select_one(l));
     }
+    if matches!(action.as_str(), "merge" | "delete") && !editor.can_delete() {
+        return message(l, "error", missing_delete_permission(l));
+    }
+    if action == "delete" {
+        return page(
+            delete_confirm_html(&editor, &books, skipped),
+            StatusCode::OK,
+        );
+    }
     if action == "merge" {
-        if !editor.can_delete() {
-            return message(l, "error", missing_delete_permission(l));
-        }
         if books.len() < 2 {
             return message(l, "error", select_two(l));
         }
@@ -335,6 +331,66 @@ fn merge_gdrive(locale: &str) -> &'static str {
     }
 }
 
+fn delete_confirm_html(editor: &Editor, books: &[(i64, String)], skipped: usize) -> String {
+    let l = editor.locale;
+    let english = l.starts_with("en");
+    let ids: String = books
+        .iter()
+        .map(|(id, _)| format!("<input type=\"hidden\" name=\"ids\" value=\"{id}\">"))
+        .collect();
+    let shown: String = books
+        .iter()
+        .take(SHOWN)
+        .map(|(id, title)| format!("<li>#{id} {}</li>", e(title)))
+        .collect();
+    let more = books.len().saturating_sub(SHOWN);
+    let more = if more > 0 {
+        format!(
+            "<li class=\"plain-muted\">{}</li>",
+            e(&if english {
+                format!("… and {more} more")
+            } else {
+                format!("… dan {more} lainnya")
+            })
+        )
+    } else {
+        String::new()
+    };
+    let skipped = if skipped > 0 {
+        format!(
+            "<p class=\"plain-muted\">{}</p>",
+            e(&if english {
+                format!("{skipped} selected books are not available and were left out.")
+            } else {
+                format!("{skipped} buku terpilih tidak tersedia dan dilewati.")
+            })
+        )
+    } else {
+        String::new()
+    };
+    let question = if english {
+        format!(
+            "Delete {} books and their files? This cannot be undone.",
+            books.len()
+        )
+    } else {
+        format!(
+            "Hapus {} buku beserta berkasnya? Tindakan ini tidak dapat dibatalkan.",
+            books.len()
+        )
+    };
+    format!(
+        "<form class=\"flash flash-warning\" hx-post=\"/admin/books/bulk/run\" hx-target=\"#bulk-result\" hx-swap=\"innerHTML\" hx-disabled-elt=\"find button\">\n  \
+         <input type=\"hidden\" name=\"action\" value=\"delete\">\n  <input type=\"hidden\" name=\"confirm\" value=\"yes\">\n  {ids}\n  \
+         <p><strong>{question}</strong></p>\n  <ul>{shown}{more}</ul>\n  {skipped}\n  \
+         <div class=\"plain-actions\">\n    <button type=\"submit\" class=\"plain-danger\">{delete}</button>\n    \
+         <button type=\"button\" onclick=\"this.closest('form').remove()\">{cancel}</button>\n  </div>\n</form>",
+        question = e(&question),
+        delete = e(text(l, "delete")),
+        cancel = e(text(l, "cancel")),
+    )
+}
+
 async fn merge_confirm_html(editor: &Editor, books: &[(i64, String)], skipped: usize) -> String {
     let locale = editor.locale;
     let english = locale.starts_with("en");
@@ -415,10 +471,6 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
     let action = value_of(&form, "action").to_owned();
-    // Kobo reading state is still Flask-owned. Delete and merge use the Rust catalogue/app.db cleanup paths.
-    if matches!(action.as_str(), "read" | "unread") {
-        return flask(&state, "/admin/books/bulk/run", headers, body).await;
-    }
     if !matches!(
         action.as_str(),
         "archive" | "unarchive" | "set" | "delete" | "merge"
@@ -451,8 +503,9 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
             },
         );
     }
-    let Some((books, skipped)) = selection(&editor, ids_of(&form)).await else {
-        return flask(&state, "/admin/books/bulk/run", headers, body).await;
+    let (books, skipped) = match selection(&state, &editor, ids_of(&form)).await {
+        Ok(found) => found,
+        Err(failure) => return failure.response(),
     };
     if books.is_empty() {
         return message(l, "error", select_one(l));

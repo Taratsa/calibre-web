@@ -2,11 +2,13 @@
 //!
 //! This is deliberately separate from [`crate::upload_admin`], which creates new books.  The editor form has a
 //! different contract: it receives `book_id`, uses Calibre's existing file stem, and writes one `data` row without
-//! replacing a format already in the catalogue.  Requests for formats or storage backends this port does not model are
-//! sent to Flask with their original multipart body.
+//! replacing a format already in the catalogue.  Requests this port does not model are answered here: a file that is
+//! not a PDF or EPUB is `415`, a Google Drive library is `501`, and the `btn-upload` (new book) field of Flask's same
+//! route is retired with `410` because the supported path is `POST /upload/books` ([`crate::upload_admin`]), which
+//! every upload control on the pages posts to.
 
 use crate::webhook_upload::{failure, json_response};
-use crate::{AppState, authdb, authors, bookedit, proxy, session, settings, twofa};
+use crate::{AppState, authdb, authors, bookedit, session, settings, twofa};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, State};
@@ -21,8 +23,7 @@ use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 
 const ROLE_UPLOAD: i64 = 1 << 2;
-/// Keep this in line with the other upload endpoint.  The body is retained only so an unsupported request can be
-/// forwarded byte-for-byte to Flask; supported files are spooled to the temporary filesystem before the DB write.
+/// Keep this in line with the other upload endpoint.  Files are spooled to the temporary filesystem before the DB write.
 const MAX_BODY: usize = 500 * 1024 * 1024;
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -41,6 +42,18 @@ struct ParsedForm {
     book_id: Option<i64>,
     csrf_token: Option<String>,
     files: Vec<Uploaded>,
+}
+
+/// The marker `parse_form` returns when the form carries the new-book field.
+const NEW_BOOK_FIELD: &str = "new-book upload";
+
+/// `btn-upload` on `/upload` created a book in Flask. The Upload button posts to `/upload/books` instead, so this
+/// spelling is retired rather than reimplemented a second time.
+fn retired_new_book() -> Response {
+    failure(
+        StatusCode::GONE,
+        "New books are uploaded with POST /upload/books",
+    )
 }
 
 fn csrf_failure() -> Response {
@@ -88,7 +101,7 @@ fn remove_temporaries(files: &[Uploaded]) {
     }
 }
 
-/// Parse the form while retaining the original body in the caller for a possible Flask fallback.
+/// Parse the form, spooling every file to a temporary path.
 async fn parse_form(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -139,8 +152,7 @@ async fn parse_form(
                     .rsplit_once('.')
                     .map(|(_, extension)| extension.to_lowercase())
                     .unwrap_or_default();
-                // We spool before deciding whether to proxy: this lets us validate the CSRF form field in exactly the
-                // same way for both the Rust-owned and Flask-owned formats, while the original body remains available.
+                // Spool first: the CSRF form field may follow the file, and the check runs once the form is read.
                 let temporary = temporary_path(&extension);
                 let size = match spool(&mut field, &temporary).await {
                     Ok(size) => size,
@@ -164,7 +176,7 @@ async fn parse_form(
                     .is_some()
                 {}
                 remove_temporaries(&parsed.files);
-                return Err("new-book upload".to_owned());
+                return Err(NEW_BOOK_FIELD.to_owned());
             }
             _ => {
                 // Drain unknown fields so multipart parsing can continue.
@@ -207,18 +219,9 @@ async fn upload(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
         }
     }
 
-    let parsed = match parse_form(&state, &headers, body.clone()).await {
+    let parsed = match parse_form(&state, &headers, body).await {
         Ok(parsed) => parsed,
-        Err(error) if error == "new-book upload" => {
-            return proxy::fallback_with_body(
-                state,
-                "/upload",
-                Method::POST,
-                headers,
-                body.to_vec(),
-            )
-            .await;
-        }
+        Err(error) if error == NEW_BOOK_FIELD => return retired_new_book(),
         Err(error) => return failure(StatusCode::BAD_REQUEST, error),
     };
     if header_token.is_none() {
@@ -233,17 +236,24 @@ async fn upload(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
         }
     }
 
-    // Flask remains the source of truth for Google Drive and conversion/format types outside this port.  Do this after
-    // auth and CSRF so the Rust endpoint never turns an unauthenticated request into an unaudited proxy request.
-    let unsupported = settings.use_google_drive
-        || parsed
-            .files
-            .iter()
-            .any(|file| !matches!(file.extension.as_str(), "pdf" | "epub"));
-    if unsupported {
+    // Done after auth and CSRF, so an unauthenticated request learns nothing about the library's configuration.
+    if settings.use_google_drive {
         remove_temporaries(&parsed.files);
-        return proxy::fallback_with_body(state, "/upload", Method::POST, headers, body.to_vec())
-            .await;
+        return failure(
+            StatusCode::NOT_IMPLEMENTED,
+            "Google Drive libraries are not supported",
+        );
+    }
+    if parsed
+        .files
+        .iter()
+        .any(|file| !matches!(file.extension.as_str(), "pdf" | "epub"))
+    {
+        remove_temporaries(&parsed.files);
+        return failure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Only PDF and EPUB files are allowed",
+        );
     }
     let Some(book_id) = parsed.book_id else {
         remove_temporaries(&parsed.files);

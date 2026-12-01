@@ -1,13 +1,13 @@
 //! `/me`: the signed-in user's local profile.
 //!
-//! LDAP/OAuth, reverse-proxy authentication and Kobo shelf synchronisation remain Flask-owned. The local-login path
-//! uses the same plain form and database fields as `plain_user_edit.html`.
+//! LDAP/OAuth, reverse-proxy authentication and Kobo shelf synchronisation are inactive in this build: a library that
+//! turns one on answers 501 (`no-store`) instead of the profile. The local-login path uses the same plain form and
+//! database fields as `plain_user_edit.html`. Any other method is `405 Method Not Allowed`.
 
 use crate::AppState;
 use crate::auth_page;
 use crate::authdb;
 use crate::password;
-use crate::proxy;
 use crate::session;
 use crate::settings::Settings;
 use crate::twofa::{self, client_ip, csrf_ok, now, page, parse_form, redirect};
@@ -16,45 +16,64 @@ use crate::users_admin;
 use crate::users_db::{self, EditorSettings, Update, User};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, Method, StatusCode};
-use axum::response::Response;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/me", get(show).post(save).fallback(to_flask))
+    Router::new().route("/me", get(show).post(save).fallback(other_method))
 }
 
-async fn to_flask(
-    State(state): State<Arc<AppState>>,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = uri.0.path_and_query().map_or_else(
-        || uri.0.path().to_owned(),
-        |value| value.as_str().to_owned(),
+/// Flask's `/me` accepts GET (and HEAD/OPTIONS) and POST only.
+async fn other_method() -> Response {
+    let mut response = (StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n").into_response();
+    response.headers_mut().insert(
+        header::ALLOW,
+        HeaderValue::from_static("GET, HEAD, OPTIONS, POST"),
     );
-    proxy::fallback_with_body(state, &path, method, headers, body.to_vec()).await
+    response
 }
 
-async fn local_profile(state: &Arc<AppState>) -> Option<(Arc<Settings>, EditorSettings)> {
-    let settings = state.settings().await.ok()?;
+/// 501: LDAP/OAuth login, reverse-proxy login or Kobo shelf sync is switched on, and this build serves none of them.
+fn not_supported() -> Response {
+    let mut response = (
+        StatusCode::NOT_IMPLEMENTED,
+        "This library's login or Kobo configuration is not supported by this build\n",
+    )
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// The settings and editor flags of a plain local-login library; `Err` is the 501 for any other kind.
+async fn local_profile(
+    state: &Arc<AppState>,
+) -> Result<(Arc<Settings>, EditorSettings), Box<Response>> {
+    let settings = state.settings().await.map_err(|error| {
+        tracing::error!("profile settings unavailable: {error}");
+        Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response())
+    })?;
     if settings.login_type != 0 || settings.reverse_proxy_login {
-        return None;
+        return Err(Box::new(not_supported()));
     }
     let app_db = state.app_db.clone();
     let editor = tokio::task::spawn_blocking(move || users_db::editor_settings(&app_db))
         .await
-        .ok()?
-        .ok()?;
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
     if editor.kobo_sync {
-        return None;
+        return Err(Box::new(not_supported()));
     }
-    Some((settings, editor))
+    Ok((settings, editor))
 }
 
 async fn current_user(
@@ -245,8 +264,9 @@ fn profile_page(
 }
 
 async fn show(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let Some((settings, _editor)) = local_profile(&state).await else {
-        return proxy::fallback_with_body(state, "/me", Method::GET, headers, Vec::new()).await;
+    let (settings, _editor) = match local_profile(&state).await {
+        Ok(found) => found,
+        Err(response) => return *response,
     };
     let Some((user, secret)) = current_user(&state, &settings, &headers).await else {
         return login_redirect();
@@ -344,18 +364,10 @@ fn plan_profile(
     })
 }
 
-async fn save(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    uri: OriginalUri,
-    body: Bytes,
-) -> Response {
-    let Some((settings, editor)) = local_profile(&state).await else {
-        let path = uri.0.path_and_query().map_or_else(
-            || uri.0.path().to_owned(),
-            |value| value.as_str().to_owned(),
-        );
-        return proxy::fallback_with_body(state, &path, Method::POST, headers, body.to_vec()).await;
+async fn save(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    let (settings, editor) = match local_profile(&state).await {
+        Ok(found) => found,
+        Err(response) => return *response,
     };
     let Some((user, secret)) = current_user(&state, &settings, &headers).await else {
         return login_redirect();

@@ -4,17 +4,15 @@
 //! `positions.json` and every chapter/image/font member. The manifest body must equal Flask's `json.dumps` byte for byte
 //! (key order, `", "`/`": "` separators, `ensure_ascii`), so it is built as [`Py`] values, never `serde_json` maps.
 //!
-//! Chapters render in a same-origin iframe that can reach the logged-in page, so both implementations strip active
-//! content from XHTML/HTML/SVG members. Flask re-serialises a dirty document with lxml, which no Rust writer reproduces
-//! exactly; Rust therefore PARSES to decide: a clean member is served with its exact bytes (that is every member of the
-//! real library: ~6,000 checked, none modified), and a member that would be rewritten — or that Rust cannot parse the
-//! way lxml does — is proxied to Flask. `text/html` members always go to Flask (libxml's HTML parser differs from XML).
+//! XHTML/HTML/SVG members are scanned without touching clean bytes. Dirty members are rewritten by the same tokenizer
+//! rules as Flask's `strip_active_content`: script elements, event handlers, `srcdoc` and javascript URLs are removed.
+//! An invalid member, unknown book or missing EPUB is a plain 404; unsupported settings are a plain 501.
 
 use crate::pyjson::{self, Py};
-use crate::{AppState, library, proxy};
+use crate::{AppState, download, library, plain};
 use axum::Router;
-use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use quick_xml::events::Event;
@@ -46,31 +44,23 @@ pub fn routes() -> Router<Arc<AppState>> {
 async fn manifest(
     State(state): State<Arc<AppState>>,
     Path(book_id): Path<String>,
-    uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, book_id, Kind::Manifest, uri, method, headers).await
+    serve(state, book_id, Kind::Manifest, headers).await
 }
-
 async fn positions(
     State(state): State<Arc<AppState>>,
     Path(book_id): Path<String>,
-    uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, book_id, Kind::Positions, uri, method, headers).await
+    serve(state, book_id, Kind::Positions, headers).await
 }
-
 async fn resource(
     State(state): State<Arc<AppState>>,
     Path((book_id, member)): Path<(String, String)>,
-    uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, book_id, Kind::Member(member), uri, method, headers).await
+    serve(state, book_id, Kind::Member(member), headers).await
 }
 
 enum Kind {
@@ -79,73 +69,51 @@ enum Kind {
     Member(String),
 }
 
-/// Every failure that Flask owns (no book/format/file, unparsable EPUB, identity) becomes the same proxied request.
-async fn proxy_or(
-    state: Arc<AppState>,
-    path: &str,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    proxy::fallback_reconstructed(state, path, method, headers).await
-}
-
-async fn serve(
-    state: Arc<AppState>,
-    book_id: String,
-    kind: Kind,
-    uri: OriginalUri,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    let path = uri
-        .0
-        .path_and_query()
-        .map_or_else(|| uri.0.path().to_owned(), |v| v.as_str().to_owned());
-    let plain_digits = !book_id.is_empty() && book_id.bytes().all(|b| b.is_ascii_digit());
+async fn serve(state: Arc<AppState>, book_id: String, kind: Kind, headers: HeaderMap) -> Response {
     let Ok(book_id) = book_id.parse::<i64>() else {
-        return proxy_or(state, &path, method, headers).await;
+        return plain::not_found();
     };
-    if !plain_digits {
-        return proxy_or(state, &path, method, headers).await;
+    if book_id < 0 {
+        return plain::not_found();
     }
-
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("readium settings unavailable: {error}");
-            return proxy_or(state, &path, method, headers).await;
+            return plain::internal_error();
         }
     };
-    if headers.contains_key(header::AUTHORIZATION)
-        || settings.reverse_proxy_login
-        || settings.restricted_column != 0
-        || settings.use_google_drive
+    if settings.reverse_proxy_login || settings.restricted_column != 0 || settings.use_google_drive
     {
-        return proxy_or(state, &path, method, headers).await;
+        return plain::not_supported("This library setting is not supported\n");
     }
-    // The request's own Flask session decides who it is; a cookie that does not verify stays with Flask.
-    let access = match crate::session::identify(&state, &settings, &headers).await {
-        Ok(crate::session::Who::Anonymous(_access)) if !settings.anonymous_browse => {
-            return proxy_or(state, &path, method, headers).await;
-        }
-        Ok(crate::session::Who::Anonymous(access)) | Ok(crate::session::Who::User(access)) => {
-            access
-        }
-        Err(_) => return proxy_or(state, &path, method, headers).await,
+    let Some((access, signed_in)) = download::identity(&state, &settings, &headers).await else {
+        return plain::internal_error();
     };
-    if access.role & ROLE_VIEWER == 0 || access.has_archived {
-        return proxy_or(state, &path, method, headers).await;
+    if !signed_in && !settings.anonymous_browse {
+        return plain::basic_challenge();
+    }
+    if access.role & ROLE_VIEWER == 0 {
+        return plain::not_found();
+    }
+    match crate::show::archived(&state, access.id, book_id).await {
+        Some(false) => {}
+        Some(true) => return plain::not_found(),
+        None => return plain::internal_error(),
     }
     let metadata_db = settings.metadata_db();
     let book_path = settings.book_path().to_path_buf();
+    let language = access.language.clone();
+    let denied = access.denied.clone();
+    let allowed = access.allowed.clone();
     let found = tokio::task::spawn_blocking(move || {
         let found = library::find_visible_format(
             &metadata_db,
             book_id,
             "EPUB",
-            &access.language,
-            &access.denied,
-            &access.allowed,
+            &language,
+            &denied,
+            &allowed,
         )
         .ok()
         .flatten()?;
@@ -157,24 +125,22 @@ async fn serve(
     .await;
     let Some(epub) = (match found {
         Ok(found) => found,
-        Err(_) => return proxy_or(state, &path, method, headers).await,
+        Err(_) => return plain::internal_error(),
     }) else {
-        return proxy_or(state, &path, method, headers).await;
+        return plain::not_found();
     };
-
-    // Cache headers come from the file's identity, exactly like `_readium_cache_headers` (`set_etag` quotes the value).
-    let identity = std::fs::metadata(&epub)
-        .ok()
-        .and_then(|meta| Some((mtime_ns(&meta)?, meta.len())));
-    let Some((mtime, size)) = identity else {
-        return proxy_or(state, &path, method, headers).await;
+    let Some(meta) = std::fs::metadata(&epub).ok() else {
+        return plain::not_found();
     };
+    let Some(mtime) = mtime_ns(&meta) else {
+        return plain::internal_error();
+    };
+    let size = meta.len();
     let etag = format!("\"{mtime}-{size}\"");
     let not_modified = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| etag_matches(value, &etag));
-
     let outcome = tokio::task::spawn_blocking(move || match kind {
         Kind::Manifest => publication(&epub, mtime, size).map(|(manifest, _)| {
             let mut body = manifest.clone();
@@ -210,24 +176,17 @@ async fn serve(
         Kind::Member(member) => read_resource(&epub, &member),
     })
     .await;
-
     let (content, media_type) = match outcome {
         Ok(Ok(result)) => result,
-        // Active content, unparsable markup or an HTML member: lxml's rewrite is Flask's alone.
-        Ok(Err(())) | Err(_) => return proxy_or(state, &path, method, headers).await,
+        Ok(Err(())) | Err(_) => return plain::not_found(),
     };
-
     let mut response = if not_modified {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         (StatusCode::OK, content).into_response()
     };
     let out = response.headers_mut();
-    out.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(media_type)
-            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
-    );
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
     out.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-cache"),
@@ -237,7 +196,6 @@ async fn serve(
         HeaderValue::from_str(&etag).expect("etag is ASCII"),
     );
     out.insert(header::VARY, HeaderValue::from_static("Cookie"));
-    // `add_security_headers` marks every /show/readium/ response noindex.
     out.insert(
         axum::http::HeaderName::from_static("x-robots-tag"),
         HeaderValue::from_static("noindex"),
@@ -1099,7 +1057,8 @@ fn content_length(archive: &mut zip::ZipArchive<std::fs::File>, member: &str) ->
 }
 
 // ── resources ────────────────────────────────────────────────────────────────────────────────────────────────────────
-/// `read_resource`: the member's exact bytes when it carries no active content; `Rewrite` when Flask must sanitise it.
+/// Read and sanitise one archive member. Clean markup is returned byte-for-byte; a dirty member is rewritten by the
+/// lexical scanner below, deleting the same active-content constructs as `strip_active_content` in `cps/readium.py`.
 fn read_resource(epub: &FsPath, member: &str) -> Result<(Vec<u8>, &'static str), ()> {
     if member.is_empty()
         || member.starts_with('/')
@@ -1119,50 +1078,275 @@ fn read_resource(epub: &FsPath, member: &str) -> Result<(Vec<u8>, &'static str),
     }
     let data = read_member(&mut archive, member).ok_or(())?;
     let media_type = media_type(member);
-    let xhtml = matches!(media_type, "application/xhtml+xml" | "text/html");
-    if media_type == "text/html" {
-        // libxml's HTML parser is not the XML parser; let Flask own that sanitising.
-        return Err(());
-    }
-    if xhtml || media_type == "image/svg+xml" {
-        match parse_xml(&data) {
-            // Unparsable markup is a 404 in Flask (`strip_active_content` returns None), which is also a proxy.
-            None => return Err(()),
-            Some(doc) => {
-                if has_active_content(&doc) {
-                    return Err(());
-                }
-            }
-        }
-    }
+    let data = sanitize_markup(&data, media_type).ok_or(())?;
     Ok((data, media_type))
 }
 
-fn has_active_content(doc: &Doc) -> bool {
-    for index in doc.iter(doc.root) {
-        if doc.nodes[index].local.eq_ignore_ascii_case("script") {
-            return true;
+/// Return unchanged bytes for a clean member, or a tokenizer-level rewrite for active content. The scanner deliberately
+/// edits only complete tag/element spans, so whitespace, quote style, entities and all other bytes stay untouched.
+fn sanitize_markup(data: &[u8], media_type: &str) -> Option<Vec<u8>> {
+    let markup = matches!(
+        media_type,
+        "application/xhtml+xml" | "text/html" | "image/svg+xml"
+    );
+    if !markup {
+        return Some(data.to_vec());
+    }
+    if media_type != "text/html" {
+        parse_xml(data)?;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    let mut cursor = 0;
+    let mut changed = false;
+    while cursor < data.len() {
+        let Some(relative) = data[cursor..].iter().position(|&byte| byte == b'<') else {
+            out.extend_from_slice(&data[cursor..]);
+            break;
+        };
+        let start = cursor + relative;
+        out.extend_from_slice(&data[cursor..start]);
+        let end = tag_end(data, start)?;
+        let token = &data[start..=end];
+        if token.starts_with(b"<!--") {
+            let close = find_bytes(data, start + 4, b"-->")? + 3;
+            out.extend_from_slice(&data[start..close]);
+            cursor = close;
+            continue;
         }
-        for (_, name, value) in &doc.nodes[index].attrs {
-            let local = name.to_ascii_lowercase();
-            if local.starts_with("on") || local == "srcdoc" {
-                return true;
+        if token.starts_with(b"<![CDATA[") {
+            let close = find_bytes(data, start + 9, b"]]>")? + 3;
+            out.extend_from_slice(&data[start..close]);
+            cursor = close;
+            continue;
+        }
+        let (closing, name_start) = if data.get(start + 1) == Some(&b'/') {
+            (true, start + 2)
+        } else {
+            (false, start + 1)
+        };
+        let name_end = tag_name_end(data, name_start);
+        if name_end == name_start {
+            if media_type == "text/html" {
+                out.extend_from_slice(token);
+                cursor = end + 1;
+                continue;
             }
-            if matches!(
-                local.as_str(),
-                "href" | "src" | "action" | "formaction" | "data"
-            ) {
-                let collapsed: String = value
-                    .chars()
-                    .filter(|ch| !ch.is_whitespace() && !(*ch <= '\u{1f}'))
-                    .collect();
-                if collapsed.to_ascii_lowercase().starts_with("javascript:") {
-                    return true;
-                }
+            return None;
+        }
+        let local = ascii_lower(&data[name_start..name_end]);
+        if local == "script" {
+            changed = true;
+            if closing {
+                cursor = end + 1;
+                continue;
             }
+            if tag_self_closing(token) {
+                cursor = end + 1;
+                continue;
+            }
+            cursor = script_close_end(data, end + 1).unwrap_or(data.len());
+            continue;
+        }
+        if closing || data.get(end.wrapping_sub(1)) == Some(&b'/') {
+            out.extend_from_slice(token);
+            cursor = end + 1;
+            continue;
+        }
+        let removals = active_attribute_spans(data, name_end, end);
+        if removals.is_empty() {
+            out.extend_from_slice(token);
+        } else {
+            changed = true;
+            let mut from = start;
+            for (remove_start, remove_end) in removals {
+                out.extend_from_slice(&data[from..remove_start]);
+                from = remove_end;
+            }
+            out.extend_from_slice(&data[from..=end]);
+        }
+        cursor = end + 1;
+    }
+    if changed {
+        Some(out)
+    } else {
+        Some(data.to_vec())
+    }
+}
+
+fn tag_end(data: &[u8], start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, &byte) in data[start + 1..].iter().enumerate() {
+        match (quote, byte) {
+            (Some(q), value) if value == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'>') => return Some(start + 1 + offset),
+            _ => {}
         }
     }
-    false
+    None
+}
+
+fn tag_name_end(data: &[u8], mut index: usize) -> usize {
+    while index < data.len()
+        && !data[index].is_ascii_whitespace()
+        && !matches!(data[index], b'/' | b'>')
+    {
+        index += 1;
+    }
+    index
+}
+
+fn tag_self_closing(token: &[u8]) -> bool {
+    token[..token.len().saturating_sub(1)]
+        .iter()
+        .rev()
+        .find(|byte| !byte.is_ascii_whitespace())
+        == Some(&b'/')
+}
+
+fn ascii_lower(value: &[u8]) -> String {
+    value
+        .iter()
+        .map(|byte| byte.to_ascii_lowercase() as char)
+        .collect()
+}
+
+fn find_bytes(data: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    data[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|offset| from + offset)
+}
+
+fn script_close_end(data: &[u8], from: usize) -> Option<usize> {
+    let mut cursor = from;
+    while let Some(relative) = data[cursor..].iter().position(|&byte| byte == b'<') {
+        let start = cursor + relative;
+        if data.get(start + 1) == Some(&b'/') {
+            let name_start = start + 2;
+            let name_end = tag_name_end(data, name_start);
+            if ascii_lower(&data[name_start..name_end]) == "script" {
+                return tag_end(data, start).map(|end| end + 1);
+            }
+        }
+        cursor = start + 1;
+    }
+    None
+}
+
+fn active_attribute_spans(data: &[u8], mut cursor: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    while cursor < end {
+        let whitespace = cursor;
+        while cursor < end && data[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= end || data[cursor] == b'/' {
+            break;
+        }
+        let name_start = cursor;
+        while cursor < end
+            && !data[cursor].is_ascii_whitespace()
+            && !matches!(data[cursor], b'=' | b'/' | b'>')
+        {
+            cursor += 1;
+        }
+        if cursor == name_start {
+            cursor += 1;
+            continue;
+        }
+        let name = ascii_lower(&data[name_start..cursor]);
+        while cursor < end && data[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let mut value = &data[cursor..cursor];
+        if cursor < end && data[cursor] == b'=' {
+            cursor += 1;
+            while cursor < end && data[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            let value_start = cursor;
+            if cursor < end && matches!(data[cursor], b'"' | b'\'') {
+                let quote = data[cursor];
+                cursor += 1;
+                let content_start = cursor;
+                while cursor < end && data[cursor] != quote {
+                    cursor += 1;
+                }
+                value = &data[content_start..cursor.min(end)];
+                if cursor < end {
+                    cursor += 1;
+                }
+            } else {
+                while cursor < end && !data[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                value = &data[value_start..cursor];
+            }
+        }
+        let local = name.rsplit(':').next().unwrap_or(&name);
+        let url = matches!(local, "href" | "src" | "action" | "formaction" | "data");
+        if local.starts_with("on") || local == "srcdoc" || (url && javascript_url(value)) {
+            spans.push((whitespace, cursor));
+        }
+    }
+    spans
+}
+
+fn javascript_url(value: &[u8]) -> bool {
+    let decoded = decode_entities(value);
+    let compact: Vec<u8> = decoded
+        .into_iter()
+        .filter(|byte| !byte.is_ascii_whitespace() && *byte <= 0x7f && *byte >= 0x20)
+        .map(|byte| byte.to_ascii_lowercase())
+        .collect();
+    compact.starts_with(b"javascript:")
+}
+
+fn decode_entities(value: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    let mut cursor = 0;
+    while cursor < value.len() {
+        if value[cursor] != b'&' {
+            out.push(value[cursor]);
+            cursor += 1;
+            continue;
+        }
+        let Some(relative) = value[cursor + 1..].iter().position(|&byte| byte == b';') else {
+            out.push(value[cursor]);
+            cursor += 1;
+            continue;
+        };
+        let end = cursor + 1 + relative;
+        let entity = &value[cursor + 1..end];
+        let decoded = match entity {
+            b"amp" => Some(b'&'),
+            b"lt" => Some(b'<'),
+            b"gt" => Some(b'>'),
+            b"quot" => Some(b'"'),
+            b"apos" => Some(b'\''),
+            _ => {
+                let number = entity
+                    .strip_prefix(b"#x")
+                    .or_else(|| entity.strip_prefix(b"#X"));
+                let parsed = number
+                    .and_then(|n| u32::from_str_radix(std::str::from_utf8(n).ok()?, 16).ok())
+                    .or_else(|| {
+                        entity
+                            .strip_prefix(b"#")
+                            .and_then(|n| std::str::from_utf8(n).ok()?.parse::<u32>().ok())
+                    });
+                parsed.and_then(|code| (code <= 0x7f).then_some(code as u8))
+            }
+        };
+        if let Some(decoded) = decoded {
+            out.push(decoded);
+        } else {
+            out.extend_from_slice(&value[cursor..=end]);
+        }
+        cursor = end + 1;
+    }
+    out
 }
 
 #[cfg(test)]

@@ -2,24 +2,23 @@
 //! rendered by `web.read_book` for a guest.
 //!
 //! The public site has no reader accounts: visitors browse anonymously and only the admin logs in. This page is the
-//! last Flask-served step of a public reader's path, and it is fetched mostly by crawlers. Rendering it needs one piece
+//! last step of a public reader's path, and it is fetched mostly by crawlers. Rendering it needs one piece
 //! of state Rust has so far only read: `csrf_token()` stores a value in the session, so Flask's answer carries a
 //! `Set-Cookie`. This module therefore MINTS that cookie (and the `wtf-csrf-token`-salted token) exactly as Flask does,
 //! reusing the signer in `session.rs`. For a guest the token is inert (`/ajax/bookmark/...` is login-only), so a
 //! malformed cookie would simply make Flask replace it on the next request rather than break anything.
 //!
-//! Everything that is not a plain guest (a logged-in user with a bookmark and `useBookmarks`, `kepub`, a cookie that
-//! does not verify, the ACL switches) stays with Flask.
+//! A verified session keeps its user's role and filters; every other cookie is replaced by a fresh anonymous session.
 
 use crate::reader::escape_html;
-use crate::{AppState, library, pyjson, session, settings};
+use crate::{AppState, library, plain, pyjson, session};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 const ROLE_VIEWER: i64 = 1 << 8;
-const TEMPLATE: &str = include_str!("../../../cps/templates/read.html");
+const TEMPLATE: &str = include_str!("templates/read.html");
 const STRINGS: &str = include_str!("reader_strings.json");
 const GOOGLE_BLOCK: &str = "    {% if g.google_site_verification|length > 0 %}\n    <meta name=\"google-site-verification\" content=\"{{g.google_site_verification}}\">\n    {% endif %}\n";
 const UMAMI_BLOCK: &str = "    {% set umami_event = 'epub-read' %}{% set umami_book_id = bookid %}{% set umami_format = book_format|lower %}\n    {% include 'umami_reader.html' %}";
@@ -46,63 +45,79 @@ fn umami_script(book_id: i64, format: &str, title: &str) -> String {
     )
 }
 
-/// Render the page, or `None` when Flask must answer.
+/// Render the page. Always `Some`: every case that used to go to Flask is a plain answer now (a miss is a 404, an
+/// unsupported setting a 501). A verified session keeps its user's role and filters; a cookie that does not verify,
+/// an expired session and an `Authorization` header are the anonymous visitor, who gets a fresh session cookie.
 pub async fn render(
     state: &Arc<AppState>,
     book_id: i64,
     format: &str,
     headers: &HeaderMap,
 ) -> Option<Response> {
+    Some(render_inner(state, book_id, format, headers).await)
+}
+
+async fn render_inner(
+    state: &Arc<AppState>,
+    book_id: i64,
+    format: &str,
+    headers: &HeaderMap,
+) -> Response {
     if format != "epub" {
-        return None;
+        return plain::not_found();
     }
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("EPUB reader settings unavailable: {error}");
-            return None;
+            return plain::internal_error();
         }
     };
-    if headers.contains_key(header::AUTHORIZATION)
-        || settings.reverse_proxy_login
-        || settings.restricted_column != 0
-        || settings.use_google_drive
-        || !settings.anonymous_browse
+    if settings.reverse_proxy_login || settings.restricted_column != 0 || settings.use_google_drive
     {
-        return None;
+        return plain::not_supported("This library setting is not supported\n");
     }
-    // The visitor must be anonymous: a logged-in reader gets Flask's page (bookmark + useBookmarks).
-    let secret = state.secret(&settings);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    let csrf = match session::anonymous_csrf(headers, &secret, now) {
-        Ok(csrf) => csrf,
-        Err(_) => return None,
+    let Some((access, signed_in)) = crate::download::identity(state, &settings, headers).await
+    else {
+        return plain::internal_error();
     };
-
-    let app_db = state.app_db.clone();
-    let guest = tokio::task::spawn_blocking(move || settings::load_guest_access(&app_db))
-        .await
-        .ok()?
-        .ok()?;
-    if guest.role & ROLE_VIEWER == 0 || guest.has_archived {
-        return None;
+    if !signed_in && !settings.anonymous_browse {
+        return plain::basic_challenge();
     }
+    // A role that may not view and a book this identity archived are as hidden as a book that does not exist.
+    match crate::show::archived(state, access.id, book_id).await {
+        Some(false) if access.role & ROLE_VIEWER != 0 => {}
+        Some(_) => return plain::not_found(),
+        None => return plain::internal_error(),
+    }
+    let secret = state.secret(&settings);
+    let Ok(now) = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+    else {
+        return plain::internal_error();
+    };
+    // The session's CSRF value is kept when the cookie verifies; any other cookie is replaced by a fresh one.
+    let csrf = session::session_csrf(headers, &secret, now).unwrap_or(None);
+
     let metadata_db = settings.metadata_db();
-    let (language, denied, allowed) = (guest.language, guest.denied, guest.allowed);
-    let title = tokio::task::spawn_blocking(move || {
+    let (language, denied, allowed) = (access.language, access.denied, access.allowed);
+    let title = match tokio::task::spawn_blocking(move || {
         library::find_visible_title(&metadata_db, book_id, &language, &denied, &allowed)
     })
     .await
-    .ok()?
-    .ok()??;
+    {
+        Ok(Ok(Some(title))) => title,
+        Ok(Ok(None)) => return plain::not_found(),
+        _ => return plain::internal_error(),
+    };
+    // A language tag no catalog matches falls back to English, as flask-babel does.
     let locale = crate::locale::select(
         headers
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|value| value.to_str().ok()),
-    )?;
+    )
+    .unwrap_or("en");
 
     // Flask stores the value when it is absent; it then also sends the session cookie. With one already in the
     // verified cookie, the answer carries no Set-Cookie.
@@ -118,7 +133,7 @@ pub async fn render(
     let page = render_page(book_id, &title, locale, &token);
     if page.contains("{{") || page.contains("{%") {
         tracing::error!("unresolved Jinja markup in the EPUB reader template");
-        return None;
+        return plain::internal_error();
     }
     let mut response = (StatusCode::OK, page).into_response();
     let out = response.headers_mut();
@@ -137,9 +152,11 @@ pub async fn render(
     );
     if let Some(cookie) = set_cookie {
         let value = format!("session={cookie}; HttpOnly; Path=/; SameSite=Lax");
-        out.insert(header::SET_COOKIE, HeaderValue::from_str(&value).ok()?);
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            out.insert(header::SET_COOKIE, value);
+        }
     }
-    Some(response)
+    response
 }
 
 /// The template with every Jinja expression replaced by what Flask's render produced.

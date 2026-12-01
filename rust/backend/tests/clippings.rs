@@ -66,7 +66,6 @@ fn fixture() -> Fixture {
     {
         let state = Arc::get_mut(&mut state).unwrap();
         state.secret_key_override = Some(KEY.to_vec());
-        state.proxy_url = "http://127.0.0.1:1".into();
         state.umami_url = None;
     }
     Fixture {
@@ -483,4 +482,57 @@ async fn an_editor_without_the_admin_role_is_refused_and_import_reads_frontmatte
     .await;
     assert_eq!(write.status, StatusCode::FORBIDDEN);
     assert_eq!(std::fs::read_dir(&clips).unwrap().count(), before);
+}
+
+#[tokio::test]
+async fn the_markdown_preview_is_rendered_here_sanitised_and_admin_only() {
+    let _guard = ENV_LOCK.lock().await;
+    let f = fixture();
+    unsafe { std::env::set_var("CLIPPINGS_DIR", f.dir.path().join("clippings")) };
+    let anonymous = request(
+        &f,
+        "POST",
+        "/admin/clippings/preview",
+        None,
+        Some("body=x".to_owned()),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+    let (cookie, token) = sign_in(&f).await;
+    let missing = request(
+        &f,
+        "POST",
+        "/admin/clippings/preview",
+        Some(&cookie),
+        Some("body=x".to_owned()),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+    let markdown = "**bold** ~~gone~~\none\ntwo\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+    let encoded: String = form_urlencoded::byte_serialize(markdown.as_bytes()).collect();
+    let reply = request(
+        &f,
+        "POST",
+        "/admin/clippings/preview",
+        Some(&cookie),
+        Some(format!("csrf_token={token}&body={encoded}")),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
+    let html = serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["html"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(html.contains("<strong>bold</strong>"), "{html}");
+    assert!(html.contains("<s>gone</s>"), "{html}");
+    assert!(html.contains("one<br>"), "newline is a line break: {html}");
+    assert!(
+        html.contains("<table>") && html.contains("<td>1</td>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("<script") && !html.contains("href=\"javascript:"),
+        "{html}"
+    );
 }

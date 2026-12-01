@@ -1,16 +1,14 @@
-"""Write `src/language_names.tsv`: every ISO 639-2 language name per locale, from `cps/iso_language_names.py`.
+"""Write `src/language_names.tsv` from the Rust-local ISO 639-2 data.
 
-The book editor saves a language by its NAME in the editor's locale (`isoLanguages.get_language_code_from_name`), so the
-suggestions in `src/suggest.rs` must offer exactly those names. The source file is pure data (a dict literal), so it is
-executed here without importing the app. Run from `rust/backend`: `python3 tools/gen_language_names.py`. Rerun it when
-`cps/iso_language_names.py` changes. Lines are `locale<TAB>code<TAB>name`, sorted, so the diff is reviewable.
+The book editor saves a language by its NAME in the editor's locale, so the suggestions in `src/suggest.rs` must offer
+exactly those names. Rerun from `rust/backend` when `tools/iso_language_names.py` changes.
 """
 
 import pathlib
 
-root = pathlib.Path(__file__).resolve().parents[3]
+root = pathlib.Path(__file__).resolve().parents[1]
 namespace: dict = {}
-exec((root / "cps/iso_language_names.py").read_text(encoding="utf-8"), namespace)
+exec((root / "tools" / "iso_language_names.py").read_text(encoding="utf-8"), namespace)
 names = namespace["LANGUAGE_NAMES"]
 
 lines = []

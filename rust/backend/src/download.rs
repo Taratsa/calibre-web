@@ -1,23 +1,25 @@
 //! `GET /download/<id>/<fmt>[/<anyname>]`: authorize, count, then 302 to the signed `/files` URL.
-//! Port of `download_link` + `get_download_redirect` (`cps/web.py`, `cps/helper.py`) for the ANONYMOUS visitor.
+//! Port of `download_link` + `get_download_redirect` (`cps/web.py`, `cps/helper.py`).
 //!
 //! This is the one route where Rust writes: the counter row in `app.db` (`downloads`), with the same upsert and
-//! the same foreign-key enforcement as `ub.update_download`. Everything that needs an identity or that Flask must
-//! answer itself (cookies, `Authorization`, reverse-proxy login, login-required libraries, Kindle clients, Google
-//! Drive, restricted columns, a guest without the download role, any 404 or 500) is proxied to Flask unchanged,
-//! so those cases keep Flask's exact behaviour and are never counted twice.
+//! the same foreign-key enforcement as `ub.update_download`. A verified session keeps its user's role and filters; a
+//! cookie that does not verify, an expired session and an `Authorization` header are the anonymous visitor. Settings
+//! this build does not support (reverse-proxy login, Google Drive, a restricted column) answer 501; an unknown or
+//! hidden book, an unknown format and a missing file answer a plain 404. Kindle clients get the same redirect (the
+//! signed URL serves the file with the ASCII `filename=` Kindle needs).
 
-use crate::{AppState, filename, library, proxy, signing};
+use crate::{AppState, filename, library, plain, signing};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 
 const ROLE_DOWNLOAD: i64 = 1 << 1;
+const ROLE_ANONYMOUS: i64 = 1 << 5;
 const UMAMI_WEBSITE_ID: &str = "0b57aeb6-d996-4d88-89fc-59ada511cd9c";
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -36,20 +38,18 @@ async fn download(
     state: State<Arc<AppState>>,
     Path((book_id, book_format)): Path<(String, String)>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    handle(state.0, book_id, book_format, uri.0, method, headers).await
+    handle(state.0, book_id, book_format, uri.0, headers).await
 }
 
 async fn download_named(
     state: State<Arc<AppState>>,
     Path((book_id, book_format, _anyname)): Path<(String, String, String)>,
     uri: OriginalUri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    handle(state.0, book_id, book_format, uri.0, method, headers).await
+    handle(state.0, book_id, book_format, uri.0, headers).await
 }
 
 async fn handle(
@@ -57,59 +57,43 @@ async fn handle(
     book_id: String,
     book_format: String,
     uri: axum::http::Uri,
-    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let request_path = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), |v| v.as_str().to_owned());
-    let flask = |state: Arc<AppState>, method: Method, headers: HeaderMap| {
-        let path = request_path.clone();
-        async move { proxy::fallback_reconstructed(state, &path, method, headers).await }
-    };
-
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("download settings unavailable: {error}");
-            return flask(state, method, headers).await;
+            return plain::internal_error();
         }
     };
-    // Flask's `<int:book_id>` matches digits only; anything else is Flask's 404.
+    // Flask's `<int:book_id>` matches digits only.
     let Some(book_id) = Some(book_id.as_str())
         .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|v| v.parse::<i64>().ok())
     else {
-        return flask(state, method, headers).await;
+        return plain::not_found();
     };
-    // `request.headers.get("User-Agent").lower()` raises (HTTP 500) without a User-Agent; let Flask do that.
-    let Some(user_agent) = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return flask(state, method, headers).await;
-    };
-    // Flask's second client test is `"Kobo" in <lower-cased UA>`, which can never be true, so only Kindle differs.
-    let kindle = user_agent.to_lowercase().contains("kindle");
-    if headers.contains_key(header::COOKIE)
-        || headers.contains_key(header::AUTHORIZATION)
-        || settings.reverse_proxy_login
-        || !settings.anonymous_browse
-        || settings.use_google_drive
-        || settings.restricted_column != 0
-        || settings.guest_role & ROLE_DOWNLOAD == 0
-        || kindle
+    if settings.reverse_proxy_login || settings.use_google_drive || settings.restricted_column != 0
     {
-        return flask(state, method, headers).await;
+        return plain::not_supported("This library setting is not supported\n");
+    }
+    let Some((access, signed_in)) = identity(&state, &settings, &headers).await else {
+        return plain::internal_error();
+    };
+    if !signed_in && !settings.anonymous_browse {
+        return login_redirect(&uri);
+    }
+    if access.role & ROLE_DOWNLOAD == 0 {
+        return forbidden();
     }
 
     // `book_format.split(".")[0]`
     let book_format = book_format.split('.').next().unwrap_or("").to_owned();
     let metadata_db = settings.metadata_db();
     let (language, denied, allowed) = (
-        settings.guest_language.clone(),
-        settings.guest_denied_tags.clone(),
-        settings.guest_allowed_tags.clone(),
+        access.language.clone(),
+        access.denied.clone(),
+        access.allowed.clone(),
     );
     let lookup_format = book_format.clone();
     let found = tokio::task::spawn_blocking(move || {
@@ -125,15 +109,16 @@ async fn handle(
     .await;
     let record = match found {
         Ok(Ok(Some(record))) => record,
-        // Flask logs and answers the 404 page; a query error is its problem to report as well.
-        Ok(Ok(None)) => return flask(state, method, headers).await,
+        Ok(Ok(None)) => {
+            return plain::not_found();
+        }
         Ok(Err(error)) => {
             tracing::error!("download metadata query failed: {error}");
-            return flask(state, method, headers).await;
+            return plain::internal_error();
         }
         Err(error) => {
             tracing::error!("download metadata task failed: {error}");
-            return flask(state, method, headers).await;
+            return plain::internal_error();
         }
     };
     let disk = settings
@@ -143,12 +128,25 @@ async fn handle(
     let version = signing::version(record.last_modified.as_deref(), record.size);
     let anyname = filename::valid_filename(&record.name, settings.unicode_filename);
     let (Ok(version), Some(anyname), true) = (version, anyname, disk.is_file()) else {
-        return flask(state, method, headers).await;
+        return plain::not_found();
+    };
+
+    // `ub.update_download(book.id, current_user.id if authenticated and not anonymous else 0)`
+    let user_id = if signed_in && access.role & ROLE_ANONYMOUS == 0 {
+        access.id
+    } else {
+        0
+    };
+    let user_name = if user_id == 0 {
+        settings.guest_name.clone()
+    } else {
+        format!("user {user_id}")
     };
 
     let counter_db = state.app_db.clone();
     let counted =
-        tokio::task::spawn_blocking(move || increment(&counter_db, book_id, 0, Utc::now())).await;
+        tokio::task::spawn_blocking(move || increment(&counter_db, book_id, user_id, Utc::now()))
+            .await;
     match counted {
         Ok(Ok(())) => {}
         // Never fail the download because the counter could not be written (what `ub.update_download` does).
@@ -159,7 +157,7 @@ async fn handle(
     }
     track(
         &state,
-        &settings.guest_name,
+        &user_name,
         &record.name,
         &book_format,
         &uri,
@@ -174,6 +172,54 @@ async fn handle(
         url_quote(&format!("{anyname}.{book_format}")),
     );
     redirect(&location)
+}
+
+/// Who asks: a verified session keeps its user's role and filters; a cookie that does not verify, an expired session
+/// and an `Authorization` header are the anonymous visitor. `None` when even the guest row cannot be read.
+pub(crate) async fn identity(
+    state: &Arc<AppState>,
+    settings: &crate::settings::Settings,
+    headers: &HeaderMap,
+) -> Option<(crate::settings::Access, bool)> {
+    match crate::session::identify(state, settings, headers).await {
+        Ok(crate::session::Who::User(access)) => Some((access, true)),
+        Ok(crate::session::Who::Anonymous(access)) => Some((access, false)),
+        Err(_) => {
+            let app_db = state.app_db.clone();
+            let guest =
+                tokio::task::spawn_blocking(move || crate::settings::load_guest_access(&app_db))
+                    .await
+                    .ok()?
+                    .ok()?;
+            Some((guest, false))
+        }
+    }
+}
+
+/// `abort(403)`: the user has no download role.
+pub(crate) fn forbidden() -> Response {
+    let mut response = (StatusCode::FORBIDDEN, "Forbidden\n").into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// `login_required` on a library with anonymous browsing off: the login page, then back here.
+pub(crate) fn login_redirect(uri: &axum::http::Uri) -> Response {
+    let target = uri
+        .path_and_query()
+        .map_or_else(|| uri.path(), |v| v.as_str());
+    let mut location = String::from("/login?next=");
+    location.push_str(&url_quote(target).replace('/', "%2F").replace('?', "%3F"));
+    let mut response = redirect(&location);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// werkzeug's `redirect(location)` body and headers, plus the ones Flask adds to this response.
@@ -346,7 +392,7 @@ pub(crate) fn track(
         },
         "type": "event",
     });
-    let client = state.proxy_client.clone();
+    let client = state.http_client.clone();
     let agent = if ua.is_empty() {
         "Calibre-Web/1.0".to_owned()
     } else {

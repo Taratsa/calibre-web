@@ -114,7 +114,6 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
     let mut state = Arc::new(AppState::new(app_db, 1));
     {
         let state = Arc::get_mut(&mut state).unwrap();
-        state.proxy_url = "http://127.0.0.1:1".into();
         state.umami_url = None;
         state.static_directory = dir.path().join("static");
         state.cache_directory = dir.path().join("cache");
@@ -290,41 +289,40 @@ async fn public_shelf_feeds_are_read_only_and_private_shelves_are_empty() {
 }
 
 #[tokio::test]
-async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
+async fn identity_falls_back_to_anonymous_or_explicit_basic_errors() {
     let f = fixture();
-    for extra in [
-        vec![("cookie", "session=abc")],
-        vec![("authorization", "Basic eDp5")],
-    ] {
-        let (status, _, _) = get(&f, "/opds/new", &extra).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?}");
-    }
-    // Hot/discover are guest-only; lacking their sidebar bits still falls back to Flask.
+    let (status, _, _) = get(&f, "/opds/new", &[("cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, headers, _) = get(&f, "/opds/new", &[("authorization", "Basic eDp5")]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        headers[header::WWW_AUTHENTICATE],
+        "Basic realm=\"Calibre-Web\""
+    );
+
+    // Sidebar bits are checked for the resolved anonymous identity.
     for path in ["/opds/hot", "/opds/discover"] {
         let (status, _, _) = get(&f, path, &[]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
     let f = fixture_with_view(GUEST_VIEW | 16 | 32);
     for path in ["/opds/hot", "/opds/discover"] {
-        for extra in [
-            vec![("cookie", "session=abc")],
-            vec![("authorization", "Basic eDp5")],
-        ] {
-            let (status, _, _) = get(&f, path, &extra).await;
-            assert_eq!(status, StatusCode::BAD_GATEWAY, "{path} {extra:?}");
-        }
+        let (status, _, _) = get(&f, path, &[("cookie", "session=abc")]).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let (status, _, _) = get(&f, path, &[("authorization", "Basic eDp5")]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
     for path in ["/opds/shelfindex", "/opds/shelf/1"] {
         let (status, _, _) = get(&f, path, &[("cookie", "session=abc")]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+        assert_eq!(status, StatusCode::OK, "{path}");
     }
     for path in ["/opds/language", "/opds/ratings"] {
         let (status, _, _) = get(&f, path, &[]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
-    // an odd offset Flask would fail to convert, and a POST
+    // An odd offset Flask would fail to convert, and a POST is an explicit plain response.
     let (status, _, _) = get(&f, "/opds/new?offset=abc", &[]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let request = Request::builder()
         .method("PUT")
         .uri("/opds/new")
@@ -332,7 +330,6 @@ async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
         .body(Body::empty())
         .unwrap();
     let response = f.app.clone().oneshot(request).await.unwrap();
-    // Flask answers a non-GET on a GET-only route with 405 as well.
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
@@ -367,7 +364,7 @@ async fn hot_feed_orders_downloads_omits_stale_rows_without_cleanup_and_discover
 }
 
 #[tokio::test]
-async fn anonymous_stats_count_metadata_and_fall_back_for_identity() {
+async fn anonymous_stats_are_not_identity_gated() {
     let f = fixture();
     let (status, headers, body) = get(&f, "/opds/stats", &[]).await;
     assert_eq!(status, StatusCode::OK);
@@ -377,14 +374,14 @@ async fn anonymous_stats_count_metadata_and_fall_back_for_identity() {
         body,
         "{\"authors\":2,\"books\":3,\"categories\":1,\"series\":1}\n"
     );
-
-    for extra in [
-        vec![("cookie", "session=abc")],
-        vec![("authorization", "Basic eDp5")],
-    ] {
-        let (status, _, _) = get(&f, "/opds/stats", &extra).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?}");
-    }
+    let (status, _, _) = get(&f, "/opds/stats", &[("cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, headers, _) = get(&f, "/opds/stats", &[("authorization", "Basic eDp5")]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        headers[header::WWW_AUTHENTICATE],
+        "Basic realm=\"Calibre-Web\""
+    );
 }
 
 #[tokio::test]
@@ -470,7 +467,7 @@ async fn search_redirects_and_matches_like_flask() {
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains("<entry>"), "no hit is an empty feed");
     let (status, _, _) = get(&f, "/opds/search/", &[]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     // a search link in the feed carries the term through the pagination base
     let (status, _, body) = get(&f, "/opds/search/a?offset=0", &[]).await;
     assert_eq!(status, StatusCode::OK);
@@ -574,21 +571,17 @@ async fn rated_feed_lists_five_star_books_for_a_guest_that_may_see_it() {
 }
 
 #[tokio::test]
-async fn rated_feed_stays_on_flask_when_the_guest_cannot_see_it_or_has_an_identity() {
-    // sidebar without the best-rated bit: Flask answers 404, so Rust hands the request over
+async fn rated_feed_returns_not_found_without_sidebar_and_basic_challenge_for_bad_auth() {
     let f = fixture();
     let (status, _, _) = get(&f, "/opds/rated", &[]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let f = fixture_with_view(RATED_VIEW);
-    for extra in [
-        vec![("cookie", "session=abc")],
-        vec![("authorization", "Basic eDp5")],
-    ] {
-        let (status, _, _) = get(&f, "/opds/rated", &extra).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?}");
-    }
+    let (status, _, _) = get(&f, "/opds/rated", &[("cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = get(&f, "/opds/rated", &[("authorization", "Basic eDp5")]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _, _) = get(&f, "/opds/rated?offset=abc", &[]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]
@@ -621,30 +614,38 @@ async fn ratings_feeds_list_stars_and_their_books_for_a_guest_that_may_see_them(
 }
 
 #[tokio::test]
-async fn ratings_feeds_stay_on_flask_without_the_sidebar_bit_or_for_identities() {
+async fn ratings_feeds_return_not_found_without_sidebar_or_for_non_numeric_ids() {
     let f = fixture();
     for path in ["/opds/ratings", "/opds/ratings/1"] {
         let (status, _, _) = get(&f, path, &[]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
     let f = fixture_with_view(GUEST_VIEW | 8192);
-    for path in ["/opds/ratings", "/opds/ratings/1"] {
-        for extra in [
-            vec![("cookie", "session=abc")],
-            vec![("authorization", "Basic eDp5")],
-        ] {
-            let (status, _, _) = get(&f, path, &extra).await;
-            assert_eq!(status, StatusCode::BAD_GATEWAY, "{path} {extra:?}");
-        }
-    }
-    for path in [
-        "/opds/ratings?offset=abc",
-        "/opds/ratings/x",
-        "/opds/ratings/-1",
-    ] {
+    let (status, _, _) = get(&f, "/opds/ratings", &[("cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = get(&f, "/opds/ratings/x", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = get(&f, "/opds/ratings/-1", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = get(&f, "/opds/ratings?offset=abc", &[]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+#[tokio::test]
+async fn language_feeds_return_not_found_without_sidebar_or_for_non_numeric_ids() {
+    let f = fixture();
+    for path in ["/opds/language", "/opds/language/1"] {
         let (status, _, _) = get(&f, path, &[]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
+    let f = fixture_with_view(GUEST_VIEW | 2);
+    let (status, _, _) = get(&f, "/opds/language", &[("cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::OK);
+    for path in ["/opds/language/x", "/opds/language/-1"] {
+        let (status, _, _) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let (status, _, _) = get(&f, "/opds/language?offset=abc", &[]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]
@@ -681,33 +682,4 @@ async fn language_feeds_name_the_languages_and_list_their_books_for_a_guest_that
     let (status, _, body) = get(&f, "/opds/language/99", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains("<entry>"));
-}
-
-#[tokio::test]
-async fn language_feeds_stay_on_flask_without_the_sidebar_bit_or_for_identities() {
-    let f = fixture();
-    for path in ["/opds/language", "/opds/language/1"] {
-        let (status, _, _) = get(&f, path, &[]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
-    }
-    let f = fixture_with_view(GUEST_VIEW | 2);
-    for path in ["/opds/language", "/opds/language/1"] {
-        for extra in [
-            vec![("cookie", "session=abc")],
-            vec![("authorization", "Basic eDp5")],
-            // a locale Rust carries no catalog for
-            vec![("accept-language", "de")],
-        ] {
-            let (status, _, _) = get(&f, path, &extra).await;
-            assert_eq!(status, StatusCode::BAD_GATEWAY, "{path} {extra:?}");
-        }
-    }
-    for path in [
-        "/opds/language?offset=abc",
-        "/opds/language/x",
-        "/opds/language/-1",
-    ] {
-        let (status, _, _) = get(&f, path, &[]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
-    }
 }

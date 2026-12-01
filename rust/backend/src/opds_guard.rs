@@ -1,20 +1,18 @@
-//! `/opds/*`: the 2FA guard every Rust OPDS route hands its Flask fallbacks through.
+//! `/opds/*`: Basic-auth identity for the feeds, the 2FA refusal and the catch-all 404.
 //!
 //! Flask's Basic auth is a second way into an account: a correct username and password there opens a session cookie
 //! that the admin pages accept, which would walk straight past the second factor. So for an account with 2FA enabled a
-//! Basic-auth request is refused (403, with a message saying to sign in through the login page), and everything else
-//! is proxied to Flask unchanged. The routes Rust answers itself (`opds`, `opds_download`, covers) reach Flask only
-//! through [`forward`], so the refusal also covers their fallbacks.
+//! Basic-auth request is refused (403, with a message saying to sign in through the login page). A wrong password is
+//! answered `401` with a Basic challenge by the route that needed an identity.
 //!
-//! A wrong password is NOT refused here: it is proxied, so Flask answers its own 401/429 and its counters and logs stay
-//! the ones that apply.
+//! Every `/opds/...` path that no Rust route serves is a plain 404 (after the 2FA refusal, so the answer does not
+//! reveal which routes exist to a client that cannot use them anyway).
 
-use crate::AppState;
-use crate::authdb;
+use crate::authdb::{self, LoginUser};
+use crate::{AppState, plain, settings};
 use axum::Router;
-use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use std::sync::Arc;
@@ -36,12 +34,12 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
     Some((user.to_owned(), password.to_owned()))
 }
 
+/// The catch-all: every `/opds/...` path that no Rust route serves. A Basic-auth request of an account with 2FA still
+/// gets the 403 (it must never look like a path that would have accepted the password), everything else is a 404.
 async fn guard(
     State(state): State<Arc<AppState>>,
     OriginalUri(uri): OriginalUri,
-    method: Method,
     headers: HeaderMap,
-    body: Bytes,
 ) -> Response {
     let path = uri
         .path_and_query()
@@ -49,49 +47,104 @@ async fn guard(
     if let Some(refused) = refuse_two_factor_basic_auth(&state, &headers, &path).await {
         return refused;
     }
-    crate::proxy::fallback_with_body(state, &path, method, headers, body.to_vec()).await
+    plain::not_found()
 }
 
-/// Hands an OPDS request to Flask the way [`guard`] does. Every Rust OPDS route that gives up and proxies MUST come
-/// through here (not `proxy::fallback_reconstructed`): a route that proxied a request carrying `Authorization` straight
-/// to Flask would let Basic auth open a session for an account whose second factor is on.
-pub async fn forward(
-    state: Arc<AppState>,
-    path: &str,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(refused) = refuse_two_factor_basic_auth(&state, &headers, path).await {
-        return refused;
-    }
-    crate::proxy::fallback_reconstructed(state, path, method, headers).await
+/// What the request's `Authorization` header amounts to.
+pub(crate) enum BasicOutcome {
+    /// No `Authorization: Basic` header.
+    Absent,
+    /// A Basic header whose user or password is wrong (Flask: 401 with a Basic challenge).
+    Invalid,
+    /// Correct credentials of an account with two-step verification: the 403 to send.
+    TwoFactor(Response),
+    /// Correct credentials: act as this user.
+    User(settings::Access),
 }
 
-/// 403 when the request carries correct Basic credentials of an account with two-step verification, else `None`.
-async fn refuse_two_factor_basic_auth(
-    state: &Arc<AppState>,
-    headers: &HeaderMap,
-    path: &str,
-) -> Option<Response> {
-    let (name, password) = basic_credentials(headers)?;
+/// A Basic header together with the account it names, when the password is right.
+enum Checked {
+    Absent,
+    Invalid,
+    Verified(LoginUser),
+}
+
+async fn check_basic(state: &Arc<AppState>, headers: &HeaderMap) -> Checked {
+    let Some((name, password)) = basic_credentials(headers) else {
+        return Checked::Absent;
+    };
     let app_db = state.app_db.clone();
     let lookup = name.trim().to_lowercase();
     let user = tokio::task::spawn_blocking(move || authdb::find_user(&app_db, &lookup))
         .await
         .ok()
         .and_then(Result::ok)
-        .flatten()
-        .filter(|user| user.name != "Guest")?;
+        .flatten();
+    let Some(user) = user else {
+        return Checked::Invalid;
+    };
     let stored = user.password.clone();
     let verified = tokio::task::spawn_blocking(move || crate::password::verify(&stored, &password))
         .await
         .unwrap_or(false);
-    if !(verified && user.has_twofa()) {
+    if verified {
+        Checked::Verified(user)
+    } else {
+        Checked::Invalid
+    }
+}
+
+/// `verify_password` of `cps/usermanagement.py` for a request that carries Basic credentials. The Guest account with
+/// anonymous browsing on needs no password (Flask returns it as is), which the caller treats as no identity at all.
+pub(crate) async fn basic_identity(state: &Arc<AppState>, headers: &HeaderMap) -> BasicOutcome {
+    let Some((name, _)) = basic_credentials(headers) else {
+        return BasicOutcome::Absent;
+    };
+    let guest = name.trim().eq_ignore_ascii_case("guest");
+    let anonymous_browse =
+        matches!(state.settings().await, Ok(settings) if settings.anonymous_browse);
+    if guest && anonymous_browse {
+        return BasicOutcome::Absent;
+    }
+    match check_basic(state, headers).await {
+        Checked::Absent | Checked::Invalid => BasicOutcome::Invalid,
+        Checked::Verified(user) => {
+            if user.name.eq_ignore_ascii_case("guest") {
+                return BasicOutcome::Invalid;
+            }
+            if user.has_twofa() {
+                return BasicOutcome::TwoFactor(two_factor_refusal(user.id, ""));
+            }
+            let app_db = state.app_db.clone();
+            let id = user.id;
+            match tokio::task::spawn_blocking(move || settings::load_access(&app_db, Some(id)))
+                .await
+            {
+                Ok(Ok(Some(access))) => BasicOutcome::User(access),
+                _ => BasicOutcome::Invalid,
+            }
+        }
+    }
+}
+
+/// 403 when the request carries correct Basic credentials of an account with two-step verification, else `None`.
+pub(crate) async fn refuse_two_factor_basic_auth(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    path: &str,
+) -> Option<Response> {
+    let Checked::Verified(user) = check_basic(state, headers).await else {
+        return None;
+    };
+    if user.name == "Guest" || !user.has_twofa() {
         return None;
     }
+    Some(two_factor_refusal(user.id, path))
+}
+
+fn two_factor_refusal(user_id: i64, path: &str) -> Response {
     tracing::warn!(
-        "refused Basic auth for user {} on {path}: two-step verification is enabled",
-        user.id
+        "refused Basic auth for user {user_id} on {path}: two-step verification is enabled"
     );
     let text = "This account uses two-step verification.\n\
                 Sign in at /login with your password and a code from your authenticator app.\n";
@@ -105,5 +158,5 @@ async fn refuse_two_factor_basic_auth(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
-    Some(response)
+    response
 }

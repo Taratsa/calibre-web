@@ -13,12 +13,13 @@
 //! between two requests anyway).
 
 use crate::download::{increment, track};
-use crate::{AppState, export, filename, library, mime};
+use crate::opds_guard::{self, BasicOutcome};
+use crate::{AppState, export, filename, library, mime, plain, session, settings};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
-use axum::response::Response;
+use axum::http::{HeaderValue, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::Utc;
 use std::path::PathBuf;
@@ -31,76 +32,77 @@ const ROLE_DOWNLOAD: i64 = 1 << 1;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route(
         "/opds/download/{book_id}/{book_format}/",
-        get(handle).head(handle),
+        get(handle).head(handle).fallback(other_method),
     )
 }
 
+async fn other_method() -> Response {
+    plain::method_not_allowed("GET, HEAD, OPTIONS")
+}
 async fn handle(
     State(state): State<Arc<AppState>>,
     Path((book_id, book_format)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     request: Request<Body>,
 ) -> Response {
-    let method = request.method().clone();
     let headers = request.headers().clone();
-    let request_path = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), |v| v.as_str().to_owned());
-    let flask = |state: Arc<AppState>, method: Method, headers: HeaderMap| {
-        let path = request_path.clone();
-        // Through the 2FA guard: Basic auth on a proxied request would otherwise open a session for an account
-        // whose second factor is on.
-        async move { crate::opds_guard::forward(state, &path, method, headers).await }
-    };
-
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("opds download settings unavailable: {error}");
-            return flask(state, method, headers).await;
+            return plain::internal_error();
         }
     };
-    // The route takes the id as text; only plain digits are a book id Rust can look up the same way.
-    let Some(book_id) = Some(book_id.as_str())
-        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|v| v.parse::<i64>().ok())
-    else {
-        return flask(state, method, headers).await;
+    let (access, signed_in) = match opds_guard::basic_identity(&state, &headers).await {
+        BasicOutcome::User(access) => (access, true),
+        BasicOutcome::Invalid => return plain::basic_challenge(),
+        BasicOutcome::TwoFactor(response) => return response,
+        BasicOutcome::Absent => match session::identify(&state, &settings, &headers).await {
+            Ok(session::Who::User(access)) => (access, true),
+            Ok(session::Who::Anonymous(access)) => (access, false),
+            Err(_) => {
+                let app_db = state.app_db.clone();
+                match tokio::task::spawn_blocking(move || settings::load_guest_access(&app_db))
+                    .await
+                {
+                    Ok(Ok(access)) => (access, false),
+                    _ => return plain::internal_error(),
+                }
+            }
+        },
     };
-    // `"Kobo" in request.headers.get("User-Agent")` raises without a User-Agent (HTTP 500); Kobo changes the file name.
-    let Some(user_agent) = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return flask(state, method, headers).await;
-    };
-    if headers.contains_key(header::COOKIE)
-        || headers.contains_key(header::AUTHORIZATION)
-        || settings.reverse_proxy_login
-        || !settings.anonymous_browse
+    if settings.reverse_proxy_login
         || settings.use_google_drive
         || settings.restricted_column != 0
-        || settings.guest_role & ROLE_DOWNLOAD == 0
-        || user_agent.contains("Kobo")
+        || settings.custom_columns
     {
-        return flask(state, method, headers).await;
+        return plain::not_supported("This library setting is not supported\n");
+    }
+    let Some(book_id) = numeric_id(&book_id) else {
+        return plain::not_found();
+    };
+    if access.role & ROLE_DOWNLOAD == 0 {
+        return plain::basic_challenge();
     }
 
-    // `book_format.lower()`, then `book_format.split(".")[0]`
+    // `book_format.lower()`, then `book_format.split(".")[0]`; this public build stores EPUB and PDF only.
     let book_format = book_format
         .to_lowercase()
         .split('.')
         .next()
         .unwrap_or("")
         .to_owned();
-    if book_format == "kepub" || book_format.is_empty() {
-        return flask(state, method, headers).await;
+    if book_format == "kepub" {
+        return plain::not_supported("Kepub downloads are not supported\n");
+    }
+    if !matches!(book_format.as_str(), "epub" | "pdf") {
+        return plain::not_found();
     }
     let metadata_db = settings.metadata_db();
     let (language, denied, allowed) = (
-        settings.guest_language.clone(),
-        settings.guest_denied_tags.clone(),
-        settings.guest_allowed_tags.clone(),
+        access.language.clone(),
+        access.denied.clone(),
+        access.allowed.clone(),
     );
     let lookup_format = book_format.clone();
     let found = tokio::task::spawn_blocking(move || {
@@ -116,14 +118,14 @@ async fn handle(
     .await;
     let record = match found {
         Ok(Ok(Some(record))) => record,
-        Ok(Ok(None)) => return flask(state, method, headers).await,
+        Ok(Ok(None)) => return plain::not_found(),
         Ok(Err(error)) => {
             tracing::error!("opds download metadata query failed: {error}");
-            return flask(state, method, headers).await;
+            return plain::internal_error();
         }
         Err(error) => {
             tracing::error!("opds download metadata task failed: {error}");
-            return flask(state, method, headers).await;
+            return plain::internal_error();
         }
     };
     let disk = settings
@@ -131,7 +133,7 @@ async fn handle(
         .join(&record.book_path)
         .join(format!("{}.{book_format}", record.name));
     if !disk.is_file() {
-        return flask(state, method, headers).await;
+        return plain::not_found();
     }
     let Some(disposition) = filename::content_disposition(
         record.title.as_deref(),
@@ -139,7 +141,7 @@ async fn handle(
         &book_format,
         settings.unicode_filename,
     ) else {
-        return flask(state, method, headers).await;
+        return plain::not_found();
     };
 
     // With embedded metadata the file is a fresh export of the book, as in `do_download_file`.
@@ -168,10 +170,9 @@ async fn handle(
                 path = file.path.clone();
                 staged = Some(file);
             }
-            // The library stays locked: the stored file is not an export, so let Flask (which waits too) answer.
             export::Outcome::Busy => {
                 drop(permit);
-                return flask(state, method, headers).await;
+                return busy_response();
             }
             // Flask serves the stored file when an export fails for another reason.
             export::Outcome::Failed => {}
@@ -188,9 +189,18 @@ async fn handle(
         staged.remove();
     }
     let status = response.status();
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
+    if status == StatusCode::NOT_FOUND {
+        return plain::not_found();
+    }
     if !(status.is_success() || status == StatusCode::NOT_MODIFIED) {
-        // 416 and the like are Flask's rendered error pages.
-        return flask(state, method, headers).await;
+        tracing::error!("opds download file response: {status}");
+        return plain::internal_error();
     }
 
     let out = response.headers_mut();
@@ -209,9 +219,14 @@ async fn handle(
         out.insert(header::CONTENT_DISPOSITION, value);
     }
 
-    // Counted when the response is built, before it streams (`ub.update_download` in `do_download_file`).
+    let user_id = if signed_in && access.role & (1 << 5) == 0 {
+        access.id
+    } else {
+        0
+    };
     let counter_db = state.app_db.clone();
-    match tokio::task::spawn_blocking(move || increment(&counter_db, book_id, 0, Utc::now())).await
+    match tokio::task::spawn_blocking(move || increment(&counter_db, book_id, user_id, Utc::now()))
+        .await
     {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
@@ -219,13 +234,37 @@ async fn handle(
         }
         Err(error) => tracing::warn!("download counter task failed: {error}"),
     }
+    let user_name = if user_id == 0 {
+        settings.guest_name.clone()
+    } else {
+        format!("user {user_id}")
+    };
     track(
         &state,
-        &settings.guest_name,
+        &user_name,
         &record.name,
         &book_format,
         &uri,
         &headers,
     );
+    response
+}
+
+fn numeric_id(text: &str) -> Option<i64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
+fn busy_response() -> Response {
+    let mut response = (StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable\n").into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
     response
 }

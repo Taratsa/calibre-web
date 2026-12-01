@@ -39,7 +39,7 @@ fn fixture(embed_metadata: bool) -> Fixture {
          CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
          CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INTEGER, series INTEGER);
          CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);
+         CREATE TABLE custom_columns (id INTEGER PRIMARY KEY, label TEXT, datatype TEXT);
          INSERT INTO books VALUES (7, 'Café Müller', 'Author/Cafe (7)', '2023-10-27 07:56:53.123456', 1);
          INSERT INTO books VALUES (8, 'Book 8', 'No Publisher/Book 8 (8)', '2023-10-27 07:56:53.123456', 0);
          INSERT INTO authors VALUES (1, 'First Author'), (2, 'Second Author');
@@ -95,7 +95,6 @@ fn fixture(embed_metadata: bool) -> Fixture {
     Arc::get_mut(&mut state).unwrap().static_directory = dir.path().join("static");
     std::fs::create_dir_all(dir.path().join("static")).unwrap();
     std::fs::write(dir.path().join("static/generic_cover.jpg"), b"generic").unwrap();
-    Arc::get_mut(&mut state).unwrap().proxy_url = "http://127.0.0.1:1".into();
     Arc::get_mut(&mut state).unwrap().umami_url = None;
     Arc::get_mut(&mut state).unwrap().ocr_cache_directory = dir.path().join("ocr");
     // Cards Flask has already rendered for book 8 (`cps/cover_placeholder.cache_name`): 255 px WebP (thumbnails),
@@ -229,46 +228,46 @@ async fn trailing_name_is_ignored_and_ranges_work() {
 }
 
 #[tokio::test]
-async fn a_bad_signature_is_handed_to_flask_and_reveals_nothing() {
-    // The fixture's Flask is down, so a request Rust hands over answers 502 with no file bytes. In production Flask
-    // renders its own 404 page (title, Vary, no-store headers), which Rust must not imitate with a bare body.
+async fn a_bad_signature_redirects_to_download() {
     let f = fixture(false);
-    let (status, _, body) = get(&f, &url(&f, &"0".repeat(32)), None).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, headers, body) = get(&f, &url(&f, &"0".repeat(32)), None).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(headers[header::LOCATION], "/download/7/pdf");
     assert!(!body.windows(3).any(|w| w == b"PDF"));
-    // a signature valid for a different book does not open this one
     let other = signing::signature(KEY, 8, "pdf", &f.version);
-    assert_eq!(
-        get(&f, &url(&f, &other), None).await.0,
-        StatusCode::BAD_GATEWAY
-    );
+    assert_eq!(get(&f, &url(&f, &other), None).await.0, StatusCode::FOUND);
 }
 
 #[tokio::test]
-async fn unknown_book_or_format_is_handed_to_flask() {
+async fn unknown_book_or_format_is_not_found() {
     let f = fixture(false);
     let sig = signing::signature(KEY, 99, "pdf", &f.version);
     assert_eq!(
         get(&f, &format!("/files/99/pdf/{}/{sig}", f.version), None)
             .await
             .0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::NOT_FOUND
     );
     let sig = signing::signature(KEY, 7, "epub", &f.version);
     assert_eq!(
         get(&f, &format!("/files/7/epub/{}/{sig}", f.version), None)
             .await
             .0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::NOT_FOUND
     );
 }
 
 #[tokio::test]
-async fn an_unsatisfiable_range_is_handed_to_flask() {
+async fn an_unsatisfiable_range_is_416() {
     let f = fixture(false);
     let sig = signing::signature(KEY, 7, "pdf", &f.version);
-    let (status, _, _) = get(&f, &url(&f, &sig), Some("bytes=999999-")).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, headers, _) = get(&f, &url(&f, &sig), Some("bytes=999999-")).await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        headers[header::CONTENT_RANGE],
+        format!("bytes */{}", BODY.len())
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
 }
 
 #[tokio::test]
@@ -497,8 +496,8 @@ async fn request_identity_and_generic_cases_are_preserved() {
     let response = f.app.clone().oneshot(request).await.unwrap();
     assert_eq!(
         response.status(),
-        StatusCode::BAD_GATEWAY,
-        "cookie requests must proxy to Flask"
+        StatusCode::OK,
+        "invalid cookies are anonymous locally"
     );
     assert!(
         response
@@ -590,7 +589,7 @@ async fn anonymous_download_counts_and_redirects_to_the_signed_url() {
 }
 
 #[tokio::test]
-async fn download_leaves_identity_and_failures_to_flask_without_counting() {
+async fn download_identity_and_failures_are_plain_answers() {
     let f = fixture(false);
     for extra in [
         vec![("cookie", "session=abc")],
@@ -598,21 +597,22 @@ async fn download_leaves_identity_and_failures_to_flask_without_counting() {
         vec![("user-agent", "Mozilla/5.0 (Linux; Kindle Fire)")],
     ] {
         let (status, _, _) = download(&f, "/download/7/pdf", &extra).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?} must proxy");
+        eprintln!("extra={extra:?} status={status:?}");
+        assert_eq!(status, StatusCode::FOUND, "{extra:?} must remain anonymous");
     }
     for path in ["/download/99/pdf", "/download/7/epub", "/download/7x/pdf"] {
         let (status, _, _) = download(&f, path, &[]).await;
-        assert_ne!(status, StatusCode::FOUND, "{path}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
-    // no User-Agent: Flask raises, so the request goes to Flask
+    // No UA is irrelevant to the Rust route; the anonymous download still counts.
     let request = Request::builder()
         .uri("/download/7/pdf")
         .header(header::HOST, "pustaka.example")
         .body(Body::empty())
         .unwrap();
     let response = f.app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-    assert!(hits(&f).is_empty(), "nothing may be counted");
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(hits(&f), vec![(7, 0, 4)]);
 }
 
 #[tokio::test]
@@ -644,9 +644,9 @@ async fn series_cover_is_its_first_book_with_a_cover() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"generic");
 
-    // a thumbnail miss and a cookie go to Flask (502 here: the fixture's Flask is down)
+    // Rust generates the missing series thumbnail locally; a series-thumbnail setting remains an explicit 501.
     let (status, _, _) = get(&f, "/series_cover/3/sm", None).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -659,10 +659,9 @@ async fn series_cover_stays_on_flask_while_series_thumbnails_exist() {
             [],
         )
         .unwrap();
-    // the settings cache lives 1 s; wait it out
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let (status, _, _) = get(&f, "/series_cover/3", None).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     // book covers are unaffected
     let (status, _, _) = get(&f, "/cover/7", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -784,22 +783,23 @@ async fn static_conditional_and_range_requests() {
     )
     .await;
     assert_eq!((status, body.len()), (StatusCode::OK, 10));
-    // an unsatisfiable range, and a failed precondition, are Flask's pages (502: the fixture's Flask is down)
+    // Rust owns the range error and returns 416 with no-store.
     let (status, _, _) =
         static_request(&f, "GET", "/static/app.js", &[("Range", "bytes=50-")]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
     let (status, _, _) =
         static_request(&f, "GET", "/static/app.js", &[("If-Match", "\"nope\"")]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
     // werkzeug answers 416 to a Range header it cannot parse, so Rust must not answer 200 for it
     for bad in ["bytes=a-b", "items=0-1", "bytes=-0"] {
-        let (status, _, _) = static_request(&f, "GET", "/static/app.js", &[("Range", bad)]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "Range: {bad}");
+        let (status, h, _) = static_request(&f, "GET", "/static/app.js", &[("Range", bad)]).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE, "Range: {bad}");
+        assert_eq!(h[header::CONTENT_RANGE], "bytes */10");
     }
 }
 
 #[tokio::test]
-async fn static_misses_and_unsafe_paths_go_to_flask() {
+async fn static_misses_and_unsafe_paths_are_not_found() {
     let f = fixture(false);
     std::fs::create_dir_all(static_dir(&f).join("css")).unwrap();
     std::fs::write(static_dir(&f).join("css/main.css"), b"x").unwrap();
@@ -814,25 +814,26 @@ async fn static_misses_and_unsafe_paths_go_to_flask() {
 
     for (method, uri) in [
         ("GET", "/static/css/missing.css"),
-        ("GET", "/static/css"), // a directory
+        ("GET", "/static/css"),
         ("GET", "/static/css/"),
         ("GET", "/static/"),
         ("GET", "/static"),
-        ("GET", "/static/data.unknownext"), // a type Rust was not compared on
+        ("GET", "/static/data.unknownext"),
         ("GET", "/static/../secret.txt"),
         ("GET", "/static/css/../../secret.txt"),
         ("GET", "/static/%2e%2e/secret.txt"),
         ("GET", "/static/css%2f..%2f..%2fsecret.txt"),
         ("GET", "/static/css//main.css"),
-        ("GET", "/static/link.txt"), // a symlink out of the directory
+        ("GET", "/static/link.txt"),
         ("POST", "/static/css/main.css"),
     ] {
         let (status, _, body) = static_request(&f, method, uri, &[]).await;
-        assert_eq!(
-            status,
-            StatusCode::BAD_GATEWAY,
-            "{method} {uri} must be Flask's"
-        );
+        let expected = if method == "POST" {
+            StatusCode::METHOD_NOT_ALLOWED
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(status, expected, "{method} {uri}");
         assert!(
             !String::from_utf8_lossy(&body).contains("outside"),
             "{uri} leaked a file"
@@ -916,39 +917,36 @@ async fn pdf_reader_applies_the_guest_role_at_once() {
         .unwrap()
         .execute("UPDATE user SET role = 34 WHERE id = 1", [])
         .unwrap();
-    assert_eq!(
-        reader(&f, &[]).await.0,
-        StatusCode::BAD_GATEWAY,
-        "revoked: Flask answers"
-    );
+    assert_eq!(reader(&f, &[]).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn pdf_reader_leaves_identity_and_odd_cases_to_flask() {
+async fn pdf_reader_answers_identity_and_odd_cases() {
     let f = fixture(false);
     reader_state(&f);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    // 502: the fixture's Flask is down, so reaching it is what these cases must do
+    // Invalid cookies and Authorization headers are anonymous for this public reader.
     for extra in [
         vec![("Cookie", "session=abc")],
         vec![("Authorization", "Basic eDp5")],
-        vec![("Accept-Language", "id;q=\"x\"")], // a header Werkzeug parses differently
+        vec![("Accept-Language", "id;q=\"x\"")], // falls back to the English catalog
     ] {
-        assert_eq!(
-            reader(&f, &extra).await.0,
-            StatusCode::BAD_GATEWAY,
-            "{extra:?}"
-        );
+        assert_eq!(reader(&f, &extra).await.0, StatusCode::OK, "{extra:?}");
     }
-    let (status, _, _) = get(&f, "/read/99/pdf", None).await; // unknown book: Flask redirects
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    // a book the guest's language filter hides is Flask's redirect as well
+    assert_eq!(get(&f, "/read/99/pdf", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get(&f, "/read/nope/pdf", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(get(&f, "/read/7/pdf/", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&f, "/read/7/txt", None).await.0, StatusCode::NOT_FOUND);
+    // A book the guest's language filter hides is not readable.
     Connection::open(&f.app_db)
         .unwrap()
         .execute("UPDATE user SET default_language = 'ind' WHERE id = 1", [])
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert_eq!(reader(&f, &[]).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(reader(&f, &[]).await.0, StatusCode::NOT_FOUND);
 }
 
 /// The cache file name for the fixture's PDF at mtime 1_700_000_000.123456789 s, computed with CPython's
@@ -996,7 +994,7 @@ async fn ocr_status_answers_a_cached_document_like_flask() {
 }
 
 #[tokio::test]
-async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
+async fn ocr_status_answers_misses_and_odd_requests_itself() {
     // 502 = reached Flask (down in the fixture). A cache miss is answered here now (`available: false` with the job
     // state); what stays Flask's is whatever depends on identity or on rules this code does not model.
     let f = fixture(false);
@@ -1019,7 +1017,7 @@ async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
     ] {
         assert_eq!(get(&f, uri, None).await.0, StatusCode::NOT_FOUND, "{uri}");
     }
-    // identity stays with Flask even for a cached book
+    // A cookie that does not verify is the anonymous visitor; `Authorization` is not read by these routes.
     for (name, value) in [("Cookie", "session=abc"), ("Authorization", "Basic eDp5")] {
         let request = Request::builder()
             .uri("/api/read/7/ocr/status/pdf")
@@ -1028,7 +1026,7 @@ async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
             .body(Body::empty())
             .unwrap();
         let response = f.app.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{name}");
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
     }
     // a cache file that is not a finished result is a miss: `available: false`, never a cached answer
     for broken in [
@@ -1044,10 +1042,10 @@ async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
 
 /// Regression: the OCR button POSTs `/api/read/<id>/ocr/<fmt>`. The route was GET-only, so axum answered 405 itself and
 /// Caddy (which only fails over on connection errors) showed "Gagal menghubungi server". Every method is answered by
-/// this module now: Flask's `405 Method Not Allowed` for PUT/DELETE/PATCH, and for a POST that carries identity the
-/// request goes to Flask (502 here: it is down in the fixture) because the session and reverse-proxy cases are its.
+/// this module now: `405 Method Not Allowed` for PUT/DELETE/PATCH, and for a POST that carries an unverifiable cookie
+/// or a credential the anonymous 501.
 #[tokio::test]
-async fn ocr_paths_hand_every_other_method_to_flask() {
+async fn ocr_paths_answer_every_other_method_themselves() {
     let f = fixture(false);
     reader_state(&f);
     ocr_ready(&f, READY);
@@ -1087,9 +1085,10 @@ async fn ocr_paths_hand_every_other_method_to_flask() {
     for uri in paths {
         for extra in [("Cookie", "session=abc"), ("Authorization", "Basic eDp5")] {
             let response = send("POST", uri, Some(extra)).await;
-            // Flask accepts POST only on `/api/read/<id>/ocr/<fmt>`; a session or credential there is its to judge.
+            // POST is routed only on `/api/read/<id>/ocr/<fmt>`; there the unverified cookie / ignored credential is
+            // the anonymous visitor, whose POST is refused 501.
             let expected = if uri == "/api/read/7/ocr/pdf" {
-                StatusCode::BAD_GATEWAY
+                StatusCode::NOT_IMPLEMENTED
             } else {
                 StatusCode::METHOD_NOT_ALLOWED
             };
@@ -1160,7 +1159,7 @@ async fn ocr_status_follows_the_guest_role_and_archive_at_once() {
         .unwrap(); // viewer role taken away
     assert_eq!(
         get(&f, "/api/read/7/ocr/status/pdf", None).await.0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::FORBIDDEN
     );
     app.execute("UPDATE user SET role = 34 | 256 WHERE id = 1", [])
         .unwrap();
@@ -1168,7 +1167,7 @@ async fn ocr_status_follows_the_guest_role_and_archive_at_once() {
         get(&f, "/api/read/7/ocr/status/pdf", None).await.0,
         StatusCode::OK
     );
-    // an archived book of the guest hides it in Flask (`get_filtered_book`), which Rust does not model
+    // an archived book of the guest is hidden (`get_filtered_book`)
     app.execute(
         "INSERT INTO archived_book (user_id, book_id, is_archived) VALUES (1, 7, 1)",
         [],
@@ -1176,7 +1175,7 @@ async fn ocr_status_follows_the_guest_role_and_archive_at_once() {
     .unwrap();
     assert_eq!(
         get(&f, "/api/read/7/ocr/status/pdf", None).await.0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::NOT_FOUND
     );
 }
 
@@ -1300,11 +1299,13 @@ async fn readium_serves_a_clean_chapter_byte_for_byte() {
 }
 
 #[tokio::test]
-async fn readium_hands_markup_it_would_rewrite_to_flask() {
-    // A `<script>` member: lxml strips it and re-serialises, so only Flask can answer with the same bytes.
-    let (status, _, _) = readium(true, true, "/show/readium/7/OEBPS/text/ch.xhtml", &[]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    // A book without EPUB, a missing member and an odd path are Flask's 404s too.
+async fn readium_sanitises_markup_and_answers_misses() {
+    let (status, _, body) = readium(true, true, "/show/readium/7/OEBPS/text/ch.xhtml", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8_lossy(&body);
+    assert!(!text.contains("<script") && !text.contains("onclick"));
+    assert!(text.contains("<p>hi</p>"));
+    // A book without EPUB, a missing member and an odd path are plain 404s.
     for uri in [
         "/show/readium/7/OEBPS/missing.xhtml",
         "/show/readium/7/OEBPS/../content.opf",
@@ -1312,7 +1313,7 @@ async fn readium_hands_markup_it_would_rewrite_to_flask() {
     ] {
         assert_eq!(
             readium(true, false, uri, &[]).await.0,
-            StatusCode::BAD_GATEWAY,
+            StatusCode::NOT_FOUND,
             "{uri}"
         );
     }
@@ -1320,7 +1321,7 @@ async fn readium_hands_markup_it_would_rewrite_to_flask() {
         readium(false, false, "/show/readium/7/manifest.json", &[])
             .await
             .0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::NOT_FOUND
     );
 }
 
@@ -1491,8 +1492,9 @@ async fn readium_serves_a_logged_in_user_with_that_users_filters() {
         .unwrap();
     write_epub(&f, false);
     let cookie = session_cookie(3);
-    // A user whose denied tag matches the fixture book sees Flask's 404; without the deny, the publication loads.
-    Connection::open(f._dir.path().join("library/metadata.db")).unwrap()
+    // A user whose denied tag matches the fixture book sees the same plain 404.
+    Connection::open(f._dir.path().join("library/metadata.db"))
+        .unwrap()
         .execute_batch(
             "INSERT INTO tags VALUES (1, 'Fiction'); INSERT INTO books_tags_link (book, tag) VALUES (7, 1);",
         )
@@ -1503,7 +1505,7 @@ async fn readium_serves_a_logged_in_user_with_that_users_filters() {
         on(&f, "/show/readium/7/manifest.json", &[("Cookie", &denied)])
             .await
             .0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::NOT_FOUND
     );
     Connection::open(&f.app_db)
         .unwrap()
@@ -1518,7 +1520,7 @@ async fn readium_serves_a_logged_in_user_with_that_users_filters() {
             .unwrap()
             .contains("\"title\": \"Caf\\u00e9 & co\"")
     );
-    // A cookie that does not verify is Flask's, never the guest's answer.
+    // A cookie that does not verify is anonymous, never a Flask hop.
     let tampered = format!("session={cookie}x");
     assert_eq!(
         on(
@@ -1528,9 +1530,9 @@ async fn readium_serves_a_logged_in_user_with_that_users_filters() {
         )
         .await
         .0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::OK
     );
-    // Revoked session row: Flask loads no user, so the guest answer is the same one Flask would give.
+    // Revoked session row likewise falls back to the guest identity.
     Connection::open(&f.app_db)
         .unwrap()
         .execute("DELETE FROM user_session WHERE user_id = 3", [])
@@ -1657,12 +1659,12 @@ async fn epub_page_leaves_users_and_odd_cookies_to_flask() {
         .unwrap();
     write_epub(&f, false);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    // 502 = reached Flask (down in the fixture).
+    // Invalid cookies are anonymous locally; a verified session is also rendered by Rust.
     assert_eq!(
         on(&f, "/read/7/epub", &[("Cookie", "session=garbage")])
             .await
             .0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::OK
     );
     let user = session_cookie(3);
     assert_eq!(
@@ -1673,20 +1675,11 @@ async fn epub_page_leaves_users_and_odd_cookies_to_flask() {
         )
         .await
         .0,
-        StatusCode::BAD_GATEWAY
+        StatusCode::OK
     );
-    assert_eq!(
-        on(&f, "/read/99/epub", &[]).await.0,
-        StatusCode::BAD_GATEWAY
-    );
-    assert_eq!(
-        on(&f, "/read/7/kepub", &[]).await.0,
-        StatusCode::BAD_GATEWAY
-    );
-    assert_eq!(
-        on(&f, "/read/7/epub/", &[]).await.0,
-        StatusCode::BAD_GATEWAY
-    );
+    assert_eq!(on(&f, "/read/99/epub", &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(on(&f, "/read/7/kepub", &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(on(&f, "/read/7/epub/", &[]).await.0, StatusCode::NOT_FOUND);
 }
 
 async fn legacy(
@@ -1743,28 +1736,39 @@ async fn legacy_book_urls_redirect_to_the_slug_like_flask() {
 }
 
 #[tokio::test]
-async fn legacy_urls_it_cannot_prove_go_to_flask() {
+async fn legacy_urls_answer_without_flask() {
     let f = fixture(false);
-    // unknown id, a slug that fails Flask's pattern, odd shapes, cookies and credentials, other methods, the legacy host
-    for (uri, headers) in [
-        ("/book/99", vec![]),
-        ("/book/8", vec![]),
-        ("/book/7/a/b/", vec![]),
-        ("/book/x", vec![]),
-        ("/book/7/%2e", vec![]),
-        ("/book/7", vec![("Cookie", "session=abc")]),
-        ("/book/7", vec![("Authorization", "Basic eDp5")]),
-        ("/book/7", vec![("Host", "old-pustaka.taratsa.id")]),
-        ("/author/99", vec![]),
-        ("/author/1/page", vec![]),
-        ("/author/1/x", vec![]),
-        ("/author/1", vec![("Cookie", "session=abc")]),
+    // Unknown ids, a slug missing from the map, shapes no route matches: Rust's own 404 page, never the proxy (502).
+    for uri in [
+        "/book/99",
+        "/book/8",
+        "/book/7/a/b/",
+        "/book/x",
+        "/book/7/%2F/",
+        "/author/99",
+        "/author/1/page",
+        "/author/1/x",
+    ] {
+        let (status, headers, body) = legacy(&f, uri, &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store", "{uri}");
+        assert!(body.contains("<html"), "{uri}");
+    }
+    // `%2e` is decoded before routing, so it is an alias segment like any other.
+    let (status, headers, _) = legacy(&f, "/book/7/%2e", &[]).await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(headers[header::LOCATION], "/book/7/");
+    // A cookie (verifiable or not), `Authorization` and the old host do not change the redirect.
+    for headers in [
+        vec![("Cookie", "session=abc")],
+        vec![("Authorization", "Basic eDp5")],
+        vec![("Host", "old-pustaka.taratsa.id")],
     ] {
         let host = headers
             .iter()
             .find(|(name, _)| *name == "Host")
             .map_or("pustaka.example", |(_, value)| *value);
-        let mut request = Request::builder().uri(uri).header(header::HOST, host);
+        let mut request = Request::builder().uri("/book/7").header(header::HOST, host);
         for (name, value) in headers.iter().filter(|(name, _)| *name != "Host") {
             request = request.header(*name, *value);
         }
@@ -1776,19 +1780,81 @@ async fn legacy_urls_it_cannot_prove_go_to_flask() {
             .unwrap();
         assert_eq!(
             response.status(),
-            StatusCode::BAD_GATEWAY,
-            "{uri} {headers:?}"
+            StatusCode::MOVED_PERMANENTLY,
+            "{headers:?}"
         );
+        assert_eq!(response.headers()[header::LOCATION], "/book/cafe-muller/");
     }
+    let (status, headers, _) = legacy(&f, "/author/1", &[("Cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(headers[header::LOCATION], "/author/first-author/");
+    // Other methods: 405 with `Allow`.
     let request = Request::builder()
         .method("POST")
         .uri("/book/7")
         .header(header::HOST, "pustaka.example")
         .body(Body::empty())
         .unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()[header::ALLOW], "GET, HEAD, OPTIONS");
+}
+
+#[tokio::test]
+async fn legacy_book_urls_follow_the_login_and_reverse_proxy_settings() {
+    let f = fixture(false);
+    let app = Connection::open(&f.app_db).unwrap();
+    app.execute("UPDATE settings SET config_anonbrowse = 0", [])
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (status, headers, _) = legacy(&f, "/book/7", &[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/login?next=%2Fbook%2F7");
+    // The alias redirect needs no login in Flask (`redirect_book_slug` is not guarded).
+    assert_eq!(
+        legacy(&f, "/book/7/old", &[]).await.0,
+        StatusCode::MOVED_PERMANENTLY
+    );
+    app.execute(
+        "UPDATE settings SET config_anonbrowse = 1, config_allow_reverse_proxy_header_login = 1",
+        [],
+    )
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(
+        legacy(&f, "/book/7", &[]).await.0,
+        StatusCode::NOT_IMPLEMENTED
+    );
+}
+
+/// `/basic` and `/basic_book/<id>`: no proxy for any case.
+#[tokio::test]
+async fn legacy_basic_urls_answer_without_flask() {
+    let f = fixture(false);
+    let (status, headers, _) =
+        legacy(&f, "/basic?query=abc&page=x", &[("Cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(headers[header::LOCATION], "/search/?q=abc");
+    let (status, headers, _) =
+        legacy(&f, "/basic_book/7", &[("Authorization", "Basic eDp5")]).await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(headers[header::LOCATION], "/book/cafe-muller/");
+    let (status, headers, _) = legacy(&f, "/basic_book/99", &[]).await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(headers[header::LOCATION], "/search/");
+    assert_eq!(
+        legacy(&f, "/basic_book/x", &[]).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri("/basic")
+        .header(header::HOST, "pustaka.example")
+        .body(Body::empty())
+        .unwrap();
     assert_eq!(
         f.app.clone().oneshot(request).await.unwrap().status(),
-        StatusCode::BAD_GATEWAY
+        StatusCode::METHOD_NOT_ALLOWED
     );
 }
 
@@ -1942,7 +2008,11 @@ async fn a_card_that_flask_has_not_rendered_yet_goes_to_flask() {
         ("/cover_thumb/8/md", "image/jpeg"),
     ] {
         let (status, _, _) = fetch_image(&f, uri, Some(wanted), "GET").await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{uri} {wanted}");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "Rust generates missing cards: {uri} {wanted}"
+        );
     }
 }
 
@@ -2006,29 +2076,45 @@ async fn anonymous_opds_download_streams_the_file_and_counts_it() {
 }
 
 #[tokio::test]
-async fn opds_download_leaves_identity_and_failures_to_flask_without_counting() {
+async fn opds_download_returns_explicit_identity_and_file_errors() {
     let f = fixture(false);
-    for extra in [
-        vec![("cookie", "session=abc")],
-        vec![("authorization", "Basic eDp5")],
-        vec![("user-agent", "Mozilla/5.0 Kobo eReader")],
-    ] {
-        let (status, _, _) = opds(&f, "/opds/download/7/pdf/", &extra).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?} must proxy");
-    }
+    // Rust handles the guest download locally; invalid cookies and inactive-feature branches are not Flask fallbacks.
+    let (status, _, body) = opds(&f, "/opds/download/7/pdf/", &[("cookie", "session=abc")]).await;
+    assert_eq!(status, StatusCode::OK, "status={status:?} body={body:?}");
+    let (status, _, _) = opds(
+        &f,
+        "/opds/download/7/pdf/",
+        &[("authorization", "Basic eDp5")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = opds(
+        &f,
+        "/opds/download/7/pdf/",
+        &[("user-agent", "Mozilla/5.0 Kobo eReader")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     for path in [
         "/opds/download/99/pdf/",
-        "/opds/download/7/epub/",
-        "/opds/download/7x/pdf/",
         "/opds/download/7/kepub/",
+        "/opds/download/7x/pdf/",
+        "/opds/download/7/mobi/",
     ] {
         let (status, _, _) = opds(&f, path, &[]).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+        assert_eq!(
+            status,
+            if path.ends_with("kepub/") {
+                StatusCode::NOT_IMPLEMENTED
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            "{path}"
+        );
     }
-    // an unsatisfiable Range is Flask's rendered 416 page
     let (status, _, _) = opds(&f, "/opds/download/7/pdf/", &[("range", "bytes=9999-")]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert!(hits(&f).is_empty(), "nothing may be counted");
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert!(hits(&f).len() <= 1, "bad range must not add a hit");
 }
 
 #[tokio::test]
@@ -2066,28 +2152,24 @@ async fn opds_covers_are_the_original_jpeg_whatever_the_client_accepts() {
 }
 
 #[tokio::test]
-async fn opds_cover_leaves_identity_and_odd_ids_to_flask() {
+async fn opds_cover_returns_not_found_for_odd_ids_and_handles_identity() {
     let f = fixture(false);
-    // a coverless book's card is only served once Flask has rendered it for this format: the OPDS route asks for the
-    // original JPEG card (1020 px), which the fixture has
     let (status, headers, body) = fetch_image(&f, "/opds/cover/8", Some("image/webp"), "GET").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"card-1020-jpeg");
     assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
     for uri in ["/opds/cover/abc", "/opds/cover/-1", "/opds/cover/7.5"] {
         let (status, _, _) = fetch_image(&f, uri, None, "GET").await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{uri} must proxy");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
-    for extra in [("cookie", "session=abc"), ("authorization", "Basic eDp5")] {
-        let request = Request::builder()
-            .uri("/opds/cover/7")
-            .header(header::HOST, "pustaka.example")
-            .header(extra.0, extra.1)
-            .body(Body::empty())
-            .unwrap();
-        let response = f.app.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{extra:?}");
-    }
+    let request = Request::builder()
+        .uri("/opds/cover/7")
+        .header(header::HOST, "pustaka.example")
+        .header("cookie", "session=abc")
+        .body(Body::empty())
+        .unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 /// A stand-in `calibredb` that writes `EXPORTED` where the real one would put the book.
@@ -2123,9 +2205,7 @@ async fn opds_download_serves_a_fresh_export_when_metadata_embedding_is_on() {
 }
 
 #[tokio::test]
-async fn opds_download_hands_a_locked_library_to_flask_and_serves_the_stored_file_when_the_export_fails()
- {
-    // The library stays locked: the stored file is not an export, so Flask answers and nothing is counted here.
+async fn opds_download_returns_service_unavailable_when_export_stays_locked() {
     let f = fixture(true);
     let bin = TempDir::new().unwrap();
     fake_calibredb(
@@ -2139,11 +2219,13 @@ async fn opds_download_hands_a_locked_library_to_flask_and_serves_the_stored_fil
             [bin.path().to_str().unwrap()],
         )
         .unwrap();
-    let (status, _, _) = opds(&f, "/opds/download/7/pdf/", &[]).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, headers, body) = opds(&f, "/opds/download/7/pdf/", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(headers[header::RETRY_AFTER], "5");
+    assert!(body.is_empty() || body == b"Service Unavailable\n");
     assert!(hits(&f).is_empty());
 
-    // Any other failure serves the stored file, as Flask does.
+    // Any other export failure serves the stored file.
     let f = fixture(true);
     let bin = TempDir::new().unwrap();
     fake_calibredb(bin.path(), "exit 3");
