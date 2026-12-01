@@ -1284,6 +1284,10 @@ Two live search systems (plus the legacy advanced-search form):
   fallbacks and other compatibility paths. Validated Caddy patches remain unapplied; no deployment or restart has occurred.
 
 - **Legacy full book editor retirement (2026-12-01):** Rust owns `GET /admin/book/<id>` and sends an authenticated editor to `/admin/books?q=<id>`, the supported field-level manager. Anonymous requests still redirect to login and signed-in accounts without the edit/admin role receive 403. `POST /admin/book/<id>` and `POST /admin/book/convert/<id>` require the same editor authorization, then answer 410 Gone with a link to `/admin/books`; submitted full-form or conversion metadata is never proxied or saved. The add-format `/upload` flow remains separate.
+- **Inactive public route retirement boundary (2026-12-01):** `/register` is disabled by `config_public_reg=0`, `/remote/login`,
+  `/verify/<token>` and `/ajax/verify_token` are disabled by `config_remote_login=0`, and `/kobo/*` is disabled by
+  `config_kobo_sync=0`. These are not public-user features and are not ported. Keep the Flask matcher only as a compatibility
+  fallback until the Python runtime is removed; a future Caddy cutover may return explicit 404/410 responses for these paths.
 
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the
