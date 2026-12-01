@@ -1271,16 +1271,19 @@ Two live search systems (plus the legacy advanced-search form):
   The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
   underlying guarded helpers remain for now because active Flask editor/web paths still import cleanup/Drive branches. This
   is not a Python-stage removal or a live deploy.
-- Removing Flask now is unsafe: `cps/` still owns the add-format editor form, legacy fallback, remaining admin/task actions,
-  duplicate resolution preview/execute and several compatibility paths. `/basic`, `/stats`, shelves, the admin dashboard,
-  logout, local `/me`, the public corpus API and the anonymous local binary `/show` fast path are Rust-owned, but the Docker
-  Python runtime and Caddy Flask upstream stay until the remaining paths are either ported or deliberately retired.
+- Removing Flask now is unsafe: `cps/` still owns OCR/analysis/sentiment/metadata action routes, OPDS shelf feeds,
+  legacy AJAX/admin helpers and reader/file compatibility paths. `/basic`, `/stats`, shelves, the admin dashboard, logout,
+  local `/me`, the public corpus API, anonymous local binary `/show`, duplicate resolution and the legacy full editor retirement
+  boundary are Rust-owned. The Docker Python runtime and Caddy Flask upstream stay until the remaining paths are either
+  ported or deliberately retired.
 - Final route audit (2026-12-01): Rust now owns `/admin`, `/admin/view`, `/admin/alive`, `/stats`, `/basic*`, `/shelf*`,
-  `/simpleshelf/*`, `/tasks*`, `/duplicates` safe actions, `/logout`, local `/me`, `/api/analysis/corpus`, and the
-  anonymous local non-TXT `/show` fast path. Flask still owns `/register`, `/remote_login`, `/upload` (add-format),
-  `/admin/book/*`, `/admin/books` fallbacks, `/ajax/*`, OCR/analysis/sentiment/metadata action routes, duplicate resolution,
-  OPDS shelf feeds, TXT/credential/ACL/Drive reader fallbacks and other compatibility paths. Validated Caddy patches remain
-  unapplied; no deployment or restart has occurred.
+  `/simpleshelf/*`, `/tasks*`, `/duplicates` safe and resolution actions, `/logout`, local `/me`, `/api/analysis/corpus`,
+  anonymous local non-TXT `/show`, `/upload` add-format PDF/EPUB handling, and the legacy `/admin/book/<id>` GET redirect/
+  POST retirement responses. Flask still owns `/register`, `/remote_login`, unsupported `/upload` storage/formats, `/admin/books`
+  fallbacks, `/ajax/*`, OCR/analysis/sentiment/metadata action routes, OPDS shelf feeds, TXT/credential/ACL/Drive reader
+  fallbacks and other compatibility paths. Validated Caddy patches remain unapplied; no deployment or restart has occurred.
+
+- **Legacy full book editor retirement (2026-12-01):** Rust owns `GET /admin/book/<id>` and sends an authenticated editor to `/admin/books?q=<id>`, the supported field-level manager. Anonymous requests still redirect to login and signed-in accounts without the edit/admin role receive 403. `POST /admin/book/<id>` and `POST /admin/book/convert/<id>` require the same editor authorization, then answer 410 Gone with a link to `/admin/books`; submitted full-form or conversion metadata is never proxied or saved. The add-format `/upload` flow remains separate.
 
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the

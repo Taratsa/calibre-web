@@ -907,3 +907,54 @@ async fn verify_delete_guards(f: &Fixture) {
     assert!(lib_file(f, "abc/Solo (10)/Solo.pdf"));
     assert!(lib_file(f, "abc/Second (11)/Second.epub"));
 }
+
+#[tokio::test]
+async fn legacy_full_editor_is_redirected_or_retired_without_mutation() {
+    let f = fixture();
+
+    let anonymous = call(&f, "GET", "/admin/book/10", None, None).await;
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+    assert!(anonymous.location().starts_with("/login?next="));
+
+    let non_editor = login(&f, "hermes").await;
+    let forbidden = call(&f, "GET", "/admin/book/10", Some(&non_editor), None).await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let admin = login(&f, "adminzxc").await;
+    let manager = call(&f, "GET", "/admin/book/10", Some(&admin), None).await;
+    assert_eq!(manager.status, StatusCode::SEE_OTHER);
+    assert_eq!(manager.location(), "/admin/books?q=10");
+
+    let retired = call(
+        &f,
+        "POST",
+        "/admin/book/10",
+        Some(&admin),
+        Some("title=changed&metadata=must-not-be-saved".to_owned()),
+    )
+    .await;
+    assert_eq!(retired.status, StatusCode::GONE);
+    assert!(retired.body.contains("tidak disimpan"), "{}", retired.body);
+    assert!(retired.body.contains("/admin/books"), "{}", retired.body);
+
+    let conversion = call(
+        &f,
+        "POST",
+        "/admin/book/convert/10",
+        Some(&admin),
+        Some("format=epub&metadata=must-not-be-saved".to_owned()),
+    )
+    .await;
+    assert_eq!(conversion.status, StatusCode::GONE);
+    assert!(
+        conversion.body.contains("/admin/books"),
+        "{}",
+        conversion.body
+    );
+
+    let title: String = Connection::open(&f.metadata)
+        .unwrap()
+        .query_row("SELECT title FROM books WHERE id=10", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "Solo <b>");
+}

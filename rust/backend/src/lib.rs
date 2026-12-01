@@ -38,6 +38,7 @@ pub mod health;
 pub mod jobs;
 pub mod legacy;
 pub mod legacy_basic;
+pub mod legacy_editor;
 pub mod library;
 pub mod locale;
 pub mod login;
@@ -225,6 +226,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(legacy::routes())
         .merge(legacy_basic::routes())
         .merge(shelf_admin::routes())
+        .merge(crate::legacy_editor::routes())
         .merge(crate::login::routes())
         .merge(crate::logout::routes())
         .merge(crate::profile::routes())
@@ -246,7 +248,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::config_admin::routes())
         .merge(crate::dbconfig_admin::routes())
         .merge(crate::duplicates_admin::routes())
-        .merge(crate::duplicates_resolve::routes())
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
         .merge(crate::schedule_admin::routes())
