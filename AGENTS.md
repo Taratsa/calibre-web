@@ -1263,10 +1263,10 @@ Two live search systems (plus the legacy advanced-search form):
   The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
   underlying guarded helpers remain for now because active Flask editor/web paths still import cleanup/Drive branches. This
   is not a Python-stage removal or a live deploy.
-- Removing Flask now is unsafe: `cps/` still owns shelf mutations, the add-format editor form, legacy fallback, remaining
-  admin/task actions, and several compatibility paths. `/basic` now redirects valid anonymous requests through Rust, and
-  `/stats` is Rust-owned, but the Docker Python runtime and Caddy Flask upstream stay until shelf edits, add-format upload,
-  resolution preview/execute and remaining compatibility paths are either ported or deliberately retired.
+- Removing Flask now is unsafe: `cps/` still owns the add-format editor form, legacy fallback, remaining admin/task actions,
+  duplicate resolution preview/execute and several compatibility paths. `/basic`, `/stats`, shelves and the admin dashboard
+  are Rust-owned, but the Docker Python runtime and Caddy Flask upstream stay until those remaining paths are either ported or
+  deliberately retired.
 
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the
