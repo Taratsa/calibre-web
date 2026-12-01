@@ -195,7 +195,7 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 - **The guest gate (`opds::gate`) refuses: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google
   Drive, a restricted column, **any custom column** (Flask prints it in every entry), a guest with archived books, a
   locale outside `en`/`id`, and the feeds not ported (`hot` deletes download rows, `discover` is random,
-  `readbooks`/`unreadbooks`/`shelfindex` are per-user). `/opds/stats` is the public JSON count
+  `shelfindex` is per-user; `readbooks`/`unreadbooks` are retired to a Rust 404, see below). `/opds/stats` is the public JSON count
   endpoint; it reads `books`, `authors`, `tags` and `series` read-only. A failed query or an odd offset
   (`?offset=abc`, Flask 500) goes to Flask too; `/opds/rated` is now the deterministic public exception and filters
   `ratings.rating > 9` with the same guest visibility query.
@@ -1276,7 +1276,7 @@ Two live search systems (plus the legacy advanced-search form):
   remains enabled and public registration is disabled. The legacy `/ajax/bookmark/*`, `/ajax/toggleread/*`,
   `/ajax/togglearchived/*` and `/ajax/view` endpoints are not visitor requirements and should not be ported merely for the
   new PDF/EPUB readers; the anonymous Rust EPUB shell deliberately sets `useBookmarks=false`.
-- **Legacy/account-only route retirement (2026-12-01):** Rust's `retired_legacy.rs` answers every method on `/send/*`, `/downloadlist`, `/table`, the retired book/user/bookmark/read/archive/view AJAX endpoints, the typeahead JSON endpoints and `/metadata/*` with a plain `404 Not found` and `Cache-Control: no-store`. It does not claim the active admin `/ajax/updateThumbnails`, the already-retired `/ajax/verify_token`, or public download/files/read paths.
+- **Legacy/account-only route retirement (2026-12-01):** Rust's `retired_legacy.rs` answers every method on `/send/*`, `/downloadlist`, `/table`, the retired book/user/bookmark/read/archive/view AJAX endpoints, the typeahead JSON endpoints, `/metadata/*` and the account read-state OPDS feeds `/opds/readbooks` and `/opds/unreadbooks` (with and without a trailing slash or sub-path) with a plain `404 Not found` and `Cache-Control: no-store`. The public-only product has no read state, so the anonymous guest (user 0) never stands in for it; every other `/opds/*` route, including `/opds/shelfindex`, is unchanged. It does not claim the active admin `/ajax/updateThumbnails`, the already-retired `/ajax/verify_token`, or public download/files/read paths.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
   The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their

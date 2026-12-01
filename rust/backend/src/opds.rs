@@ -7,8 +7,8 @@
 //!
 //! Everything that needs an identity or has side effects stays Flask's: a cookie or `Authorization` header, reverse-proxy
 //! login, anonymous browsing off, Google Drive, a restricted column, custom columns (their values are printed in every
-//! entry), an identity with archived books, a locale Rust cannot translate, `/opds/{readbooks,unreadbooks}` and the
-//! shelf feeds (per-user rows) and any error. `/opds/hot` reads download counts without Flask's stale-row cleanup;
+//! entry), an identity with archived books, a locale Rust cannot translate, `/opds/shelfindex` and the
+//! shelf feeds (per-user rows) and any error (`/opds/{readbooks,unreadbooks}` are a Rust 404 in [`crate::retired_legacy`]). `/opds/hot` reads download counts without Flask's stale-row cleanup;
 //! `/opds/discover` uses a read-only random query. All other fallbacks leave through
 //! [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth. `/opds/search/<q>` lives in
 //! [`crate::opds_search`].

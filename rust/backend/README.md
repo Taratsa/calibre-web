@@ -108,7 +108,7 @@ quotes path segments with werkzeug's `UnicodeConverter`, both reproduced here.
 The guard is `opds::gate`: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google Drive, a
 restricted column, any custom column (its value is printed in every entry) or an identity with archived books leaves the
 request to Flask, as does a locale outside `en`/`id` and every feed that is not ported (`/opds/hot` deletes rows,
-`/opds/discover` is random, `/opds/{readbooks,unreadbooks,shelfindex}` are per-user
+`/opds/discover` is random, `/opds/shelfindex` is per-user, `/opds/{readbooks,unreadbooks}` are retired to a Rust 404 (`src/retired_legacy.rs`)
 and the four 404s a guest's sidebar produces). `/opds/stats` is the public JSON count endpoint; it
 reads `books`, `authors`, `tags` and `series` read-only. Every fallback goes through `opds_guard::forward`, which
 keeps the 2FA refusal for Basic auth; `opds_download` and the OPDS cover route use the same door.

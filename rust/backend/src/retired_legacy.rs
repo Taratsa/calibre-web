@@ -62,6 +62,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/metadata", any(retired))
         .route("/metadata/", any(retired))
         .route("/metadata/{*path}", any(retired))
+        // Account read-state OPDS feeds: the public-only product has no per-user read state, and the anonymous guest (user 0)
+        // must not stand in for one. Every other `/opds/*` route keeps its Rust handler or the 2FA guard.
+        .route("/opds/readbooks", any(retired))
+        .route("/opds/readbooks/", any(retired))
+        .route("/opds/readbooks/{*path}", any(retired))
+        .route("/opds/unreadbooks", any(retired))
+        .route("/opds/unreadbooks/", any(retired))
+        .route("/opds/unreadbooks/{*path}", any(retired))
 }
 
 async fn retired() -> Response {
@@ -132,6 +140,12 @@ mod tests {
         "/metadata/provider",
         "/metadata/provider/google",
         "/metadata/search",
+        "/opds/readbooks",
+        "/opds/readbooks/",
+        "/opds/readbooks/page/2",
+        "/opds/unreadbooks",
+        "/opds/unreadbooks/",
+        "/opds/unreadbooks/page/2",
     ];
 
     fn app() -> axum::Router {
@@ -221,5 +235,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+    }
+
+    #[tokio::test]
+    async fn opds_read_state_retirement_leaves_other_opds_routes_alone() {
+        let other = axum::Router::new()
+            .route(
+                "/opds/shelfindex",
+                axum::routing::any(|| async { StatusCode::IM_A_TEAPOT }),
+            )
+            .route(
+                "/opds/{*rest}",
+                axum::routing::any(|| async { StatusCode::ACCEPTED }),
+            );
+        let app = other
+            .merge(routes())
+            .with_state(Arc::new(AppState::new("/nonexistent/app.db".into(), 1)));
+        for (uri, expected) in [
+            ("/opds/shelfindex", StatusCode::IM_A_TEAPOT),
+            ("/opds/readbooksx", StatusCode::ACCEPTED),
+            ("/opds/new", StatusCode::ACCEPTED),
+            ("/opds/readbooks", StatusCode::NOT_FOUND),
+            ("/opds/unreadbooks/", StatusCode::NOT_FOUND),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{uri}");
+        }
     }
 }
