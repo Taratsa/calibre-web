@@ -49,28 +49,66 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/api/read/{book_id}/ocr/status",
-            get(status).fallback(to_flask),
+            get(status).fallback(other_method),
         )
         .route(
             "/api/read/{book_id}/ocr/status/",
-            get(status).fallback(to_flask),
+            get(status).fallback(other_method),
         )
         .route(
             "/api/read/{book_id}/ocr/status/{format}",
-            get(status_format).fallback(to_flask),
+            get(status_format).fallback(other_method),
         )
         .route(
             "/api/read/{book_id}/ocr/status/{format}/",
-            get(status_format).fallback(to_flask),
+            get(status_format).fallback(other_method),
         )
-        .route("/api/read/{book_id}/ocr", get(document).fallback(to_flask))
-        // POST queues an OCR job: Flask's in-memory worker queue owns that, so every non-GET method on these paths is
-        // proxied unchanged. Without it the path matched a GET-only route and axum answered 405 itself, which is what
-        // the "Proses PDF dengan OCR" button saw ("Gagal menghubungi server").
+        .route(
+            "/api/read/{book_id}/ocr",
+            get(document).fallback(other_method),
+        )
         .route(
             "/api/read/{book_id}/ocr/{format}",
-            get(document_format).fallback(to_flask),
+            get(document_format).fallback(other_method),
         )
+}
+
+/// Everything but GET/HEAD on an OCR path. Queuing OCR work is not a public feature: an anonymous POST (no cookie, no
+/// credential header, no reverse-proxy login) is answered 501 here and never reaches Flask's worker queue. Any other
+/// method, or a request that carries identity, goes to Flask unchanged (admin/maintenance use). Without a route for
+/// the other methods axum would answer 405 itself, which the OCR button reported as "Gagal menghubungi server".
+async fn other_method(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    request: axum::extract::Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    if parts.method == Method::POST
+        && !parts.headers.contains_key(header::COOKIE)
+        && !parts.headers.contains_key(header::AUTHORIZATION)
+        && matches!(state.settings().await, Ok(settings) if !settings.reverse_proxy_login)
+    {
+        return not_implemented();
+    }
+    let Ok(body) = axum::body::to_bytes(body, 2 * 1024 * 1024).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    to_flask(State(state), uri, parts.method, parts.headers, body).await
+}
+
+fn not_implemented() -> Response {
+    let mut response = (
+        StatusCode::NOT_IMPLEMENTED,
+        "{\"error\":\"OCR is not available\"}\n",
+    )
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Any method this module does not answer goes to Flask with its body, headers and query intact.

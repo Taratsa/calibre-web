@@ -1302,6 +1302,10 @@ Two live search systems (plus the legacy advanced-search form):
   `/reconnect` now have explicit Rust admin/CSRF gates and return `501 Not Implemented` without mutation. The dashboard no
   longer advertises them. OCR, corpus, sentence-tone and metadata-backup producers remain unavailable in the Rust-only
   maintenance surface until separately ported; this is intentional, not a silent Flask queue fallback.
+- **Public OCR retirement boundary (2026-12-01):** anonymous POST requests to `/api/read/<id>/ocr[/<fmt>]` and status
+  variants return Rust `501` JSON with `no-store`; they do not queue Flask OCR work or mutate the cache. Cached anonymous
+  GET/status/document routes remain available. Requests carrying credentials or reverse-proxy identity still fall back to
+  Flask for maintenance compatibility. OCR scan actions are separately explicit `501` maintenance responses.
 
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the

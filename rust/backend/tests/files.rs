@@ -1039,29 +1039,51 @@ async fn ocr_status_leaves_everything_it_cannot_prove_to_flask() {
 }
 
 /// Regression: the OCR button POSTs `/api/read/<id>/ocr/<fmt>`. The route was GET-only, so axum answered 405 itself and
-/// Caddy (which only fails over on connection errors) showed "Gagal menghubungi server". Every other method must reach
-/// Flask (502 here: Flask is down in the fixture), for every OCR path the module owns.
+/// Caddy (which only fails over on connection errors) showed "Gagal menghubungi server". An anonymous POST is now
+/// answered 501 here (queuing OCR is not a public feature); every other method, and any POST that carries identity,
+/// must still reach Flask (502 here: Flask is down in the fixture), for every OCR path the module owns.
 #[tokio::test]
 async fn ocr_paths_hand_every_other_method_to_flask() {
     let f = fixture(false);
     reader_state(&f);
     ocr_ready(&f, READY);
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    for method in ["POST", "PUT", "DELETE", "PATCH"] {
-        for uri in [
-            "/api/read/7/ocr/pdf",
-            "/api/read/7/ocr",
-            "/api/read/7/ocr/status",
-            "/api/read/7/ocr/status/pdf",
-        ] {
-            let request = Request::builder()
-                .method(method)
-                .uri(uri)
-                .header(header::HOST, "pustaka.example")
-                .body(Body::empty())
-                .unwrap();
-            let response = f.app.clone().oneshot(request).await.unwrap();
+    let send =
+        |method: &'static str, uri: &'static str, extra: Option<(&'static str, &'static str)>| {
+            let app = f.app.clone();
+            async move {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::HOST, "pustaka.example");
+                if let Some((name, value)) = extra {
+                    request = request.header(name, value);
+                }
+                app.oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+            }
+        };
+    let paths = [
+        "/api/read/7/ocr/pdf",
+        "/api/read/7/ocr",
+        "/api/read/7/ocr/status",
+        "/api/read/7/ocr/status/pdf",
+    ];
+    for method in ["PUT", "DELETE", "PATCH"] {
+        for uri in paths {
+            let response = send(method, uri, None).await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{method} {uri}");
+        }
+    }
+    for uri in paths {
+        for extra in [("Cookie", "session=abc"), ("Authorization", "Basic eDp5")] {
+            let response = send("POST", uri, Some(extra)).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_GATEWAY,
+                "POST {uri} {extra:?}"
+            );
         }
     }
     // GET of a cached document is still answered here
@@ -1069,6 +1091,48 @@ async fn ocr_paths_hand_every_other_method_to_flask() {
         get(&f, "/api/read/7/ocr/status/pdf", None).await.0,
         StatusCode::OK
     );
+}
+
+/// An anonymous POST is a definite 501 with `no-store`: it is not proxied to Flask's job queue and nothing is written.
+#[tokio::test]
+async fn anonymous_ocr_post_is_not_implemented_and_changes_nothing() {
+    let f = fixture(false);
+    reader_state(&f);
+    let cache = f._dir.path().join("ocr");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    for uri in [
+        "/api/read/7/ocr",
+        "/api/read/7/ocr/pdf",
+        "/api/read/7/ocr/epub",
+        "/api/read/7/ocr/status",
+        "/api/read/7/ocr/status/",
+        "/api/read/7/ocr/status/pdf",
+        "/api/read/99/ocr/pdf", // the answer does not depend on the book
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, "pustaka.example")
+            .body(Body::from("{}"))
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{uri}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-store",
+            "{uri}"
+        );
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    }
+    assert!(!cache.exists(), "no cache file or job state was created");
+
+    // the cached GET path is unaffected
+    ocr_ready(&f, READY);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (status, headers, body) = get(&f, "/api/read/7/ocr/pdf", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert!(String::from_utf8_lossy(&body).contains("\"page_count\":3"));
 }
 
 #[tokio::test]
