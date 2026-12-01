@@ -26,10 +26,12 @@ pub mod discovery;
 pub mod download;
 pub mod duplicate_index;
 pub mod duplicates_admin;
+pub mod duplicates_resolve;
 pub mod epub_page;
 pub mod export;
 pub mod filename;
 pub mod files;
+pub mod format_upload;
 pub mod fulltext;
 pub mod fulltext_index;
 pub mod health;
@@ -239,10 +241,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::webhook_check::routes())
         .merge(crate::webhook_upload::routes())
         .merge(crate::upload_admin::routes())
+        .merge(crate::format_upload::routes())
         .merge(crate::viewconfig::routes())
         .merge(crate::config_admin::routes())
         .merge(crate::dbconfig_admin::routes())
         .merge(crate::duplicates_admin::routes())
+        .merge(crate::duplicates_resolve::routes())
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
         .merge(crate::schedule_admin::routes())
