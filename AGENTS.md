@@ -179,22 +179,24 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 - OPDS 2.0 (`application/opds+json`) is served by Rust through content negotiation on the same URLs (see "OPDS in Rust")
 
 ### OPDS in Rust (2026-11-29, written: deploy pending)
-- `rust/backend/src/opds.rs` serves the anonymous guest's feeds: `/opds`, `/opds/`, `/opds/osd`, `/opds/new`, `/opds/rated`,
+`rust/backend/src/opds.rs` serves the anonymous guest's feeds: `/opds`, `/opds/`, `/opds/osd`, `/opds/new`, `/opds/rated`, `/opds/stats`,
   `/opds/books[?offset]`, `/opds/books/letter/<x>`, `/opds/author[?offset]`, `/opds/author/letter/<x>`,
   `/opds/author/<id>`, `/opds/publisher`, `/opds/publisher/<id>`, `/opds/category[+letter]`, `/opds/category/<id>`,
-  `/opds/series[+letter]`, `/opds/series/<id>`, `/opds/formats`, `/opds/formats/<fmt>` and `/opds/search…`; the four
-  `/opds/cover…` aliases go through `cover.rs` (Flask's `get_book_cover(book_id)`: always the original JPEG, no `Accept`
-  negotiation). Everything else under `/opds/` stays on Flask through `opds_guard.rs`, which keeps the 2FA refusal.
+  `/opds/series[+letter]`, `/opds/series/<id>`, `/opds/formats`, `/opds/formats/<fmt>` and `/opds/search…`; `/opds/stats`
+  returns read-only JSON counts from `books`, `authors`, `tags` and `series`. The four `/opds/cover…` aliases go
+  through `cover.rs` (Flask's `get_book_cover(book_id)`: always the original JPEG, no `Accept` negotiation). Everything
+  else under `/opds/` stays on Flask through `opds_guard.rs`, which keeps the 2FA refusal.
 - **Byte parity, not just equivalence**: the Atom output copies the templates' Jinja white space (block tags at column 0,
   `trim_blocks` off), MarkupSafe escaping and werkzeug path quoting; gettext strings come from the app's own catalogs
   (`messages.mo`, read by a small MO parser, `en`/`id` only; any other negotiated locale goes to Flask). Compared
   against live Flask on 50 URLs (root, osd, new + offsets, letters incl. `%22`/`%23`, author/publisher/category/series/
   formats indexes and datasets, covers, proxied feeds), 0 body or status differences, with and without
   `Accept-Language: id-…`. On the search feed: same bytes on 16 queries (multi-word, wildcards, `+`, quotes, empty).
-- The guest gate (`opds::gate`) refuses: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google
+- **The guest gate (`opds::gate`) refuses: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google
   Drive, a restricted column, **any custom column** (Flask prints it in every entry), a guest with archived books, a
   locale outside `en`/`id`, and the feeds not ported (`hot` deletes download rows, `discover` is random,
-  `readbooks`/`unreadbooks`/`shelfindex` are per-user, `stats`, `language`, `ratings`). A failed query or an odd offset
+  `readbooks`/`unreadbooks`/`shelfindex` are per-user, `language`, `ratings`). `/opds/stats` is the public JSON count
+  endpoint; it reads `books`, `authors`, `tags` and `series` read-only. A failed query or an odd offset
   (`?offset=abc`, Flask 500) goes to Flask too; `/opds/rated` is now the deterministic public exception and filters
   `ratings.rating > 9` with the same guest visibility query.
 - **Search** ports `search_query` + `get_search_results`: LIKE over title, every author word, tags, series, publishers,

@@ -275,7 +275,6 @@ async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
         "/opds/hot",
         "/opds/discover",
         "/opds/shelfindex",
-        "/opds/stats",
         "/opds/language",
     ] {
         let (status, _, _) = get(&f, path, &[]).await;
@@ -293,6 +292,27 @@ async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
     let response = f.app.clone().oneshot(request).await.unwrap();
     // Flask answers a non-GET on a GET-only route with 405 as well.
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn anonymous_stats_count_metadata_and_fall_back_for_identity() {
+    let f = fixture();
+    let (status, headers, body) = get(&f, "/opds/stats", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(headers[header::VARY], "Cookie");
+    assert_eq!(
+        body,
+        "{\"authors\":2,\"books\":3,\"categories\":1,\"series\":1}\n"
+    );
+
+    for extra in [
+        vec![("cookie", "session=abc")],
+        vec![("authorization", "Basic eDp5")],
+    ] {
+        let (status, _, _) = get(&f, "/opds/stats", &extra).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?}");
+    }
 }
 
 #[tokio::test]

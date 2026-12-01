@@ -8,8 +8,7 @@
 //! Everything that needs an identity or has side effects stays Flask's: a cookie or `Authorization` header, reverse-proxy
 //! login, anonymous browsing off, Google Drive, a restricted column, custom columns (their values are printed in every
 //! entry), an identity with archived books, a locale Rust cannot translate, `/hot` (it deletes download rows whose book
-//! is gone), `/discover` (random), `/readbooks` / `/unreadbooks` and the shelf feeds (per-user rows), `/stats` and any
-//! error. All of those leave through [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth.
+//! is gone), `/discover` (random), `/readbooks` / `/unreadbooks` and the shelf feeds (per-user rows), `/language` and any
 //!
 //! `/opds/search/<q>` lives in [`crate::opds_search`].
 
@@ -51,6 +50,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/opds/osd", get(osd))
         .route("/opds/new", get(new_feed))
         .route("/opds/rated", get(rated_feed))
+        .route("/opds/stats", get(stats))
         .route("/opds/books", get(books_index))
         .route("/opds/books/letter/{letter}", get(books_letter))
         .route("/opds/author", get(author_index))
@@ -150,6 +150,62 @@ async fn rated_feed(
     headers: HeaderMap,
 ) -> Response {
     serve(state, uri, method, headers, Feed::Rated).await
+}
+
+async fn stats(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let path = request_path(&uri.0);
+    let proxy = |state: Arc<AppState>, method: Method, headers: HeaderMap| {
+        let path = path.clone();
+        async move { opds_guard::forward(state, &path, method, headers).await }
+    };
+    if !matches!(method, Method::GET | Method::HEAD) {
+        return proxy(state, method, headers).await;
+    }
+    let Some(ctx) = gate(&state, &headers, &Feed::Root).await else {
+        return proxy(state, method, headers).await;
+    };
+    let metadata_db = ctx.settings.metadata_db();
+    let counts = tokio::task::spawn_blocking(move || database_stats(&metadata_db)).await;
+    let (books, authors, categories, series) = match counts {
+        Ok(Ok(counts)) => counts,
+        Ok(Err(error)) => {
+            tracing::warn!("opds stats: {error}; asking Flask");
+            return proxy(state, method, headers).await;
+        }
+        Err(error) => {
+            tracing::error!("opds stats task failed: {error}");
+            return proxy(state, method, headers).await;
+        }
+    };
+    let mut response = (
+        StatusCode::OK,
+        format!(
+            "{{\"authors\":{authors},\"books\":{books},\"categories\":{categories},\"series\":{series}}}\n"
+        ),
+    )
+        .into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response_headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    response
+}
+
+fn database_stats(metadata_db: &FsPath) -> rusqlite::Result<(i64, i64, i64, i64)> {
+    let conn = settings::open_read_only(metadata_db)?;
+    conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM books), (SELECT COUNT(*) FROM authors),
+                (SELECT COUNT(*) FROM tags), (SELECT COUNT(*) FROM series)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
 }
 
 async fn books_index(
