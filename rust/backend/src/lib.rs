@@ -46,6 +46,7 @@ pub mod logout;
 pub mod logs_admin;
 pub mod mail_admin;
 pub mod mailer;
+pub mod maintenance_actions;
 pub mod manticore;
 pub mod meta;
 pub mod metrics;
@@ -240,6 +241,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::logs_admin::routes())
         .merge(crate::clippings_admin::routes())
         .merge(crate::fulltext_index::routes())
+        .merge(crate::maintenance_actions::routes())
         .merge(crate::books_admin::routes())
         .merge(crate::whoami::routes())
         .merge(crate::webhook_check::routes())

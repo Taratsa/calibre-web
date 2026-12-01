@@ -1288,6 +1288,10 @@ Two live search systems (plus the legacy advanced-search form):
   `/verify/<token>` and `/ajax/verify_token` are disabled by `config_remote_login=0`, and `/kobo/*` is disabled by
   `config_kobo_sync=0`. These are not public-user features and are not ported. Keep the Flask matcher only as a compatibility
   fallback until the Python runtime is removed; a future Caddy cutover may return explicit 404/410 responses for these paths.
+- **Rust maintenance action boundary (2026-12-01):** `/ocr/scan`, `/analysis/run`, `/sentiment/run`, `/metadata_backup` and
+  `/reconnect` now have explicit Rust admin/CSRF gates and return `501 Not Implemented` without mutation. The dashboard no
+  longer advertises them. OCR, corpus, sentence-tone and metadata-backup producers remain unavailable in the Rust-only
+  maintenance surface until separately ported; this is intentional, not a silent Flask queue fallback.
 
 ### Queue task scope (`rust/backend`, written 2026-11-30)
 - The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the

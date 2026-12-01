@@ -1,8 +1,7 @@
 //! Rust owner for `/admin`, `/admin/` and `/admin/view`.
 //!
-//! The dashboard is intentionally server-rendered and keeps links to the remaining compatibility actions. It does not
-//! run jobs itself; the existing buttons continue to post to their dedicated queue/action routes until those jobs are
-//! ported.
+//! The dashboard is intentionally server-rendered. It does not run jobs itself; buttons post only to queue/action
+//! routes that this Rust service actually implements.
 
 use crate::admin::{ROLE_ADMIN, csrf_value, require_admin};
 use crate::auth_page;
@@ -216,10 +215,6 @@ fn dashboard_body(_settings: &crate::settings::Settings, users: &[UserRow], csrf
         ));
     }
     let jobs = [
-        ("/metadata_backup", "Queue metadata backups"),
-        ("/ocr/scan", "Precompute OCR cache"),
-        ("/analysis/run", "Compute text analysis"),
-        ("/sentiment/run", "Compute sentence tone"),
         ("/fulltext/run", "Rebuild full-text index"),
         ("/ajax/updateThumbnails", "Refresh thumbnail cache"),
     ]
