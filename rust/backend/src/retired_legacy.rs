@@ -17,6 +17,25 @@ const BODY: &str = "Not found\n";
 /// Routes for old account-only and legacy compatibility endpoints that are no longer part of the product.
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        // Stale root XML and AJAX helpers are explicit so malformed suffixes cannot fall through to Flask or Astro.
+        .route("/feed.xml", any(retired))
+        .route("/feed.xml/", any(retired))
+        .route("/feed.xml/{*path}", any(retired))
+        .route("/osd.xml", any(retired))
+        .route("/osd.xml/", any(retired))
+        .route("/osd.xml/{*path}", any(retired))
+        .route("/index.xml", any(retired))
+        .route("/index.xml/", any(retired))
+        .route("/index.xml/{*path}", any(retired))
+        .route("/opensearch.xml", any(retired))
+        .route("/opensearch.xml/", any(retired))
+        .route("/opensearch.xml/{*path}", any(retired))
+        .route("/ajax/emailstat", any(retired))
+        .route("/ajax/emailstat/", any(retired))
+        .route("/ajax/emailstat/{*path}", any(retired))
+        .route("/ajax/getcomic", any(retired))
+        .route("/ajax/getcomic/", any(retired))
+        .route("/ajax/getcomic/{*path}", any(retired))
         // The wildcard base and slash routes are explicit because Axum's wildcard does not match an empty segment.
         .route("/send", any(retired))
         .route("/send/", any(retired))
@@ -94,6 +113,24 @@ mod tests {
     use tower::ServiceExt;
 
     const RETIRED_PATHS: &[&str] = &[
+        "/feed.xml",
+        "/feed.xml/",
+        "/feed.xml/stale",
+        "/osd.xml",
+        "/osd.xml/",
+        "/osd.xml/stale",
+        "/index.xml",
+        "/index.xml/",
+        "/index.xml/stale",
+        "/opensearch.xml",
+        "/opensearch.xml/",
+        "/opensearch.xml/stale",
+        "/ajax/emailstat",
+        "/ajax/emailstat/",
+        "/ajax/emailstat/stale",
+        "/ajax/getcomic",
+        "/ajax/getcomic/",
+        "/ajax/getcomic/7/epub/0",
         "/send",
         "/send/",
         "/send/7/epub/0",
@@ -216,25 +253,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wildcard_retirement_does_not_claim_active_thumbnail_admin_route() {
-        let active = axum::Router::new().route(
-            "/ajax/updateThumbnails",
-            axum::routing::any(|| async { StatusCode::IM_A_TEAPOT }),
-        );
+    async fn retirement_does_not_claim_active_or_astro_paths() {
+        let ok = || async { StatusCode::IM_A_TEAPOT };
+        let active = axum::Router::new()
+            .route("/ajax/updateThumbnails", axum::routing::any(ok))
+            .route("/opds", axum::routing::any(ok))
+            .route("/opds/", axum::routing::any(ok))
+            .route("/opds/osd", axum::routing::any(ok))
+            .route("/sitemap.xml", axum::routing::any(ok))
+            .route("/robots.txt", axum::routing::any(ok));
         let app = active
             .merge(routes())
             .with_state(Arc::new(AppState::new("/nonexistent/app.db".into(), 1)));
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/ajax/updateThumbnails")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+        for (method, uri) in [
+            (Method::POST, "/ajax/updateThumbnails"),
+            (Method::GET, "/opds"),
+            (Method::GET, "/opds/"),
+            (Method::GET, "/opds/osd"),
+            (Method::GET, "/sitemap.xml"),
+            (Method::GET, "/robots.txt"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::IM_A_TEAPOT, "{method} {uri}");
+        }
     }
 
     #[tokio::test]
