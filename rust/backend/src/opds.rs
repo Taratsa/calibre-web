@@ -71,6 +71,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/opds/language/", get(language_index))
         .route("/opds/language/{id}", get(language_dataset))
         .route("/opds/formats/{format}", get(formats_dataset))
+        .route("/opds/shelfindex", get(shelf_index))
+        .route("/opds/shelf/{id}", get(shelf_dataset))
         .route("/opds/search", get(search_redirect))
         .route("/opds/search/{*query}", get(search_feed))
 }
@@ -104,6 +106,8 @@ pub enum Feed {
     LanguageIndex,
     LanguageDataset(i64),
     /// `/opds/search/<q>` (`None` when the path had no query at all): rendered by [`crate::opds_search`].
+    ShelfIndex,
+    ShelfDataset(i64),
     Search(String),
 }
 
@@ -124,6 +128,7 @@ impl Feed {
             Feed::FormatsIndex | Feed::FormatsDataset(_) => SIDEBAR_FORMAT,
             Feed::RatingsIndex | Feed::RatingsDataset(_) => SIDEBAR_RATING,
             Feed::LanguageIndex | Feed::LanguageDataset(_) => SIDEBAR_LANGUAGE,
+            Feed::ShelfIndex | Feed::ShelfDataset(_) => 0,
         })
     }
 }
@@ -419,6 +424,28 @@ async fn language_dataset(
         return opds_guard::forward(state, &request_path(&uri.0), method, headers).await;
     };
     serve(state, uri, method, headers, Feed::LanguageDataset(id)).await
+}
+
+async fn shelf_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::ShelfIndex).await
+}
+
+async fn shelf_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let Some(id) = id.parse::<i64>().ok().filter(|id| *id >= 0) else {
+        return opds_guard::forward(state, &request_path(&uri.0), method, headers).await;
+    };
+    serve(state, uri, method, headers, Feed::ShelfDataset(id)).await
 }
 
 fn request_path(uri: &axum::http::Uri) -> String {
@@ -844,6 +871,7 @@ fn book_query(feed: &Feed) -> Option<Query> {
 /// Builds the page inside `spawn_blocking`. `None` feeds are handled by [`Page::Root`]/[`Page::Osd`].
 #[allow(clippy::too_many_arguments)]
 pub fn build(
+    app_db: &FsPath,
     metadata_db: &FsPath,
     feed: &Feed,
     access: &settings::Access,
@@ -856,6 +884,10 @@ pub fn build(
     match feed {
         Feed::Root => return Ok(Page::Root),
         Feed::Osd => return Ok(Page::Osd),
+        Feed::ShelfIndex => return shelf_index_page(app_db, per_page, offset),
+        Feed::ShelfDataset(id) => {
+            return shelf_dataset_page(app_db, metadata_db, *id, access, per_page, offset);
+        }
         _ => {}
     }
     let conn = settings::open_read_only(metadata_db)
@@ -878,6 +910,140 @@ pub fn build(
         locale,
         &access.language,
     )
+}
+
+fn shelf_index_page(app_db: &FsPath, per_page: i64, offset: i64) -> Render {
+    let conn =
+        settings::open_read_only(app_db).map_err(|error| Refuse(format!("app.db: {error}")))?;
+    let mut statement = conn
+        .prepare("SELECT id, COALESCE(name, '') FROM shelf WHERE is_public = 1 ORDER BY name")
+        .map_err(|error| Refuse(format!("shelves: {error}")))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(Element {
+                id: row.get::<_, i64>(0)?.to_string(),
+                name: format!("{} (Public)", row.get::<_, String>(1)?),
+            })
+        })
+        .map_err(|error| Refuse(format!("shelves: {error}")))?;
+    let elements = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| Refuse(format!("shelves: {error}")))?;
+    let total = elements.len() as i64;
+    Ok(Page::Elements {
+        elements,
+        // Flask exposes the complete shelf list and only paginates the header metadata.
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+        letters: false,
+    })
+}
+
+fn shelf_dataset_page(
+    app_db: &FsPath,
+    metadata_db: &FsPath,
+    shelf_id: i64,
+    access: &settings::Access,
+    per_page: i64,
+    offset: i64,
+) -> Render {
+    let app =
+        settings::open_read_only(app_db).map_err(|error| Refuse(format!("app.db: {error}")))?;
+    let public: bool = app
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM shelf WHERE id = ?1 AND is_public = 1)",
+            [shelf_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| Refuse(format!("shelf: {error}")))?;
+    if !public {
+        return Ok(Page::Books {
+            books: Vec::new(),
+            pagination: Pagination::new(page_of(offset, per_page), per_page, 0),
+        });
+    }
+    let mut links_statement = app
+        .prepare("SELECT book_id FROM book_shelf_link WHERE shelf = ?1 ORDER BY sort_order ASC")
+        .map_err(|error| Refuse(format!("shelf links: {error}")))?;
+    let links = links_statement
+        .query_map([shelf_id], |row| row.get::<_, Option<i64>>(0))
+        .map_err(|error| Refuse(format!("shelf links: {error}")))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| Refuse(format!("shelf links: {error}")))?;
+    let ids: Vec<i64> = links.into_iter().flatten().collect();
+    if ids.is_empty() {
+        return Ok(Page::Books {
+            books: Vec::new(),
+            pagination: Pagination::new(page_of(offset, per_page), per_page, 0),
+        });
+    }
+    let metadata = settings::open_read_only(metadata_db)
+        .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
+    let (visibility, visibility_values) =
+        crate::library::visibility_clause(&access.language, &access.denied, &access.allowed);
+    let sql = format!(
+        "SELECT b.id, COALESCE(b.title, ''), COALESCE(b.uuid, ''), b.last_modified, b.pubdate,
+                b.series_index, COALESCE(b.author_sort, '')
+         FROM books b WHERE b.id IN ({}){}",
+        in_list(&ids),
+        visibility
+    );
+    let mut params: Vec<rusqlite::types::Value> = ids.iter().map(|id| (*id).into()).collect();
+    params.extend(visibility_values);
+    let mut statement = metadata
+        .prepare(&sql)
+        .map_err(|error| Refuse(format!("shelf books: {error}")))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<f64>>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|error| Refuse(format!("shelf books: {error}")))?;
+    let mut found = HashMap::with_capacity(ids.len());
+    for row in rows {
+        let (id, title, uuid, last_modified, pubdate, series_index, author_sort) =
+            row.map_err(|error| Refuse(format!("shelf books: {error}")))?;
+        let updated = atom_time(last_modified.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: last_modified {last_modified:?}")))?;
+        let published = atom_time(pubdate.as_deref())
+            .ok_or_else(|| Refuse(format!("book {id}: pubdate {pubdate:?}")))?;
+        found.insert(
+            id,
+            Book {
+                id,
+                title,
+                uuid,
+                updated,
+                published,
+                author_sort,
+                series_index,
+                ..Book::default()
+            },
+        );
+    }
+    let total = found.len() as i64;
+    let start = offset.max(0) as usize;
+    let end = (start + per_page.max(0) as usize).min(total as usize);
+    let mut books = Vec::with_capacity(end.saturating_sub(start));
+    for id in ids.into_iter().skip(start).take(end.saturating_sub(start)) {
+        if let Some(book) = found.remove(&id) {
+            books.push(book);
+        }
+    }
+    if !books.is_empty() {
+        let ids: Vec<i64> = books.iter().map(|book| book.id).collect();
+        fill_relationships(&metadata, &mut books, &ids)?;
+    }
+    Ok(Page::Books {
+        books,
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
+    })
 }
 
 fn book_page(
@@ -1853,6 +2019,14 @@ pub fn list_entry(element: &Element, folder: &str) -> String {
     )
 }
 
+pub fn shelf_list_entry(element: &Element) -> String {
+    let url = format!("/opds/shelf/{}", e(&werkzeug_quote(&element.id)));
+    format!(
+        "\n  <entry>\n    \n    <title>{}</title>\n    \n    <id>{url}</id>\n    <link rel=\"subsection\" type=\"{ATOM_FEED}\" href=\"{url}\"/>\n  </entry>\n  ",
+        e(&element.name)
+    )
+}
+
 /// `{% for entry in letterelements %}`: one letter of a letter index.
 pub fn letter_entry(element: &Element, folder: &str) -> String {
     let url = format!("/opds/{folder}/{}", e(&werkzeug_quote(&element.id)));
@@ -1939,6 +2113,7 @@ async fn serve(
             search_page(&conn, &app_db, &visibility, values, per_page, offset, &term)
         }
         None => build(
+            &app_db,
             &metadata_db,
             &task,
             &access,
@@ -1984,7 +2159,11 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
         Page::Root => Some(render_root(ctx)),
         Page::Osd => Some(render_osd(ctx)),
         Page::Books { books, pagination } => {
-            let mut out = feed_header(ctx, self_href, Some(pagination), None);
+            let shelf_base = match feed {
+                Feed::ShelfDataset(id) => Some(format!("/opds/shelf/{id}")),
+                _ => None,
+            };
+            let mut out = feed_header(ctx, self_href, Some(pagination), shelf_base.as_deref());
             out.push('\n');
             if books.is_empty() {
                 // `{% if entries and entries[0] %}` false: its own line only.
@@ -2043,9 +2222,14 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
                 Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
                 Feed::RatingsIndex | Feed::RatingsDataset(_) => "ratings",
                 Feed::LanguageIndex | Feed::LanguageDataset(_) => "language",
+                Feed::ShelfIndex => "shelf",
                 _ => return None,
             };
-            let mut out = feed_header(ctx, self_href, Some(pagination), None);
+            let page_base = match feed {
+                Feed::ShelfIndex => Some("/opds/shelfindex"),
+                _ => None,
+            };
+            let mut out = feed_header(ctx, self_href, Some(pagination), page_base);
             out.push('\n');
             out.push_str("  \n");
             if *letters {
@@ -2058,7 +2242,11 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
             } else {
                 out.push_str("  ");
                 for element in elements {
-                    out.push_str(&list_entry(element, folder));
+                    if matches!(feed, Feed::ShelfIndex) {
+                        out.push_str(&shelf_list_entry(element));
+                    } else {
+                        out.push_str(&list_entry(element, folder));
+                    }
                 }
                 out.push('\n');
                 out.push_str("  \n");
@@ -2615,11 +2803,15 @@ pub fn json_feed(
             Some(json.navigation(items).to_string())
         }
         Page::Books { books, pagination } => {
+            let shelf_base = match feed {
+                Feed::ShelfDataset(id) => format!("/opds/shelf/{id}"),
+                _ => base.clone(),
+            };
             let json = Json {
                 ctx,
                 origin,
                 self_href,
-                page_base: &base,
+                page_base: &shelf_base,
                 pagination,
             };
             let publications: Vec<serde_json::Value> =
@@ -2697,6 +2889,7 @@ pub fn json_feed(
                 Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
                 Feed::RatingsIndex | Feed::RatingsDataset(_) => "ratings",
                 Feed::LanguageIndex | Feed::LanguageDataset(_) => "language",
+                Feed::ShelfIndex => "shelf",
                 _ => return None,
             };
             let json = Json {

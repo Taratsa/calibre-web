@@ -94,6 +94,10 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
          CREATE TABLE archived_book (id INTEGER PRIMARY KEY, user_id INTEGER, book_id INTEGER, is_archived INTEGER);
          CREATE TABLE thumbnail (id INTEGER PRIMARY KEY, entity_id INTEGER, type SMALLINT, resolution SMALLINT);
          CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB);
+         CREATE TABLE shelf (id INTEGER PRIMARY KEY, name TEXT, is_public INTEGER, user_id INTEGER);
+         CREATE TABLE book_shelf_link (id INTEGER PRIMARY KEY, book_id INTEGER, shelf INTEGER, sort_order INTEGER);
+         INSERT INTO shelf VALUES (1, 'Public Shelf', 1, 1), (2, 'Private Shelf', 0, 1);
+         INSERT INTO book_shelf_link VALUES (1, 1, 1, 1), (2, 3, 1, 2);
          INSERT INTO flask_settings VALUES (1, x'00');
          INSERT INTO settings VALUES (0, 0, 0, '', '', '{library}', 0, '', 'example', 'Pustaka', 1, 0, 0, '', 0, 0, '', 2);
          INSERT INTO user VALUES (1, 'Guest', 32, 'all', '', '', {guest_view}, 'en');",
@@ -261,6 +265,25 @@ async fn guest_atom_feeds_follow_the_flask_templates() {
 }
 
 #[tokio::test]
+async fn public_shelf_feeds_are_read_only_and_private_shelves_are_empty() {
+    let f = fixture();
+    let (status, _, body) = get(&f, "/opds/shelfindex", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Public Shelf (Public)"));
+    assert!(body.contains("/opds/shelf/1"));
+    let (status, _, body) = get(&f, "/opds/shelf/1", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Alpha book"));
+    assert!(body.contains("Gamma essays"));
+    let (status, _, body) = get(&f, "/opds/shelf/2", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("<entry>"));
+    let (status, _, body) = get(&f, "/opds/shelf/999", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("<entry>"));
+}
+
+#[tokio::test]
 async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
     let f = fixture();
     for extra in [
@@ -270,13 +293,17 @@ async fn identity_visible_filters_and_unported_feeds_stay_on_flask() {
         let (status, _, _) = get(&f, "/opds/new", &extra).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{extra:?}");
     }
-    // `/opds/hot` deletes download rows and is not ported; the guard hands it over.
-    for path in [
-        "/opds/hot",
-        "/opds/discover",
-        "/opds/shelfindex",
-        "/opds/language",
-    ] {
+    // `/opds/hot` deletes download rows and `/opds/discover` is random; they stay Flask-owned. Public shelves use Rust's
+    // read-only app.db path, so identity requests are tested separately below.
+    for path in ["/opds/hot", "/opds/discover"] {
+        let (status, _, _) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+    }
+    for path in ["/opds/shelfindex", "/opds/shelf/1"] {
+        let (status, _, _) = get(&f, path, &[("cookie", "session=abc")]).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+    }
+    for path in ["/opds/language", "/opds/ratings"] {
         let (status, _, _) = get(&f, path, &[]).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
     }
