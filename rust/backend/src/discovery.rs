@@ -450,6 +450,7 @@ mod tests {
             value["skills"][0]["url"],
             "https://pustaka.example/.well-known/agent-skills/agent-skills/SKILL.md"
         );
+        assert_eq!(value["skills"][0]["digest"], AGENT_SKILL_DIGEST);
 
         let (status, headers, body) = get(
             &app,
@@ -461,6 +462,7 @@ mod tests {
         assert_eq!(headers[header::CONTENT_TYPE], JSON_CONTENT_TYPE);
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["endpoint"], "https://pustaka.example/opds/mcp");
+        assert_eq!(value["capabilities"]["resources"][2], "urn:calibre:series");
 
         let (status, headers, body) = get(
             &app,
@@ -479,6 +481,14 @@ mod tests {
             value["linkset"][0]["service-desc"][0]["href"],
             "https://pustaka.example/robots.txt#opds"
         );
+        assert_eq!(
+            value["linkset"][0]["service-doc"][0]["href"],
+            "https://pustaka.example/robots.txt#opds"
+        );
+        assert_eq!(
+            value["linkset"][0]["status"][0]["href"],
+            "https://pustaka.example/robots.txt"
+        );
 
         let (status, headers, body) = get(
             &app,
@@ -495,6 +505,14 @@ mod tests {
             "https://pustaka.example/.well-known/mcp/server-card.json"
         );
         assert_eq!(value["entries"][2]["url"], "https://pustaka.example/opds/");
+        assert_eq!(
+            value["entries"][1]["url"],
+            "https://pustaka.example/.well-known/agent-skills/agent-skills/SKILL.md"
+        );
+        assert_eq!(
+            value["entries"][3]["url"],
+            "https://pustaka.example/.well-known/api-catalog"
+        );
     }
 
     #[tokio::test]
