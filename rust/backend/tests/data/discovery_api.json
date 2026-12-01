@@ -1,0 +1,25 @@
+{
+  "linkset": [
+    {
+      "anchor": "https://pustaka.example/opds/",
+      "service-desc": [
+        {
+          "href": "https://pustaka.example/robots.txt#opds",
+          "type": "text/html"
+        }
+      ],
+      "service-doc": [
+        {
+          "href": "https://pustaka.example/robots.txt#opds",
+          "type": "text/html"
+        }
+      ],
+      "status": [
+        {
+          "href": "https://pustaka.example/robots.txt",
+          "type": "text/html"
+        }
+      ]
+    }
+  ]
+}

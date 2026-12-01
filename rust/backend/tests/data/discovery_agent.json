@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "calibre-web-book-search",
+      "type": "skill-md",
+      "description": "Search and browse Calibre-Web eBook catalog by title, author, series, or keywords",
+      "url": "https://pustaka.example/.well-known/agent-skills/agent-skills/SKILL.md",
+      "digest": "sha256:2cdda60ea052eb8af4ae8a4d96dc0d173151d5386ee724a4e98f93ed21adbae5"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "serverInfo": {
+    "name": "calibre-web",
+    "version": "1.0.0"
+  },
+  "transport": "streamable-http",
+  "endpoint": "https://pustaka.example/opds/mcp",
+  "capabilities": {
+    "tools": [],
+    "resources": [
+      "urn:calibre:books",
+      "urn:calibre:authors",
+      "urn:calibre:series"
+    ],
+    "prompts": []
+  }
+}

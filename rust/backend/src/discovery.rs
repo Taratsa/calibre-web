@@ -401,6 +401,11 @@ mod tests {
     use axum::http::Request;
     use http_body_util::BodyExt;
     use serde_json::Value;
+    const AGENT_FIXTURE: &str = include_str!("../tests/data/discovery_agent.json");
+    const MCP_FIXTURE: &str = include_str!("../tests/data/discovery_mcp.json");
+    const API_FIXTURE: &str = include_str!("../tests/data/discovery_api.json");
+    const AI_FIXTURE: &str = include_str!("../tests/data/discovery_ai.json");
+
     use tower::ServiceExt;
 
     fn app(proxy_url: &str) -> Router {
@@ -450,6 +455,7 @@ mod tests {
             value["skills"][0]["url"],
             "https://pustaka.example/.well-known/agent-skills/agent-skills/SKILL.md"
         );
+        assert_eq!(body, AGENT_FIXTURE.as_bytes());
         assert_eq!(value["skills"][0]["digest"], AGENT_SKILL_DIGEST);
 
         let (status, headers, body) = get(
@@ -461,6 +467,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[header::CONTENT_TYPE], JSON_CONTENT_TYPE);
         let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body, MCP_FIXTURE.as_bytes());
         assert_eq!(value["endpoint"], "https://pustaka.example/opds/mcp");
         assert_eq!(value["capabilities"]["resources"][2], "urn:calibre:series");
 
@@ -473,6 +480,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[header::CONTENT_TYPE], LINKSET_CONTENT_TYPE);
         let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body, API_FIXTURE.as_bytes());
         assert_eq!(
             value["linkset"][0]["anchor"],
             "https://pustaka.example/opds/"
@@ -500,6 +508,7 @@ mod tests {
         assert_eq!(headers[header::CONTENT_TYPE], JSON_CONTENT_TYPE);
         assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body, AI_FIXTURE.as_bytes());
         assert_eq!(
             value["entries"][0]["url"],
             "https://pustaka.example/.well-known/mcp/server-card.json"
