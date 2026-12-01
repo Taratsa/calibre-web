@@ -5,6 +5,7 @@
 pub mod accept;
 pub mod admin;
 pub mod admin_dashboard;
+pub mod analysis;
 pub mod audit_admin;
 pub mod auth_page;
 pub mod authdb;
@@ -210,6 +211,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(files::routes())
         .merge(static_files::routes())
         .merge(reader::routes())
+        .merge(crate::analysis::routes())
         .merge(ocr_status::routes())
         .merge(readium::routes())
         .merge(legacy::routes())
