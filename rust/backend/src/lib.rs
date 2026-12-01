@@ -61,6 +61,7 @@ pub mod secretbox;
 pub mod security;
 pub mod session;
 pub mod settings;
+pub mod shelf_admin;
 pub mod signing;
 pub mod static_files;
 pub mod stats;
@@ -210,6 +211,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(readium::routes())
         .merge(legacy::routes())
         .merge(legacy_basic::routes())
+        .merge(shelf_admin::routes())
         .merge(crate::login::routes())
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())

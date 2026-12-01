@@ -1253,8 +1253,11 @@ Two live search systems (plus the legacy advanced-search form):
 - `/basic` now has a Rust compatibility redirect (`legacy_basic.rs`): anonymous valid `?query=` requests go to `/search/?q=`
   and known `/basic_book/<id>` requests go through the canonical slug map; cookie/credential, malformed and unknown cases
   still fall back to Flask. The old simple-theme config is still `config_theme=1`, but no public Astro page links to `/basic`.
-  Shelves still remain: the public Astro snapshot has 8 public shelves/486 links, while Flask owns shelf mutation and the
-  book-page shelf controls. Do not delete shelf mutation without a separate UI cutover.
+- Shelf routes are now Rust (`shelf_admin.rs`): public/private shelf visibility, create/edit/delete, order, add/remove and
+  public display with the account's language/tag filters. Writes use app.db transactions, `touch_external`, and audit rows;
+  the old search-result bulk add/remove actions remain Flask fallback because their selection IDs lived only in Flask process
+  memory. The public Astro snapshot still has 8 shelves/486 links, and the main-host Caddy patch will send `/shelf/*` to
+  Rust after route tests.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
   The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
