@@ -182,7 +182,7 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 - `rust/backend/src/opds.rs` serves the anonymous guest's feeds: `/opds`, `/opds/`, `/opds/osd`, `/opds/new`, `/opds/rated`, `/opds/stats`,
   `/opds/books[?offset]`, `/opds/books/letter/<x>`, `/opds/author[?offset]`, `/opds/author/letter/<x>`,
   `/opds/author/<id>`, `/opds/publisher`, `/opds/publisher/<id>`, `/opds/category[+letter]`, `/opds/category/<id>`,
-  `/opds/series[+letter]`, `/opds/series/<id>`, `/opds/formats`, `/opds/formats/<fmt>`, `/opds/ratings[/<id>]` and `/opds/search…`; `/opds/stats`
+  `/opds/series[+letter]`, `/opds/series/<id>`, `/opds/formats`, `/opds/formats/<fmt>`, `/opds/ratings[/<id>]`, `/opds/language[/<id>]` and `/opds/search…`; `/opds/stats`
   returns read-only JSON counts from `books`, `authors`, `tags` and `series`. The four `/opds/cover…` aliases go
   through `cover.rs` (Flask's `get_book_cover(book_id)`: always the original JPEG, no `Accept` negotiation). Everything
   else under `/opds/` stays on Flask through `opds_guard.rs`, which keeps the 2FA refusal.
@@ -195,7 +195,7 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 - **The guest gate (`opds::gate`) refuses: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google
   Drive, a restricted column, **any custom column** (Flask prints it in every entry), a guest with archived books, a
   locale outside `en`/`id`, and the feeds not ported (`hot` deletes download rows, `discover` is random,
-  `readbooks`/`unreadbooks`/`shelfindex` are per-user, `language`). `/opds/stats` is the public JSON count
+  `readbooks`/`unreadbooks`/`shelfindex` are per-user). `/opds/stats` is the public JSON count
   endpoint; it reads `books`, `authors`, `tags` and `series` read-only. A failed query or an odd offset
   (`?offset=abc`, Flask 500) goes to Flask too; `/opds/rated` is now the deterministic public exception and filters
   `ratings.rating > 9` with the same guest visibility query.
@@ -214,7 +214,10 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   references). An empty result has no publication to list, so the feed offers the templated search link as `navigation`
   (the schema requires one non-empty collection). `/opds/osd` has no 2.0 form and stays Atom.
 - Capability limits (documented, not worked around): `/opds/hot` and `/opds/discover` are not ported even for a guest
-  whose sidebar shows them, and a guest with the language sidebar bit set still gets Flask's feed for that URL.
+  whose sidebar shows them.
+  `/opds/language` and `/opds/language/<id>` are Rust's only when the sidebar has the language bit (Flask 404s otherwise) and
+  the id is a plain decimal; names come from the ISO table for the `en`/`id` locale (`Unknown` for a code outside it), sorted by
+  name; a guest bound to one language gets only that row, and a missing row goes to Flask. Tested only, not compared with live Flask.
   `/opds/ratings` and `/opds/ratings/<id>` are Rust's only when the sidebar has the rating bit (Flask 404s otherwise) and
   the id is a plain decimal; labels are Flask's `{} Stars` over a ten-place Decimal (`4.0000000000 Stars`, `0E-10 Stars`).
   The navigation list is tested only, not compared with live Flask (the live guest sidebar has no rating bit). `/opds/rated` is Rust's only when the guest's sidebar has the best-rated bit (Flask 404s otherwise, so

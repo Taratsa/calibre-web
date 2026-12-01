@@ -8,7 +8,7 @@
 //! Everything that needs an identity or has side effects stays Flask's: a cookie or `Authorization` header, reverse-proxy
 //! login, anonymous browsing off, Google Drive, a restricted column, custom columns (their values are printed in every
 //! entry), an identity with archived books, a locale Rust cannot translate, `/hot` (it deletes download rows whose book
-//! is gone), `/discover` (random), `/readbooks` / `/unreadbooks` and the shelf feeds (per-user rows), `/language` and any
+//! is gone), `/discover` (random), `/readbooks` / `/unreadbooks` and the shelf feeds (per-user rows) and any
 //! error. All of those leave through [`crate::opds_guard::forward`], which keeps the 2FA refusal for Basic auth.
 //! `/opds/search/<q>` lives in [`crate::opds_search`].
 
@@ -67,6 +67,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/opds/formats", get(formats_index))
         .route("/opds/ratings", get(ratings_index))
         .route("/opds/ratings/{id}", get(ratings_dataset))
+        .route("/opds/language", get(language_index))
+        .route("/opds/language/", get(language_index))
+        .route("/opds/language/{id}", get(language_dataset))
         .route("/opds/formats/{format}", get(formats_dataset))
         .route("/opds/search", get(search_redirect))
         .route("/opds/search/{*query}", get(search_feed))
@@ -97,6 +100,9 @@ pub enum Feed {
     FormatsDataset(String),
     RatingsIndex,
     RatingsDataset(i64),
+    /// `/opds/language[/]`: the languages of the visible books, named in the request's locale.
+    LanguageIndex,
+    LanguageDataset(i64),
     /// `/opds/search/<q>` (`None` when the path had no query at all): rendered by [`crate::opds_search`].
     Search(String),
 }
@@ -117,6 +123,7 @@ impl Feed {
             Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => SIDEBAR_SERIES,
             Feed::FormatsIndex | Feed::FormatsDataset(_) => SIDEBAR_FORMAT,
             Feed::RatingsIndex | Feed::RatingsDataset(_) => SIDEBAR_RATING,
+            Feed::LanguageIndex | Feed::LanguageDataset(_) => SIDEBAR_LANGUAGE,
         })
     }
 }
@@ -386,6 +393,34 @@ async fn ratings_dataset(
     serve(state, uri, method, headers, Feed::RatingsDataset(id)).await
 }
 
+async fn language_index(
+    State(state): State<Arc<AppState>>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    serve(state, uri, method, headers, Feed::LanguageIndex).await
+}
+
+/// Flask's `<int:book_id>` converter matches a run of digits; only a plain ASCII decimal that fits has an answer here.
+async fn language_dataset(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    uri: OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let parsed = if id.bytes().all(|byte| byte.is_ascii_digit()) {
+        id.parse::<i64>().ok()
+    } else {
+        None
+    };
+    let Some(id) = parsed else {
+        return opds_guard::forward(state, &request_path(&uri.0), method, headers).await;
+    };
+    serve(state, uri, method, headers, Feed::LanguageDataset(id)).await
+}
+
 fn request_path(uri: &axum::http::Uri) -> String {
     uri.path_and_query()
         .map_or_else(|| uri.path().to_owned(), |v| v.as_str().to_owned())
@@ -398,6 +433,8 @@ pub struct Ctx {
     pub labels: Labels,
     /// `current_time`: Flask formats "now" in the server's clock, which is UTC in the image.
     pub now: String,
+    /// The gettext locale `labels` was loaded for (`en` or `id`); it also picks the ISO language names.
+    pub locale: String,
 }
 
 /// The translations Flask would render (`Babel.gettext`), for the two catalogs Rust answers.
@@ -517,7 +554,7 @@ fn labels_for(
     settings: &settings::Settings,
     access: &settings::Access,
     accept_language: Option<&str>,
-) -> Option<Labels> {
+) -> Option<(Labels, String)> {
     // `get_locale`: every account uses its own locale except the account literally named "Guest", which negotiates
     // `Accept-Language` against the shipped catalogs.
     let locale: String = if settings.guest_name == "Guest" {
@@ -531,13 +568,13 @@ fn labels_for(
         }
     };
     match locale.as_str() {
-        "en" => Some(Labels::English),
+        "en" => Some((Labels::English, locale)),
         "id" => {
             let path = state
                 .static_directory
                 .parent()?
                 .join("translations/id/LC_MESSAGES/messages.mo");
-            catalog_at(&path).map(Labels::Catalog)
+            catalog_at(&path).map(|catalog| (Labels::Catalog(catalog), locale))
         }
         _ => None,
     }
@@ -583,11 +620,12 @@ pub async fn gate(state: &Arc<AppState>, headers: &HeaderMap, feed: &Feed) -> Op
     let accept_language = headers
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok());
-    let labels = labels_for(state, &settings, &access, accept_language)?;
+    let (labels, locale) = labels_for(state, &settings, &access, accept_language)?;
     Some(Ctx {
         settings,
         access,
         labels,
+        locale,
         now: flask_time(chrono::Utc::now()),
     })
 }
@@ -769,6 +807,9 @@ fn book_query(feed: &Feed) -> Option<Query> {
         Feed::SeriesDataset(_) => {
             "EXISTS (SELECT 1 FROM books_series_link l WHERE l.book = b.id AND l.series = ?)"
         }
+        Feed::LanguageDataset(_) => {
+            "EXISTS (SELECT 1 FROM books_languages_link l WHERE l.book = b.id AND l.lang_code = ?)"
+        }
         Feed::RatingsDataset(_) => {
             "EXISTS (SELECT 1 FROM books_ratings_link l JOIN ratings r ON r.id = l.rating
                      WHERE l.book = b.id AND r.id = ?)"
@@ -784,7 +825,8 @@ fn book_query(feed: &Feed) -> Option<Query> {
         | Feed::PublisherDataset(id)
         | Feed::CategoryDataset(id)
         | Feed::SeriesDataset(id)
-        | Feed::RatingsDataset(id) => values.push((*id).into()),
+        | Feed::RatingsDataset(id)
+        | Feed::LanguageDataset(id) => values.push((*id).into()),
         _ => {}
     }
     let order = match feed {
@@ -800,6 +842,7 @@ fn book_query(feed: &Feed) -> Option<Query> {
 }
 
 /// Builds the page inside `spawn_blocking`. `None` feeds are handled by [`Page::Root`]/[`Page::Osd`].
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     metadata_db: &FsPath,
     feed: &Feed,
@@ -808,6 +851,7 @@ pub fn build(
     offset: i64,
     all_label: &str,
     stars_label: &str,
+    locale: &str,
 ) -> Render {
     match feed {
         Feed::Root => return Ok(Page::Root),
@@ -831,6 +875,8 @@ pub fn build(
         offset,
         all_label,
         stars_label,
+        locale,
+        &access.language,
     )
 }
 
@@ -1142,6 +1188,8 @@ fn element_page(
     offset: i64,
     all_label: &str,
     stars_label: &str,
+    locale: &str,
+    access_language: &str,
 ) -> Render {
     match feed {
         Feed::BooksIndex => letters(
@@ -1233,6 +1281,15 @@ fn element_page(
         ),
         Feed::FormatsIndex => formats(conn, visibility, values),
         Feed::RatingsIndex => ratings(conn, visibility, values, per_page, offset, stars_label),
+        Feed::LanguageIndex => languages(
+            conn,
+            visibility,
+            values,
+            per_page,
+            offset,
+            access_language,
+            locale,
+        ),
         _ => Err(Refuse(format!("no element feed for {feed:?}"))),
     }
 }
@@ -1390,6 +1447,73 @@ fn formats(conn: &Connection, visibility: &str, values: Vec<rusqlite::types::Val
     Ok(Page::Elements {
         elements,
         pagination: Pagination::new(1, 30, total),
+        letters: false,
+    })
+}
+
+/// `feed_languagesindex`: for the guest with `default_language` `all`, every language of a visible book named in the
+/// request's locale (`isoLanguages.get_language_name`, "Unknown" for a code outside the table) and sorted by that name
+/// as Python sorts strings; for a guest bound to one language, only that language's row, which Flask names the same way
+/// but never filters by visible books. All on one page (Flask paginates the header only). A missing row is Flask's
+/// `IndexError` (500), which Flask must answer.
+fn languages(
+    conn: &Connection,
+    visibility: &str,
+    values: Vec<rusqlite::types::Value>,
+    per_page: i64,
+    offset: i64,
+    access_language: &str,
+    locale: &str,
+) -> Render {
+    let rows: Vec<(i64, String)> = if access_language == "all" {
+        let sql = format!(
+            "SELECT l.id, l.lang_code FROM languages l JOIN books_languages_link bl ON bl.lang_code = l.id
+             JOIN books b ON b.id = bl.book WHERE 1 = 1{visibility} GROUP BY bl.lang_code"
+        );
+        let mut statement = conn
+            .prepare(&sql)
+            .map_err(|error| Refuse(format!("languages: {error}")))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| Refuse(format!("languages: {error}")))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| Refuse(format!("languages: {error}")))?
+    } else {
+        let mut statement = conn
+            .prepare("SELECT id, lang_code FROM languages WHERE lang_code = ?1")
+            .map_err(|error| Refuse(format!("languages: {error}")))?;
+        let rows = statement
+            .query_map([access_language], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| Refuse(format!("languages: {error}")))?;
+        let rows = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| Refuse(format!("languages: {error}")))?;
+        if rows.is_empty() {
+            return Err(Refuse(format!("no language row for {access_language}")));
+        }
+        rows
+    };
+    let names = crate::suggest::names_for(locale);
+    let mut elements: Vec<Element> = rows
+        .into_iter()
+        .map(|(id, code)| Element {
+            id: id.to_string(),
+            name: names
+                .iter()
+                .find(|(known, _)| *known == code)
+                .map_or("Unknown", |(_, name)| name)
+                .to_owned(),
+        })
+        .collect();
+    elements.sort_by(|a, b| a.name.cmp(&b.name));
+    let total = elements.len() as i64;
+    Ok(Page::Elements {
+        elements,
+        pagination: Pagination::new(page_of(offset, per_page), per_page, total),
         letters: false,
     })
 }
@@ -1798,6 +1922,7 @@ async fn serve(
     let task = feed.clone();
     let all_label = ctx.labels.get("All").to_owned();
     let stars_label = ctx.labels.text("{} Stars").to_owned();
+    let locale = ctx.locale.clone();
     let search_term = match &feed {
         Feed::Search(term) => Some(term.clone()),
         _ => None,
@@ -1821,6 +1946,7 @@ async fn serve(
             offset,
             &all_label,
             &stars_label,
+            &locale,
         ),
     })
     .await;
@@ -1916,6 +2042,7 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
                 Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => "series",
                 Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
                 Feed::RatingsIndex | Feed::RatingsDataset(_) => "ratings",
+                Feed::LanguageIndex | Feed::LanguageDataset(_) => "language",
                 _ => return None,
             };
             let mut out = feed_header(ctx, self_href, Some(pagination), None);
@@ -2569,6 +2696,7 @@ pub fn json_feed(
                 Feed::SeriesIndex | Feed::SeriesLetter(_) | Feed::SeriesDataset(_) => "series",
                 Feed::FormatsIndex | Feed::FormatsDataset(_) => "formats",
                 Feed::RatingsIndex | Feed::RatingsDataset(_) => "ratings",
+                Feed::LanguageIndex | Feed::LanguageDataset(_) => "language",
                 _ => return None,
             };
             let json = Json {

@@ -528,3 +528,68 @@ async fn ratings_feeds_stay_on_flask_without_the_sidebar_bit_or_for_identities()
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
     }
 }
+
+#[tokio::test]
+async fn language_feeds_name_the_languages_and_list_their_books_for_a_guest_that_may_see_them() {
+    let f = fixture_with_view(GUEST_VIEW | 2);
+    for path in ["/opds/language", "/opds/language/"] {
+        let (status, headers, body) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            "application/atom+xml; charset=utf-8"
+        );
+        // English names, sorted by name: English (row 2) before Indonesian (row 1)
+        let english = body.find("<title>English</title>").expect("English");
+        let indonesian = body.find("<title>Indonesian</title>").expect("Indonesian");
+        assert!(english < indonesian, "{body}");
+        assert!(
+            body.contains("<id>/opds/language/1</id>")
+                && body.contains("href=\"/opds/language/2\"")
+        );
+    }
+    // the dataset: books linked to language row 1 (book 1 only)
+    let (status, _, body) = get(&f, "/opds/language/1", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("<title>Alpha book</title>") && !body.contains("<title>Beta book</title>")
+    );
+    let (status, _, body) = get(&f, "/opds/language/2", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("<title>Beta book</title>") && !body.contains("<title>Alpha book</title>")
+    );
+    // an id with no language is an empty feed, as in Flask
+    let (status, _, body) = get(&f, "/opds/language/99", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("<entry>"));
+}
+
+#[tokio::test]
+async fn language_feeds_stay_on_flask_without_the_sidebar_bit_or_for_identities() {
+    let f = fixture();
+    for path in ["/opds/language", "/opds/language/1"] {
+        let (status, _, _) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+    }
+    let f = fixture_with_view(GUEST_VIEW | 2);
+    for path in ["/opds/language", "/opds/language/1"] {
+        for extra in [
+            vec![("cookie", "session=abc")],
+            vec![("authorization", "Basic eDp5")],
+            // a locale Rust carries no catalog for
+            vec![("accept-language", "de")],
+        ] {
+            let (status, _, _) = get(&f, path, &extra).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{path} {extra:?}");
+        }
+    }
+    for path in [
+        "/opds/language?offset=abc",
+        "/opds/language/x",
+        "/opds/language/-1",
+    ] {
+        let (status, _, _) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+    }
+}
