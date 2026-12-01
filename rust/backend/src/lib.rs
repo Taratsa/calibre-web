@@ -22,6 +22,7 @@ pub mod clippings_admin;
 pub mod config_admin;
 pub mod cover;
 pub mod dbconfig_admin;
+pub mod discovery;
 pub mod download;
 pub mod duplicate_index;
 pub mod duplicates_admin;
@@ -209,6 +210,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(health::routes())
         .merge(metrics::routes())
         .merge(cover::routes())
+        .merge(discovery::routes())
         .merge(download::routes())
         .merge(opds_download::routes())
         .merge(files::routes())
