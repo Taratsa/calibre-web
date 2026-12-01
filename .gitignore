@@ -13,7 +13,6 @@ eggs/
 dist/
 executable/
 build/
-!cps/static/js/build/
 vendor/
 .eggs/
 *.egg-info/
@@ -38,7 +37,6 @@ data/
 frontend/src/data/books/
 *.db
 *.log
-cps/cache
 
 # Env files (may contain secrets)
 .env
@@ -79,4 +77,3 @@ rust/text_html/target/
 rust/text_html/Cargo.lock
 
 # Sentence-tone model, downloaded and checksum-pinned by the Dockerfile
-cps/sentiment_model/

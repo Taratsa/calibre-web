@@ -60,16 +60,14 @@ async function readJsonIfExists(relPath, fallback) {
   }
 }
 
-// Cached OCR/extracted-text documents (written by cps/ocr_service.py). Only a book whose document is cached and
+// Cached OCR/extracted-text documents (written by Rust's OCR job). Only a book whose document is cached and
 // current renders an indexable /read/<id>/ocr/<format>/ page; the rest show a "not processed" page marked noindex.
 const OCR_CACHE_DIR = process.env.OCR_CACHE_DIR || '/config/ocr-cache/results';
 const OCR_CACHE_HEAD_BYTES = 16384;
 
 function ocrCacheVersion() {
-  const source = readFileSync(join(ROOT, '..', 'cps', 'ocr_service.py'), 'utf8');
-  const match = source.match(/^CACHE_VERSION\s*=\s*(\d+)/m);
-  if (!match) throw new Error('CACHE_VERSION not found in cps/ocr_service.py');
-  return Number(match[1]);
+  // Keep this in sync with rust/backend/src/ocr_status.rs CACHE_VERSION. It is a cache-key contract, not a runtime setting.
+  return 6;
 }
 
 /**
@@ -223,13 +221,14 @@ async function loadAnalysis(file, key, what) {
   return new Map(Object.entries(payload[key]).map(([id, profile]) => [Number(id), profile]));
 }
 
-// Sentence-level tone from the transformer classifier (cps/sentiment_store.py): sentiment_sentences.json
+// Sentence-level tone from the transformer classifier (rust/taratsa_text/src/tone.rs): sentiment_sentences.json
 // ({books: {id: {score, positive_share, sentences}}}). Its own version counter (SENTENCE_TONE_VERSION in
-// cps/sentiment.py) because it changes on a different schedule than the corpus: a new model or calibration.
+// rust/taratsa_text/src/constants.rs) because it changes on a different schedule than the corpus: a new model or
+// calibration.
 async function loadSentenceTone() {
   const none = new Map();
-  const source = readFileSync(join(ROOT, '..', 'cps', 'sentiment.py'), 'utf8');
-  const version = Number(source.match(/^SENTENCE_TONE_VERSION\s*=\s*(\d+)/m)?.[1]);
+  const source = readFileSync(join(ROOT, '..', 'rust', 'taratsa_text', 'src', 'constants.rs'), 'utf8');
+  const version = Number(source.match(/pub const SENTENCE_TONE_VERSION: u32 = (\d+);/)?.[1]);
   let payload;
   try {
     payload = JSON.parse(await readFile(join(OCR_CACHE_DIR, '..', 'analysis', 'sentiment_sentences.json'), 'utf8'));
