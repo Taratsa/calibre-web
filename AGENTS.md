@@ -1263,8 +1263,9 @@ Two live search systems (plus the legacy advanced-search form):
 - **Public-only product boundary (2026-12-01):** anonymous browsing is the supported visitor experience for reading and
   accessing the library; public users do not need accounts, profiles, bookmarks, read/archive state or legacy reader AJAX.
   Keep admin accounts and the Rust admin/authentication surface for maintenance, uploads and configuration. `config_anonbrowse`
-  remains enabled and public registration is disabled. Do not spend retirement work porting account-only reader behavior;
-  retire or leave those compatibility paths behind the admin/legacy boundary instead.
+  remains enabled and public registration is disabled. The legacy `/ajax/bookmark/*`, `/ajax/toggleread/*`,
+  `/ajax/togglearchived/*` and `/ajax/view` endpoints are not visitor requirements and should not be ported merely for the
+  new PDF/EPUB readers; the anonymous Rust EPUB shell deliberately sets `useBookmarks=false`.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
   The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
