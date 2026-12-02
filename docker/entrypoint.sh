@@ -21,6 +21,8 @@ fi
 mkdir -p /config/cache /config/ocr-cache/results
 chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null || true
 
+# setpriv keeps the caller's HOME (/), so Calibre looked for /.config/calibre and warned on every run.
+export HOME=/config
 export CALIBRE_DBPATH=/config
 export CACHE_DIRECTORY=/config/cache
 export OCR_CACHE_DIR="${OCR_CACHE_DIR:-/config/ocr-cache/results}"

@@ -138,6 +138,8 @@ RUN curl -fsSL -o /usr/bin/kepubify \
 COPY --from=models /ort/libonnxruntime.so /usr/local/lib/libonnxruntime.so
 COPY --from=models /models /app/calibre-web/assets/sentiment_model
 ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so
+# Calibre's PDF output renders through QtWebEngine, which refuses to start as root without this (docker exec as root).
+ENV QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox
 COPY --from=builder /usr/local/bin/taratsa_backend /usr/local/bin/taratsa_backend
 COPY rust/backend/assets/ /app/calibre-web/assets/
 
