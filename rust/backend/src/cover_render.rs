@@ -313,11 +313,17 @@ fn draw_text(image: &mut RgbImage, face: &Face<'_>, text: &str, x: i32, top: i32
         let id = scaled.glyph_id(character);
         let glyph = id.with_scale_and_position(scale, point(pen, baseline));
         if let Some(outline) = face.font.outline_glyph(glyph) {
+            // `draw` reports coordinates relative to the glyph's own pixel bounds, not to the image: without this offset
+            // every glyph of every card landed in the top-left corner.
+            let bounds = outline.px_bounds();
+            let (left, top_edge) = (bounds.min.x.floor() as i64, bounds.min.y.floor() as i64);
             outline.draw(|gx, gy, alpha| {
-                if gx >= image.width() || gy >= image.height() {
+                let (x, y) = (left + i64::from(gx), top_edge + i64::from(gy));
+                if x < 0 || y < 0 || x >= i64::from(image.width()) || y >= i64::from(image.height())
+                {
                     return;
                 }
-                let pixel = image.get_pixel_mut(gx, gy);
+                let pixel = image.get_pixel_mut(x as u32, y as u32);
                 let opacity = alpha.clamp(0.0, 1.0);
                 for (current, source) in pixel.0.iter_mut().zip(colour) {
                     *current = (f32::from(source) * opacity + f32::from(*current) * (1.0 - opacity))
@@ -541,6 +547,77 @@ mod tests {
                     .pixels()
                     .any(|(_, _, pixel)| pixel.0[..3] != super::CANVAS)
             );
+        }
+    }
+
+    /// Rows (top, bottom) of each run of non-canvas pixels, runs separated by more than three blank rows.
+    fn ink_runs(image: &image::RgbImage) -> Vec<(u32, u32)> {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for y in 0..image.height() {
+            let inked = (0..image.width()).any(|x| {
+                let pixel = image.get_pixel(x, y).0;
+                (i16::from(pixel[0]) - 0xf2).abs() > 40
+            });
+            if !inked {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((_, bottom)) if y - *bottom <= 3 => *bottom = y,
+                _ => runs.push((y, y)),
+            }
+        }
+        runs
+    }
+
+    /// Reference rows from the original Python renderer (Pillow 12.3.0, same fonts) for the same cards.
+    /// Before the glyph-offset fix every glyph sat in the top-left corner: one run at rows 0-79 and nothing at the title
+    /// or publisher rows, which a "not blank" check cannot tell from a real card.
+    #[test]
+    fn text_lands_where_the_python_renderer_put_it() {
+        for (title, publisher, height, expected) in [
+            (
+                "Stirner, Orang yang Bijaksana",
+                "Jurnal Bodat",
+                1020,
+                vec![
+                    (61, 68),
+                    (148, 225),
+                    (258, 320),
+                    (337, 415),
+                    (888, 889),
+                    (926, 957),
+                ],
+            ),
+            (
+                "Stirner, Orang yang Bijaksana",
+                "Jurnal Bodat",
+                510,
+                vec![
+                    (31, 34),
+                    (74, 113),
+                    (130, 161),
+                    (170, 209),
+                    (443, 443),
+                    (463, 478),
+                ],
+            ),
+            (
+                "Sang Utusan",
+                "Talas Press",
+                255,
+                vec![(15, 16), (38, 57), (224, 224), (234, 239)],
+            ),
+        ] {
+            let bytes = render(title, publisher, height, "webp").unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            let runs = ink_runs(&image);
+            assert_eq!(runs.len(), expected.len(), "{title} {height}: {runs:?}");
+            for (got, want) in runs.iter().zip(&expected) {
+                assert!(
+                    got.0.abs_diff(want.0) <= 2 && got.1.abs_diff(want.1) <= 2,
+                    "{title} {height}: ink rows {runs:?}, Python {expected:?}"
+                );
+            }
         }
     }
 }
