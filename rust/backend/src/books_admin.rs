@@ -659,7 +659,7 @@ fn page_number(query: &HashMap<String, String>) -> i64 {
     query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1)
 }
 
-fn csrf_value(editor: &Editor, headers: &HeaderMap) -> String {
+pub(crate) fn csrf_value(editor: &Editor, headers: &HeaderMap) -> String {
     let at = now();
     session::session_csrf(headers, &editor.secret, at)
         .ok()

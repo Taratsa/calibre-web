@@ -6,7 +6,6 @@
 use crate::admin::{ROLE_ADMIN, require_admin};
 use crate::download::escape_html as e;
 use crate::duplicate_index::{DuplicateScanJob, groups};
-use crate::twofa::page as response_page;
 use crate::twofa::{csrf_ok, now, parse_form};
 use crate::{AppState, auth_page, authdb};
 use axum::Router;
@@ -93,7 +92,7 @@ async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
             return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({"error":error}));
         }
     };
-    let csrf = crate::admin::csrf_value(&admin, &headers);
+    let csrf = crate::books_admin::csrf_value(&admin, &headers);
     let mut body = format!(
         "<h1 class=\"plain-title\">{}</h1><input type=\"hidden\" id=\"dup_csrf\" value=\"{}\"><div class=\"plain-actions\"><form method=\"post\" action=\"/duplicates/trigger-scan\"><input type=\"hidden\" name=\"csrf_token\" value=\"{}\"><button type=\"submit\">{}</button></form><span class=\"plain-badge\">{} unresolved</span></div>",
         e(if admin.locale.starts_with("en") {
