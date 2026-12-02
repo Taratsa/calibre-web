@@ -529,6 +529,7 @@ fn find_visible_cover(
     values.extend(extra);
     match conn.query_row(&sql, rusqlite::params_from_iter(values), cover_row) {
         Ok(row) => Ok(Some(row)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(error) if error.to_string().contains("no such table: books_publishers_link") => conn
             .query_row(
                 "SELECT b.id, b.path, b.has_cover, COALESCE(b.title, ''), '' FROM books b WHERE b.id = ?1",
@@ -554,6 +555,7 @@ fn find_series_cover(metadata_db: &FsPath, series_id: i64) -> rusqlite::Result<O
         cover_row,
     ) {
         Ok(row) => Ok(Some(row)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(error) if error.to_string().contains("no such table: books_publishers_link") => conn
             .query_row(
                 "SELECT b.id, b.path, b.has_cover, COALESCE(b.title, ''), ''

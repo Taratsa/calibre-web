@@ -3,7 +3,7 @@
 //! Resolution preview/execute remains Flask-owned until its backup and deletion behavior is ported against the Rust book
 //! cleanup. Scan writes use `duplicate_index.rs` and the in-process queue.
 
-use crate::admin::{ROLE_ADMIN, require_admin};
+use crate::books_admin::editor;
 use crate::download::escape_html as e;
 use crate::duplicate_index::{DuplicateScanJob, groups};
 use crate::twofa::{csrf_ok, now, parse_form};
@@ -17,12 +17,6 @@ use axum::routing::{get, post};
 use rusqlite::params;
 use serde_json::json;
 use std::sync::Arc;
-
-const ROLE_EDIT: i64 = 1 << 3;
-const FORBIDDEN: (&str, &str) = (
-    "You need edit permission to manage duplicate books.",
-    "Anda perlu izin edit untuk mengelola buku duplikat.",
-);
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -47,27 +41,6 @@ fn json_response(status: StatusCode, value: serde_json::Value) -> Response {
     response
 }
 
-async fn editor(
-    state: &Arc<AppState>,
-    headers: &HeaderMap,
-    next: &str,
-) -> Result<crate::admin::Admin, Box<Response>> {
-    let admin = require_admin(state, headers, next, FORBIDDEN).await?;
-    if admin.id == 0 || (admin.settings.guest_role & (ROLE_ADMIN | ROLE_EDIT)) == 0 {
-        return Err(Box::new(response_page(
-            auth_page::notice_page(
-                &admin.settings.title,
-                admin.locale,
-                "403",
-                FORBIDDEN.0,
-                Some(("/", "Home")),
-            ),
-            StatusCode::FORBIDDEN,
-        )));
-    }
-    Ok(admin)
-}
-
 fn html(body: String) -> Response {
     let mut response = body.into_response();
     response.headers_mut().insert(
@@ -86,7 +59,7 @@ async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
         Ok(a) => a,
         Err(r) => return *r,
     };
-    let groups = match load_groups(&state, admin.id).await {
+    let groups = match load_groups(&state, admin.access.id).await {
         Ok(groups) => groups,
         Err(error) => {
             return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({"error":error}));
@@ -139,7 +112,7 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         Ok(a) => a,
         Err(r) => return *r,
     };
-    match load_groups(&state, admin.id).await {
+    match load_groups(&state, admin.access.id).await {
         Ok(groups) => json_response(
             StatusCode::OK,
             json!({"success":true,"enabled":true,"count":groups.len(),"preview":groups.iter().take(3).map(|g|json!({"title":g["title"],"author":g["author"],"count":g["count"],"hash":g["group_hash"]})).collect::<Vec<_>>()}),
@@ -229,7 +202,7 @@ async fn change_dismiss(
         );
     }
     let app = state.app_db.clone();
-    let uid = admin.id;
+    let uid = admin.access.id;
     let result=tokio::task::spawn_blocking(move||{let c=authdb::open(&app).map_err(|e|e.to_string())?;if add{c.execute("INSERT OR IGNORE INTO dismissed_duplicate_group (user_id,group_hash,dismissed_at) VALUES (?1,?2,datetime('now'))",params![uid,hash]).map_err(|e|e.to_string())?;}else{c.execute("DELETE FROM dismissed_duplicate_group WHERE user_id=?1 AND group_hash=?2",params![uid,hash]).map_err(|e|e.to_string())?;}Ok::<_,String>(())}).await;
     match result {
         Ok(Ok(())) => json_response(StatusCode::OK, json!({"success":true})),

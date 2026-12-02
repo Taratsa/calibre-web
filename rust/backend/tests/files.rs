@@ -522,6 +522,27 @@ async fn request_identity_and_generic_cases_are_preserved() {
     }
 }
 
+#[tokio::test]
+async fn unknown_cover_with_publisher_table_is_the_generic_cover() {
+    // A real Calibre library has `books_publishers_link`; the shortcut schema of `fixture()` hid that an unknown id
+    // then surfaced `QueryReturnedNoRows` as a 500.
+    let f = fixture(false);
+    let meta = Connection::open(f._dir.path().join("library/metadata.db")).unwrap();
+    meta.execute_batch("CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);")
+        .unwrap();
+    drop(meta);
+    for path in ["/cover/99999", "/cover_thumb/99999", "/opds/cover/99999"] {
+        let request = Request::builder()
+            .uri(path)
+            .header(header::HOST, "pustaka.example")
+            .body(Body::empty())
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+    }
+}
+
 async fn download(
     f: &Fixture,
     uri: &str,
