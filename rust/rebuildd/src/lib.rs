@@ -95,8 +95,8 @@ impl Config {
     }
 }
 
-/// What a watched path looked like at one poll: mtime and size. `metadata.db-wal` changes on every committed write,
-/// so the main file's mtime alone (which a WAL checkpoint may hold back) is not enough.
+/// What a watched path looked like at one poll: mtime and size. `metadata.db-wal` grows on every committed write, so
+/// the main file's mtime alone (which a WAL checkpoint may hold back) is not enough; see `fingerprint`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamp {
     pub modified: Option<SystemTime>,
@@ -176,21 +176,33 @@ pub fn request_stamp(repo: &Path) -> Stamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint(pub Vec<(String, Stamp)>);
 
-pub fn fingerprint(repo: &Path) -> Fingerprint {
-    let mut parts = Vec::new();
-    for name in [
-        "library/metadata.db",
-        "library/metadata.db-wal",
-        "library/metadata.db-shm",
-    ] {
-        parts.push((name.to_owned(), stamp(&repo.join(name))));
+/// The WAL by SIZE only. A commit appends frames, so a real write grows it; a plain read changes its mtime (and the
+/// `-shm` index's) without touching the content, so those would restart the quiet period on every visitor request.
+/// Measured 2026-12-02: one `GET /opds/new` moved `metadata.db-shm`'s mtime, which kept the daemon's countdown from
+/// ever ending and left only the `max_wait` cap to fire. A checkpoint also rewrites the main file, which IS watched.
+fn size_only(path: &Path) -> Stamp {
+    Stamp {
+        modified: None,
+        size: stamp(path).size,
     }
-    parts.push((
-        "data/clippings".to_owned(),
-        newest_below(&repo.join("data/clippings")),
-    ));
-    parts.push((REQUEST_FILE.to_owned(), request_stamp(repo)));
-    Fingerprint(parts)
+}
+
+pub fn fingerprint(repo: &Path) -> Fingerprint {
+    Fingerprint(vec![
+        (
+            "library/metadata.db".to_owned(),
+            stamp(&repo.join("library/metadata.db")),
+        ),
+        (
+            "library/metadata.db-wal".to_owned(),
+            size_only(&repo.join("library/metadata.db-wal")),
+        ),
+        (
+            "data/clippings".to_owned(),
+            newest_below(&repo.join("data/clippings")),
+        ),
+        (REQUEST_FILE.to_owned(), request_stamp(repo)),
+    ])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -596,5 +608,32 @@ mod tests {
             write_state(&config, state, "stamp admin");
             assert_eq!(super::unfinished_request(&config), None, "{state}");
         }
+    }
+
+    #[test]
+    fn reading_the_catalog_does_not_look_like_a_change() {
+        let repo = tempfile::tempdir().unwrap();
+        let lib = repo.path().join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("metadata.db"), b"main").unwrap();
+        std::fs::write(lib.join("metadata.db-wal"), b"").unwrap();
+        std::fs::write(lib.join("metadata.db-shm"), b"shm").unwrap();
+        let before = super::fingerprint(repo.path());
+        // a reader opens the database: the shm index and the wal are touched, their content is not
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(lib.join("metadata.db-shm"), b"shm").unwrap();
+        std::fs::write(lib.join("metadata.db-wal"), b"").unwrap();
+        assert_eq!(
+            super::fingerprint(repo.path()),
+            before,
+            "reads must not reset the quiet period"
+        );
+        // a writer appends to the wal: that IS a change
+        std::fs::write(lib.join("metadata.db-wal"), vec![0u8; 4120]).unwrap();
+        assert_ne!(
+            super::fingerprint(repo.path()),
+            before,
+            "a commit must be seen"
+        );
     }
 }
