@@ -764,7 +764,7 @@ async fn manage(
     let page = format!(
         "<div class=\"plain-actions\">{}</div>\n{}{}",
         auth_page::upload_control(editor.locale, "epub,pdf"),
-        manage_page(&editor, &csrf, &q, &table),
+        manage_page(&editor, &q, &table),
         auth_page::upload_panel(editor.locale, &csrf)
     );
     let body = auth_page::layout_htmx(
@@ -1017,7 +1017,9 @@ pub(crate) async fn audit_edit(
     .await;
 }
 
-fn manage_page(editor: &Editor, csrf: &str, query: &str, table: &str) -> String {
+/// The manager's body (search box, bulk bar, list). The handler wraps it in the page layout ONCE; `layout_htmx` also puts
+/// the CSRF token on `<body hx-headers>` for every htmx request.
+fn manage_page(editor: &Editor, query: &str, table: &str) -> String {
     let l = editor.locale;
     let rename = if editor.access.role & ROLE_ADMIN != 0 {
         format!(
@@ -1042,16 +1044,7 @@ fn manage_page(editor: &Editor, csrf: &str, query: &str, table: &str) -> String 
         bulk = crate::books_bulk::bar(l, editor.can_delete()),
         script = SELECTION_SCRIPT,
     );
-    // htmx sends the CSRF token on every request from `<body hx-headers>`; the plain layout puts it there.
-    auth_page::layout_htmx(
-        &editor.settings.title,
-        l,
-        text(l, "title"),
-        &body,
-        &editor.name,
-        csrf,
-        editor.access.role & ROLE_ADMIN != 0,
-    )
+    body
 }
 
 /// Select-all and the counter of ticked rows; the rest of the page is htmx.

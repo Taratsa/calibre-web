@@ -258,6 +258,23 @@ async fn the_manager_is_for_editors_and_lists_newest_first() {
         "newest first (timestamp)"
     );
     assert!(page.body.contains("Solo &lt;b&gt;"), "titles are escaped");
+    // ONE document: the manager's body was once wrapped in the layout twice, which showed the navbar (and every other
+    // piece of chrome) two times.
+    for (needle, name) in [
+        ("<!doctype html>", "doctype"),
+        ("<html", "html element"),
+        ("<body", "body"),
+        ("<header", "header"),
+        ("<nav", "nav"),
+        ("<footer", "footer"),
+    ] {
+        assert_eq!(
+            page.body.to_ascii_lowercase().matches(needle).count(),
+            1,
+            "exactly one {name} on /admin/books"
+        );
+    }
+    assert_eq!(page.body.matches("id=\"plain-upload-panel\"").count(), 1);
 }
 
 #[tokio::test]
