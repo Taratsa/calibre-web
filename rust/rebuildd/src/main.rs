@@ -2,7 +2,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use pustaka_rebuildd::{Config, Reason, Status, dirty_frontend, fingerprint, request_stamp};
+use pustaka_rebuildd::{
+    Config, Reason, Status, dirty_frontend, fingerprint, request_stamp, request_text,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,6 +143,15 @@ async fn watch_loop(status: Arc<Status>, stopping: Arc<AtomicBool>) {
             let now = Instant::now();
             let mut schedule = status.schedule.lock().await;
             if from_dashboard {
+                status.publish(
+                    "queued",
+                    &format!(
+                        "Waiting for the quiet period ({} s) before the rebuild starts",
+                        status.config.debounce.as_secs()
+                    ),
+                    "request",
+                    request_text(&repo).as_deref(),
+                );
                 schedule.request(now);
             } else {
                 schedule.observe_change(now);
@@ -181,7 +192,24 @@ async fn run_build(status: &Arc<Status>, reason: Reason, dry_run: bool) -> Optio
     }
     let started = chrono_stamp();
     let began = Instant::now();
+    let covered = request_text(&status.config.repo);
+    status.publish(
+        "running",
+        "Seeding the catalog, building the image and recreating the frontend",
+        reason.as_str(),
+        covered.as_deref(),
+    );
     let result = run_build_inner(status, reason, dry_run).await;
+    let (state, message) = match (&result.exit, &result.skipped) {
+        (Some(0), _) => ("done", "Frontend rebuilt and recreated".to_owned()),
+        (Some(code), _) => ("failed", format!("build-frontend.sh exited with {code}")),
+        (None, Some(reason)) => ("skipped", reason.clone()),
+        (None, None) => (
+            "failed",
+            "build-frontend.sh did not run to the end".to_owned(),
+        ),
+    };
+    status.publish(state, &message, reason.as_str(), covered.as_deref());
     let mut running = status.running.lock().await;
     *running = false;
     drop(running);

@@ -25,6 +25,7 @@
 //!   REBUILD_ALLOW_DIRTY     `1` ships the working tree (default 0: skip and report why)
 //!   REBUILD_SCRIPT          script to run (default <repo>/build-frontend.sh)
 //!   REBUILD_TIMEOUT_SECS    per-run timeout (default 1800)
+//!   REBUILD_STATE_FILE      status the admin's task list follows (default <repo>/run/rebuild-status.json)
 //!
 //! Usage: `pustaka-rebuildd [--once] [--dry-run]` — `--once` runs one rebuild and exits (respecting `--dry-run`).
 
@@ -49,6 +50,8 @@ pub struct Config {
     pub allow_dirty: bool,
     pub script: PathBuf,
     pub timeout: Duration,
+    /// Where the daemon reports its progress for the admin's task list (read by the backend through a read-only mount).
+    pub state_file: PathBuf,
 }
 
 impl Config {
@@ -83,6 +86,9 @@ impl Config {
             poll: Duration::from_secs(number("REBUILD_POLL_SECS", 5)?.max(1)),
             allow_dirty: env("REBUILD_ALLOW_DIRTY").as_deref() == Some("1"),
             timeout: Duration::from_secs(number("REBUILD_TIMEOUT_SECS", 1800)?),
+            state_file: env("REBUILD_STATE_FILE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo.join("run/rebuild-status.json")),
             repo,
             script,
         })
@@ -133,6 +139,13 @@ pub fn newest_below(dir: &Path) -> Stamp {
 /// It is part of the fingerprint, so a click wakes the daemon even when the catalog itself did not move, and the run is
 /// labelled `request` rather than `change`.
 pub const REQUEST_FILE: &str = "data/rebuild-request";
+
+/// The request the dashboard last wrote (its first line), `None` when there is none.
+pub fn request_text(repo: &Path) -> Option<String> {
+    std::fs::read_to_string(repo.join(REQUEST_FILE))
+        .ok()
+        .map(|text| text.trim().to_owned())
+}
 
 pub fn request_stamp(repo: &Path) -> Stamp {
     stamp(&repo.join(REQUEST_FILE))
@@ -287,6 +300,33 @@ impl Status {
             running: Mutex::new(false),
             tail: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// Report where a dashboard request stands: `queued`, `running`, `done`, `failed` or `skipped`. `request` is the
+    /// content of `data/rebuild-request` the state is about, so the backend can tell its own click from an older one.
+    /// Written atomically (a reader never sees half a file); a failure only costs the task list its live status.
+    pub fn publish(&self, state: &str, message: &str, reason: &str, request: Option<&str>) {
+        let body = serde_json::json!({
+            "state": state,
+            "message": message,
+            "reason": reason,
+            "request": request,
+            "updated": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        });
+        let path = &self.config.state_file;
+        let result = (|| -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let temporary = path.with_extension("tmp");
+            std::fs::write(&temporary, body.to_string())?;
+            std::fs::rename(&temporary, path)
+        })();
+        if let Err(error) = result {
+            tracing::warn!("cannot write {}: {error}", path.display());
+        }
     }
 
     pub async fn record_output(&self, line: String) {

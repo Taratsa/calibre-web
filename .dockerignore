@@ -22,3 +22,4 @@ nginx-frontend.conf
 frontend/dist
 frontend/.astro
 readium-reader/node_modules
+run

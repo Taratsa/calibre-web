@@ -77,3 +77,4 @@ rust/text_html/target/
 rust/text_html/Cargo.lock
 
 # Sentence-tone model, downloaded and checksum-pinned by the Dockerfile
+run/

@@ -522,6 +522,15 @@ async fn the_rebuild_button_drops_the_request_file_that_rebuildd_watches() {
     .await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
 
+    let status_dir = f.app_db.parent().unwrap().join("rebuild-run");
+    std::fs::create_dir_all(&status_dir).unwrap();
+    // SAFETY: only this test reads REBUILD_STATUS_FILE, before any thread of it could race.
+    unsafe {
+        std::env::set_var(
+            "REBUILD_STATUS_FILE",
+            status_dir.join("rebuild-status.json"),
+        )
+    };
     let (session, csrf) = sign_in(&f, "adminzxc").await;
     let request_file = f.app_db.parent().unwrap().join("rebuild-request");
     // No token: nothing is written.
@@ -555,6 +564,30 @@ async fn the_rebuild_button_drops_the_request_file_that_rebuildd_watches() {
     );
     assert_eq!(audits, 1);
 
+    // The click is a task the admin can see in /tasks, and it follows the daemon's status file to its end.
+    let tasks = request(&f, "GET", "/tasks/rows", Some(&session), None).await;
+    assert!(tasks.body.contains("Frontend rebuild"), "{}", tasks.body);
+    let stamp = std::fs::read_to_string(&request_file).unwrap();
+    std::fs::write(
+        status_dir.join("rebuild-status.json"),
+        serde_json::json!({"state":"done","message":"Frontend rebuilt and recreated","request":stamp.trim()}).to_string(),
+    )
+    .unwrap();
+    let mut finished = String::new();
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        finished = request(&f, "GET", "/tasks/rows", Some(&session), None)
+            .await
+            .body;
+        if finished.contains("Frontend rebuilt and recreated") {
+            break;
+        }
+    }
+    assert!(
+        finished.contains("Frontend rebuilt and recreated"),
+        "{finished}"
+    );
+
     // The dashboard reaches the handler by a POST form carrying the CSRF token (a plain link was a GET, answered 405),
     // and shows the outcome the redirect carries.
     let dashboard = request(
@@ -572,10 +605,15 @@ async fn the_rebuild_button_drops_the_request_file_that_rebuildd_watches() {
             .contains("<form method=\"post\" action=\"/admin/rebuild\">"),
         "the rebuild control must be a POST form"
     );
+    // The token embeds a timestamp, so it is not compared with the one sign-in minted: it must be present and non-empty.
+    let marker = "name=\"csrf_token\" value=\"";
+    let at = dashboard
+        .body
+        .find(marker)
+        .expect("the form carries a csrf_token");
     assert!(
-        dashboard
-            .body
-            .contains(&format!("name=\"csrf_token\" value=\"{csrf}\""))
+        !dashboard.body[at + marker.len()..].starts_with('"'),
+        "the csrf_token must not be empty"
     );
     assert!(!dashboard.body.contains("href=\"/admin/rebuild\""));
     for job in [

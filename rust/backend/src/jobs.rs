@@ -227,6 +227,41 @@ impl Queue {
         num
     }
 
+    /// A task that is NOT run by the worker: it waits on something else (another process) and a small follower
+    /// reports into it. It is listed as started at once and ends through [`Tracker::finish`]. Because it never occupies
+    /// the single worker, a long wait cannot hold OCR, analysis or thumbnails back.
+    pub fn track(&self, user: Option<&str>, name: &str) -> Tracker {
+        let num = self.shared.next.fetch_add(1, Ordering::SeqCst);
+        let now = Utc::now();
+        let view = TaskView {
+            num,
+            user: user.unwrap_or("System").to_owned(),
+            name: name.to_owned(),
+            message: String::new(),
+            stat: Stat::Started,
+            progress: 0.0,
+            error: None,
+            added: now,
+            started: Some(now),
+            ended: None,
+            hidden: false,
+            cancellable: false,
+            scheduled: false,
+        };
+        self.shared
+            .records
+            .lock()
+            .expect("task list lock")
+            .push(Record {
+                view,
+                cancel: Arc::new(AtomicBool::new(false)),
+            });
+        Tracker {
+            shared: self.shared.clone(),
+            num,
+        }
+    }
+
     /// Every listed task, oldest first (`WorkerThread.tasks`).
     pub fn tasks(&self) -> Vec<TaskView> {
         let records = self.shared.records.lock().expect("task list lock");
@@ -263,6 +298,41 @@ impl Queue {
             .map(|view| view.num)
             .collect();
         numbers.into_iter().filter(|num| self.cancel(*num)).count()
+    }
+}
+
+/// The handle of a task made by [`Queue::track`].
+pub struct Tracker {
+    shared: Arc<Shared>,
+    num: u64,
+}
+
+impl Tracker {
+    pub fn message(&self, text: impl Into<String>) {
+        let text = text.into();
+        self.shared.with(self.num, |record| record.message = text);
+    }
+
+    pub fn progress(&self, fraction: f64) {
+        let fraction = fraction.clamp(0.0, 1.0);
+        self.shared
+            .with(self.num, |record| record.progress = fraction);
+    }
+
+    /// End the task: `Ok` is a success, `Err` the failure text the page shows.
+    pub fn finish(self, result: Result<(), String>) {
+        self.shared.with(self.num, |record| {
+            record.ended = Some(Utc::now());
+            record.progress = 1.0;
+            match result {
+                Ok(()) => record.stat = Stat::Success,
+                Err(error) => {
+                    record.stat = Stat::Fail;
+                    record.error = Some(error);
+                }
+            }
+        });
+        self.shared.clean();
     }
 }
 

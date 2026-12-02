@@ -31,6 +31,8 @@ services:
       # single-file bind mount follows the inode, so a git stash/checkout/pull (which replaces the file) strands the
       # container on a deleted copy and new books 404 on /book/<id>/ until a restart.
       - ./frontend/src/data:/app/calibre-web/seed-data:ro
+      # `pustaka-rebuildd` reports each dashboard rebuild here (run/rebuild-status.json); the task list follows it.
+      - ./run:/rebuild-run:ro
     restart: unless-stopped
     networks:
       - caddy_net
