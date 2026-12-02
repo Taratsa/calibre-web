@@ -386,6 +386,11 @@ fn fit_title<'a>(
 }
 
 /// Render one placeholder card. `fmt` is `"webp"` or `"jpeg"` (all other values select JPEG, as Flask does).
+#[tracing::instrument(
+    level = "debug",
+    skip(title, publisher),
+    fields(height, format = %fmt, title_bytes = title.len(), publisher_bytes = publisher.len())
+)]
 pub fn render(title: &str, publisher: &str, height: u32, fmt: &str) -> Result<Vec<u8>, String> {
     let fonts = FONTS
         .as_ref()

@@ -439,6 +439,22 @@ Production uses neither (`config_use_google_drive=0`; 0 kepub formats in the lib
 
 ## Run
 
+### Timing targeted operations
+
+The backend and `pustaka-rebuildd` already use `tracing`; expensive request, task, OCR, corpus-analysis, full-text,
+Manticore, cover-render, export, OPDS and rebuild boundaries are `debug` spans. They intentionally record no passwords,
+cookies, search terms, titles or file contents.
+
+Enable span close events only for a profiling run:
+
+```bash
+RUST_LOG=taratsa_backend=debug RUST_LOG_TIMING=1 ./taratsa_backend
+```
+
+Each span close line includes elapsed busy/idle time. `RUST_LOG_TIMING=1` is opt-in and is not set in the production
+Compose environment. For CPU attribution, combine this with a sampling profiler such as `perf`/`cargo flamegraph`;
+tracing measures instrumented boundaries but does not identify uninstrumented CPU hotspots.
+
 ```bash
 APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend
 ```

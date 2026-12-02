@@ -60,6 +60,11 @@ const LOCKED: &str = "Another calibre program";
 const LOCK_ATTEMPTS: u32 = 12;
 const LOCK_RETRY: Duration = Duration::from_millis(500);
 
+#[tracing::instrument(
+    level = "debug",
+    skip(request),
+    fields(book_id = request.book_id, format = %request.book_format)
+)]
 pub async fn export(request: Request<'_>) -> Outcome {
     for attempt in 1..=LOCK_ATTEMPTS {
         match export_once(&request).await {

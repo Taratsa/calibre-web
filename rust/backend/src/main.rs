@@ -6,12 +6,17 @@ use taratsa_backend::{AppState, router};
 async fn main() {
     // `RUST_LOG` when set, otherwise `info`: the auth events (logins, refused codes, guard refusals) are info/warn,
     // and an unset variable used to default the filter to `error`, which dropped them all.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let subscriber = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    if std::env::var("RUST_LOG_TIMING").is_ok_and(|value| value == "1") {
+        subscriber
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+            .init();
+    } else {
+        subscriber.init();
+    }
     // `taratsa_backend reset-2fa <username>`: the way back in for an account that lost its authenticator AND its
     // recovery codes. It needs shell access to the host, which is the authority that already holds the database.
     let mut args = std::env::args().skip(1);

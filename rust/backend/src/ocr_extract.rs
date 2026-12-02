@@ -565,6 +565,11 @@ pub fn book_ocr_available(config: &Config, book: &Book, format: &str) -> Result<
 
 /// `extract_book_ocr`: the cached document, extracting it on a miss. With `allow_extract == false` a PDF miss is
 /// `NotReady`, so request handlers never run a multi-minute TurboOCR extraction; an EPUB is always extracted inline.
+#[tracing::instrument(
+    level = "debug",
+    skip(config, book, on_progress),
+    fields(book_id = book.id, format = %format, allow_extract)
+)]
 pub fn extract_book_ocr(
     config: &Config,
     book: &Book,
@@ -638,6 +643,11 @@ fn index_later(book_id: i64, format: &str, markup: &str) {
 }
 
 /// `scan_book_ocr`: extract (and cache) one book format.
+#[tracing::instrument(
+    level = "debug",
+    skip(config, book, on_progress),
+    fields(book_id = book.id, format = %format)
+)]
 pub fn scan_book_ocr(
     config: &Config,
     book: &Book,

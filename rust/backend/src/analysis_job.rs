@@ -205,6 +205,11 @@ fn stored(version_key: &str, built_at: &str, key: &str, value: Value) -> String 
 }
 
 /// Aggregate the cached text of `entries` into the stored statistics; returns the number of documents used.
+#[tracing::instrument(
+    level = "debug",
+    skip(entries, book_path, cache_directory, ctx),
+    fields(documents = entries.len())
+)]
 pub(crate) fn build_corpus(
     entries: &[Entry],
     book_path: &Path,

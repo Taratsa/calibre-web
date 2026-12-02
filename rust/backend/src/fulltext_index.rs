@@ -249,6 +249,7 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
 }
 
 /// Index every cached format, then drop the books that have left the library.
+#[tracing::instrument(level = "debug", skip(state, manticore, progress))]
 async fn rebuild(state: Arc<AppState>, manticore: Arc<Manticore>, progress: Arc<Progress>) {
     let settings = match state.settings().await {
         Ok(settings) => (*settings).clone(),

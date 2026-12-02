@@ -26,6 +26,7 @@ use axum::routing::get;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tracing::Instrument;
 
 /// `prometheus_client.CONTENT_TYPE_LATEST`, which Flask's `/metrics` sends.
 const CONTENT_TYPE_LATEST: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -308,7 +309,8 @@ pub async fn track(request: Request, next: Next) -> Response {
         .extensions()
         .get::<MatchedPath>()
         .map_or_else(|| "unknown".to_owned(), |path| path.as_str().to_owned());
-    let response = next.run(request).await;
+    let span = tracing::debug_span!("http.request", method = %method, endpoint = %endpoint);
+    let response = next.run(request).instrument(span).await;
     // `response.content_length`: the declared `Content-Length`, absent for streamed bodies.
     let content_length = response
         .headers()

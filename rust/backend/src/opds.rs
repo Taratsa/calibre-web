@@ -134,6 +134,28 @@ pub enum Feed {
 }
 
 impl Feed {
+    /// A stable low-cardinality span field; search terms are deliberately not recorded.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::Osd => "osd",
+            Self::New => "new",
+            Self::Hot => "hot",
+            Self::Discover => "discover",
+            Self::Rated => "rated",
+            Self::BooksIndex | Self::BooksLetter(_) => "books",
+            Self::AuthorIndex | Self::AuthorLetter(_) | Self::AuthorDataset(_) => "author",
+            Self::PublisherIndex | Self::PublisherDataset(_) => "publisher",
+            Self::CategoryIndex | Self::CategoryLetter(_) | Self::CategoryDataset(_) => "category",
+            Self::SeriesIndex | Self::SeriesLetter(_) | Self::SeriesDataset(_) => "series",
+            Self::FormatsIndex | Self::FormatsDataset(_) => "formats",
+            Self::RatingsIndex | Self::RatingsDataset(_) => "ratings",
+            Self::LanguageIndex | Self::LanguageDataset(_) => "language",
+            Self::ShelfIndex | Self::ShelfDataset(_) => "shelf",
+            Self::Search(_) => "search",
+        }
+    }
+
     /// The sidebar bit Flask's view checks, `0` for the always-available ones.
     fn visibility(&self) -> i64 {
         match self {
@@ -2277,6 +2299,7 @@ fn atom_response(body: String) -> Response {
     response
 }
 
+#[tracing::instrument(level = "debug", skip(state, uri, headers, feed), fields(feed = feed.kind()))]
 async fn serve(state: Arc<AppState>, uri: OriginalUri, headers: HeaderMap, feed: Feed) -> Response {
     let path = request_path(&uri.0);
     let offset = match offset_of(&uri.0) {

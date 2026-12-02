@@ -15,12 +15,17 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 #[tokio::main]
 async fn main() {
     // `RUST_LOG` when set, otherwise `info`: a service that silently drops its own warnings is not debuggable.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let subscriber = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    if std::env::var("RUST_LOG_TIMING").is_ok_and(|value| value == "1") {
+        subscriber
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+            .init();
+    } else {
+        subscriber.init();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let once = args.iter().any(|arg| arg == "--once");
     let dry_run = args.iter().any(|arg| arg == "--dry-run");
@@ -196,6 +201,7 @@ async fn watch_loop(status: Arc<Status>, stopping: Arc<AtomicBool>) {
 }
 
 /// Run `build-frontend.sh` once. Returns the child's exit code (`None` when it never started).
+#[tracing::instrument(level = "debug", skip(status), fields(reason = reason.as_str(), dry_run))]
 async fn run_build(status: &Arc<Status>, reason: Reason, dry_run: bool) -> Option<i32> {
     {
         let mut running = status.running.lock().await;
