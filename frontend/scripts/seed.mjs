@@ -196,14 +196,14 @@ function openDb() {
   return db;
 }
 
-// Text profiles written next to the corpus statistics by `build_corpus` in cps/text_analysis_store.py:
+// Text profiles written next to the corpus statistics by `build_corpus` in rust/backend/src/analysis_job.rs:
 // book_text.json ({books: {id: {words, longer_than, top, distinct, phrases, similar, sentiment}}}) and
 // author_text.json ({authors: {id: {books, cloud}}}). A file of another ANALYSIS_VERSION describes a different
 // definition, so it is ignored.
 async function loadAnalysis(file, key, what) {
   const none = new Map();
-  const source = readFileSync(join(ROOT, '..', 'cps', 'text_analysis.py'), 'utf8');
-  const version = Number(source.match(/^ANALYSIS_VERSION\s*=\s*(\d+)/m)?.[1]);
+  const source = readFileSync(join(ROOT, '..', 'rust', 'taratsa_text', 'src', 'constants.rs'), 'utf8');
+  const version = Number(source.match(/pub const ANALYSIS_VERSION: u32 = (\d+);/)?.[1]);
   let payload;
   try {
     payload = JSON.parse(await readFile(join(OCR_CACHE_DIR, '..', 'analysis', file), 'utf8'));
@@ -419,7 +419,7 @@ async function loadBooks(db, bookText, sentenceTone) {
       series: series[0] ? { id: series[0].id, name: series[0].name, index: seriesIndex } : null,
       identifiers: identifiers,
       formats: [...new Set(formats.map(f => f.format))].filter(Boolean),
-      // Books without a cover are served a generated title/publisher card by Flask (cps/cover_placeholder.py) from the
+      // Books without a cover are served a generated title/publisher card by Flask (rust/backend/src/cover_render.rs) from the
       // same URLs, so every book has a /cover_thumb and /cover URL.
       cover_url: `/cover_thumb/${book.id}?v=${coverVersion(book)}`,
       cover_og_url: `/cover/${book.id}/og?v=${coverVersion(book)}`,
@@ -491,7 +491,7 @@ async function main() {
     }));
     await writeJson('authors.json', authorsClean);
     console.log(`[seed] wrote ${authorsClean.length} authors`);
-    // Word clouds of the author pages: only authors that have one (see AUTHOR_MIN_BOOKS in cps/text_analysis.py).
+    // Word clouds of the author pages: only authors that have one (see AUTHOR_MIN_BOOKS in rust/taratsa_text/src/constants.rs).
     const authorText = await loadAnalysis('author_text.json', 'authors', 'author pages get no word cloud');
     await writeJson('author-text.json', Object.fromEntries(authorText));
     console.log(`[seed] wrote ${authorText.size} author word clouds`);
@@ -571,7 +571,7 @@ async function main() {
         console.log(`[seed] wrote ${popularRows.length} popular books`);
 
         // Canonical file URLs for the sitemap; the sitemap and the `Link: rel="canonical"` header
-        // cps/helper.py emits must agree. Mirrors `_file_version`/`_file_signature` there:
+        // rust/backend/src/signing.rs emits must agree. Mirrors `file_version`/`file_signature` there:
         // version = last_modified epoch (UTC; the app container runs TZ=UTC) + "-" + size,
         // sig = first 32 hex of HMAC-SHA256(app secret key, "<id>:<format>:<version>").
         const appSecret = appDb.prepare('SELECT flask_session_key AS key FROM flask_settings').get()?.key;

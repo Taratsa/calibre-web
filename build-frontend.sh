@@ -15,6 +15,14 @@ CALIBRE_DB="$SCRIPT_DIR/library/metadata.db"
 APP_DB="$SCRIPT_DIR/data/app.db"
 SERVICE="astro-frontend"
 
+# The seed needs the Node the repo pins (.nvmrc, Node 26 LTS); refuse an older one instead of seeding with it.
+NODE_WANT_MAJOR="$(tr -d 'v \n' <"$SCRIPT_DIR/.nvmrc" | cut -d. -f1)"
+NODE_HAVE_MAJOR="$(node --version 2>/dev/null | tr -d v | cut -d. -f1)"
+if [ -z "$NODE_HAVE_MAJOR" ] || [ "$NODE_HAVE_MAJOR" -lt "$NODE_WANT_MAJOR" ]; then
+    echo "Node $NODE_WANT_MAJOR or newer is required (found: ${NODE_HAVE_MAJOR:-none}); run 'nvm install' in the repo." >&2
+    exit 1
+fi
+
 echo "=== 1/3 Seeding frontend data from live DBs ==="
 cd "$SCRIPT_DIR/frontend"
 CALIBRE_DB_PATH="$CALIBRE_DB" APP_DB_PATH="$APP_DB" OCR_CACHE_DIR="$SCRIPT_DIR/data/ocr-cache/results" \

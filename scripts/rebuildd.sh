@@ -25,12 +25,13 @@ export REBUILD_BIND="${REBUILD_BIND:-127.0.0.1:9777}"
 export PUSTAKA_REPO="$REPO"
 # `docker compose` is invoked by build-frontend.sh, which needs the working directory and PATH of a login shell.
 export PATH="/usr/local/bin:/usr/bin:/bin:${PATH:-}"
-# Under cron (@reboot) the PATH is /usr/bin:/bin: `node`, which build-frontend.sh runs for the seed, lives in nvm. Put the
-# newest installed nvm Node first, so a rebuild after a reboot finds it exactly as an interactive shell does.
-if ! command -v node >/dev/null 2>&1; then
-    NODE_BIN="$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1)"
-    [ -n "$NODE_BIN" ] && export PATH="$NODE_BIN:$PATH"
-fi
+# Under cron (@reboot) the PATH is /usr/bin:/bin, so build-frontend.sh's seed would not find `node` (it lives in nvm).
+# Use the version the repo pins in .nvmrc (Node 26 LTS), falling back to the newest installed one; this runs whether or
+# not an older `node` is already on PATH, so a rebuild never silently uses a stale runtime.
+NODE_WANT="$(tr -d 'v \n' <"$REPO/.nvmrc" 2>/dev/null)"
+NODE_BIN="$HOME/.nvm/versions/node/v$NODE_WANT/bin"
+[ -x "$NODE_BIN/node" ] || NODE_BIN="$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1)"
+[ -n "$NODE_BIN" ] && [ -x "$NODE_BIN/node" ] && export PATH="$NODE_BIN:$PATH"
 
 mkdir -p "$STATE"
 [ -f "$ENVFILE" ] && { set -a; . "$ENVFILE"; set +a; }
