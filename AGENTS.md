@@ -397,7 +397,7 @@ Two live search systems (plus the legacy advanced-search form):
 - `cps/templates/readpdf.html` - PDF viewer configuration
 - `docker-compose.yml` - Docker services definition
 - `docker/entrypoint.sh` - Custom init replacing s6-overlay (user setup, first-boot DB init, non-root exec)
-- `host/rebuild-listener.py` - Host-side HTTP listener for frontend rebuild triggers
+- `scripts/rebuildd.sh` - supervisor for `pustaka-rebuildd` (the only frontend rebuild trigger; `@reboot` cron, no systemd)
 - `Caddyfile` - Caddy proxy configuration (on host)
 - `frontend/src/pages/search.astro` - MiniSearch-backed search page (counts, empty state)
 - `frontend/src/utils/search.ts` - In-process search index (`searchBooks`); `frontend/src/utils/liveSearch.ts` deleted as dead code
@@ -848,11 +848,6 @@ Two live search systems (plus the legacy advanced-search form):
   honors wildcards. For existing source and thumbnail cache files, ETags, Last-Modified, Range, HEAD, 304 and 412
   match Flask. ETag mtime is rendered through Python-compatible floating-point formatting.
 - Check with `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
-- **`rust/host-rs`** is a `rust-anything` (PyO3) port of `host/rebuild-listener.py`'s `log()` (2026-11-27): 28 recorded
-  cases match, `rust-anything gate rust/host-rs` passes, and the speed is a tie (the call is I/O-bound). It is NOT wired
-  in: `rust-anything enable` was never run, so `host/rebuild-listener.py` still uses its own `log`. `main` and `Handler`
-  stay in Python. Write code only in `src/port.rs`; `src/lib.rs` is generated (`rust-anything refresh`) and
-  `cases.jsonl` is the recording, never edited by hand.
 
 ### Plain Flask UI (logged-in pages)
 - **LIVE since 2026-11-27** (image `calibre-web:plain-ui`, rollback `calibre-web:pre-plain-ui`; the earlier Rust `/static` image is
@@ -1369,7 +1364,7 @@ Two live search systems (plus the legacy advanced-search form):
   in `editbooks.py`, the `/internal/rebuild-frontend` forwarder in `web.py` and the `config_frontend_rebuild_token`
   setting were deleted; they posted nothing while the token was empty. `settings.config_frontend_rebuild_token` stays as
   an unused column in existing `app.db` files (SQLAlchemy ignores it; do not drop it). `rebuildd` is the only trigger.
-  The old Python host listener (`host/rebuild-listener.py`) is not used by this flow
+  The old Python host listener (`host/rebuild-listener.py`) and its `rust/host-rs` port were deleted (2026-12-02)
 - Verified: `cargo test --release` (6 tests: debounce, max-wait cap, minimum interval, manual request labelling, wait
   reporting, stamp/fingerprint), and on the host `--once --dry-run` correctly reported the 18 uncommitted frontend code
   files instead of building, while `REBUILD_ALLOW_DIRTY=1` reached the dry-run step; the HTTP surface answered
