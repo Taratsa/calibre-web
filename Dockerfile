@@ -26,7 +26,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app/calibre-web
 COPY rust/ /app/calibre-web/rust/
-RUN cargo build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml
+# The registry and target dir live in BuildKit cache mounts, so a source change recompiles only the crates that moved
+# (about 75 s) instead of all ~380 (about 250-285 s). The binary is copied out because a cache mount is not part of the
+# layer. `--locked` still pins every dependency.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/app/calibre-web/rust/backend/target \
+    cargo build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml && \
+    cp /app/calibre-web/rust/backend/target/release/taratsa_backend /usr/local/bin/taratsa_backend
 
 # Model stage: downloads the pinned checkpoints, exports the two emotion RoBERTas to int8 ONNX and verifies every
 # result against a SHA-256. torch and transformers live only here; the runtime stage copies the finished files.
@@ -131,7 +138,7 @@ RUN curl -fsSL -o /usr/bin/kepubify \
 COPY --from=models /ort/libonnxruntime.so /usr/local/lib/libonnxruntime.so
 COPY --from=models /models /app/calibre-web/assets/sentiment_model
 ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so
-COPY --from=builder /app/calibre-web/rust/backend/target/release/taratsa_backend /usr/local/bin/taratsa_backend
+COPY --from=builder /usr/local/bin/taratsa_backend /usr/local/bin/taratsa_backend
 COPY rust/backend/assets/ /app/calibre-web/assets/
 
 # Rust backend owns the HTTP surface and binds on the container network; Caddy is the only ingress.
