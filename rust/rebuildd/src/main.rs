@@ -4,6 +4,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use pustaka_rebuildd::{
     Config, Reason, Status, dirty_frontend, fingerprint, request_stamp, request_text,
+    unfinished_request,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,6 +125,20 @@ async fn watch_loop(status: Arc<Status>, stopping: Arc<AtomicBool>) {
     let poll = status.config.poll;
     let mut observed = fingerprint(&repo);
     let mut observed_request = request_stamp(&repo);
+    // The schedule is in memory: a click made before this process started (and not finished) must not be forgotten.
+    if let Some(request) = unfinished_request(&status.config) {
+        tracing::info!("resuming the unfinished dashboard request {request:?}");
+        status.publish(
+            "queued",
+            &format!(
+                "Waiting for the quiet period ({} s) before the rebuild starts",
+                status.config.debounce.as_secs()
+            ),
+            "request",
+            Some(&request),
+        );
+        status.schedule.lock().await.request(Instant::now());
+    }
     loop {
         tokio::time::sleep(poll).await;
         let current = fingerprint(&repo);

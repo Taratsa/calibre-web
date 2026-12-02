@@ -147,6 +147,24 @@ pub fn request_text(repo: &Path) -> Option<String> {
         .map(|text| text.trim().to_owned())
 }
 
+/// A dashboard request the daemon has not finished: the request file names one and the status file does not report it
+/// `done`, `failed` or `skipped`. The schedule lives in memory, so after a restart this is what brings a click back
+/// (a request that was waiting out its quiet period, or running when the daemon went down, would otherwise be lost
+/// while the task list still shows it as started). A request that already ended is never run again.
+pub fn unfinished_request(config: &Config) -> Option<String> {
+    let request = request_text(&config.repo).filter(|text| !text.is_empty())?;
+    let reported = std::fs::read_to_string(&config.state_file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    if let Some(value) = reported {
+        let ended = matches!(value["state"].as_str(), Some("done" | "failed" | "skipped"));
+        if ended && value["request"].as_str() == Some(request.as_str()) {
+            return None;
+        }
+    }
+    Some(request)
+}
+
 pub fn request_stamp(repo: &Path) -> Stamp {
     stamp(&repo.join(REQUEST_FILE))
 }
@@ -520,5 +538,63 @@ mod tests {
         assert_ne!(first, second);
         let newest = newest_below(dir.path());
         assert_eq!(newest.size, 6);
+    }
+
+    fn config_in(repo: &std::path::Path) -> super::Config {
+        let mut config = super::Config::from_env().unwrap();
+        config.repo = repo.to_path_buf();
+        config.state_file = repo.join("run/rebuild-status.json");
+        config
+    }
+
+    fn write_state(config: &super::Config, state: &str, request: &str) {
+        std::fs::create_dir_all(config.state_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config.state_file,
+            format!(r#"{{"state":"{state}","request":"{request}"}}"#),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_restart_brings_back_a_request_that_never_finished() {
+        let repo = tempfile::tempdir().unwrap();
+        let config = config_in(repo.path());
+        assert_eq!(super::unfinished_request(&config), None, "no request file");
+        std::fs::create_dir_all(repo.path().join("data")).unwrap();
+        std::fs::write(repo.path().join(super::REQUEST_FILE), "stamp admin\n").unwrap();
+        // nothing reported yet, or only `queued`/`running`: it must run
+        assert_eq!(
+            super::unfinished_request(&config).as_deref(),
+            Some("stamp admin")
+        );
+        write_state(&config, "queued", "stamp admin");
+        assert_eq!(
+            super::unfinished_request(&config).as_deref(),
+            Some("stamp admin")
+        );
+        write_state(&config, "running", "stamp admin");
+        assert_eq!(
+            super::unfinished_request(&config).as_deref(),
+            Some("stamp admin")
+        );
+        // a status about an older click does not cover this one
+        write_state(&config, "done", "older admin");
+        assert_eq!(
+            super::unfinished_request(&config).as_deref(),
+            Some("stamp admin")
+        );
+    }
+
+    #[test]
+    fn a_finished_request_is_never_run_twice() {
+        let repo = tempfile::tempdir().unwrap();
+        let config = config_in(repo.path());
+        std::fs::create_dir_all(repo.path().join("data")).unwrap();
+        std::fs::write(repo.path().join(super::REQUEST_FILE), "stamp admin").unwrap();
+        for state in ["done", "failed", "skipped"] {
+            write_state(&config, state, "stamp admin");
+            assert_eq!(super::unfinished_request(&config), None, "{state}");
+        }
     }
 }
