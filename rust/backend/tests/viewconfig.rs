@@ -554,4 +554,43 @@ async fn the_rebuild_button_drops_the_request_file_that_rebuildd_watches() {
         "SELECT COUNT(*) FROM audit_log WHERE action = 'rebuild' AND resource_type = 'frontend'",
     );
     assert_eq!(audits, 1);
+
+    // The dashboard reaches the handler by a POST form carrying the CSRF token (a plain link was a GET, answered 405),
+    // and shows the outcome the redirect carries.
+    let dashboard = request(
+        &f,
+        "GET",
+        "/admin/view?rebuild=queued",
+        Some(&session),
+        None,
+    )
+    .await;
+    assert_eq!(dashboard.status, StatusCode::OK);
+    assert!(
+        dashboard
+            .body
+            .contains("<form method=\"post\" action=\"/admin/rebuild\">"),
+        "the rebuild control must be a POST form"
+    );
+    assert!(
+        dashboard
+            .body
+            .contains(&format!("name=\"csrf_token\" value=\"{csrf}\""))
+    );
+    assert!(!dashboard.body.contains("href=\"/admin/rebuild\""));
+    for job in [
+        "/ocr/scan",
+        "/analysis/run",
+        "/sentiment/run",
+        "/fulltext/run",
+        "/ajax/updateThumbnails",
+        "/metadata_backup",
+    ] {
+        assert!(
+            dashboard.body.contains(&format!("hx-post=\"{job}\"")),
+            "{job} needs a button that POSTs"
+        );
+    }
+    assert!(!dashboard.body.contains("data-action="));
+    assert!(dashboard.body.contains("Frontend rebuild requested"));
 }
