@@ -352,7 +352,12 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
               <h3>Frasa yang berulang</h3>
               <ul class="book-text__phrases">
                 {phraseList.map(([phrase, count]) => (
-                  <li><a href={`/search/text/?${new URLSearchParams({ q: `"${phrase.replaceAll('"', '')}"` })}`} title={`${count} kali di buku ini. Cari frasa ini di dalam teks semua buku`}>{phrase}</a></li>
+                  <li>
+                    <a href={`/search/text/?${new URLSearchParams({ q: `"${phrase.replaceAll('"', '')}"` })}`} title={`${count} kali di buku ini. Cari frasa ini di dalam teks semua buku`}>
+                      <span class="book-text__phrase">{phrase}</span>
+                      <span class="book-text__phrase-count">{count}×</span>
+                    </a>
+                  </li>
                 ))}
               </ul>
             </div>
