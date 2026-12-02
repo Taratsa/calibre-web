@@ -188,6 +188,11 @@ impl Manticore {
     }
 
     /// Replace the chunks of one format of a book; returns the number of chunks written.
+    #[tracing::instrument(
+        level = "debug",
+        skip(self, markup),
+        fields(book_id, format = %book_format, markup_bytes = markup.len())
+    )]
     pub async fn replace_format(
         &self,
         book_id: i64,

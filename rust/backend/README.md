@@ -441,9 +441,9 @@ Production uses neither (`config_use_google_drive=0`; 0 kepub formats in the lib
 
 ### Timing targeted operations
 
-The backend and `pustaka-rebuildd` already use `tracing`; expensive request, task, OCR, corpus-analysis, full-text,
-Manticore, cover-render, export, OPDS and rebuild boundaries are `debug` spans. They intentionally record no passwords,
-cookies, search terms, titles or file contents.
+The backend and `pustaka-rebuildd` already use `tracing`; expensive request, OCR, corpus-analysis, full-text, Manticore,
+cover-render, export, OPDS and rebuild boundaries are `debug` spans. They intentionally record no passwords, cookies,
+search terms, titles or file contents.
 
 Enable span close events only for a profiling run:
 
