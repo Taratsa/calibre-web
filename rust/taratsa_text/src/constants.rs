@@ -1,4 +1,4 @@
-//! Tuning constants. This file is the single definition (`cps/text_analysis.py` re-exports them through `settings()`).
+//! Tuning constants. This file is the single definition.
 
 /// Bump whenever a metric, a rule, a token or the stopword list changes: the stored `corpus.json`, `book_text.json` and
 /// `author_text.json` of another version are ignored until the corpus is rebuilt.

@@ -1,4 +1,4 @@
-//! The word lists the analysis needs, embedded from `data/` (copied from `cps/` when the Python runtime was retired):
+//! The word lists the analysis needs, embedded from this directory:
 //! `text_analysis_stopwords.json` (stopwords-iso `id`/`en`/`nl` plus a short `extra` list) and `sentiment_lexicon.json`
 //! (hand-curated polarity words and the VADER-style rule lists). Change a list -> bump `ANALYSIS_VERSION`.
 

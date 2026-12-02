@@ -124,9 +124,7 @@ struct SentimentScore {
     emotions: Vec<(&'static str, u64)>,
 }
 
-/// Polarity configuration parsed from `cps/sentiment_lexicon.json` (passed in by the Python seam).
-#[cfg_attr(feature = "python", derive(pyo3::FromPyObject))]
-#[cfg_attr(feature = "python", pyo3(from_item_all))]
+/// Polarity configuration parsed from `sentiment_lexicon.json`.
 pub struct SentimentConfig {
     pub positive: Vec<String>,
     pub negative: Vec<String>,
@@ -142,7 +140,7 @@ pub struct SentimentConfig {
 }
 
 impl SentimentConfig {
-    /// Parse `cps/sentiment_lexicon.json` (keys starting with `_` are notes and ignored).
+    /// Parse `sentiment_lexicon.json` (keys starting with `_` are notes and ignored).
     pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
         let list = |key: &str| string_list(value, key);
         let mut emotions = std::collections::HashMap::new();
@@ -179,8 +177,6 @@ fn string_list(value: &serde_json::Value, key: &str) -> Result<Vec<String>, Stri
 }
 
 /// Per-language function words, used to guess the language of an untagged book (Calibre often has no `ind` tag).
-#[cfg_attr(feature = "python", derive(pyo3::FromPyObject))]
-#[cfg_attr(feature = "python", pyo3(from_item_all))]
 #[derive(Clone)]
 pub struct LanguageWords {
     pub ind: Vec<String>,
@@ -188,7 +184,7 @@ pub struct LanguageWords {
 }
 
 impl LanguageWords {
-    /// The `id` and `en` lists of `cps/text_analysis_stopwords.json` (the language words of `language_words()`).
+    /// The `id` and `en` lists of `text_analysis_stopwords.json`.
     pub fn from_stopword_json(value: &serde_json::Value) -> Result<Self, String> {
         Ok(Self {
             ind: string_list(value, "id")?,

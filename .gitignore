@@ -60,7 +60,6 @@ gmail.json
 # Tool caches
 .grimp_cache/
 .import_linter_cache/
-.ruff_cache/
 
 # Agent / IDE artifacts
 .opencode/

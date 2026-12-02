@@ -33,7 +33,7 @@ Serves API endpoints: `/admin/*`, `/login*`, `/logout`, `/me`, `/register*`, `/r
   main thread is the web loop, `Thread-N` is the task worker (OCR, thumbnails, duplicate scans)
 - **Language codes stay Calibre's** (`cps/isoLanguages.py`): the library stores ISO 639-2 terminologic codes (`nld deu
   fra msa zho ces ...`), and Calibre's own `canonicalize_lang()` accepts exactly those (it returns None for the
-  bibliographic aliases `dut ger fre may chi cze ...`; all 424 codes in `iso_language_names.py` pass it). By decision
+  bibliographic aliases `dut ger fre may chi cze ...`; all 424 codes in `rust/backend/src/language_names.tsv` pass it). By decision
   (2026-11-24) the upload path does NOT translate aliases: an upload whose metadata says `dut` is reported as "'dut' is
   not a valid language" and gets no language. An earlier version mapped the 20 aliases to their terminologic twins;
   every target was a Calibre-valid code, so it stored nothing foreign, but it was removed to keep the app strictly on
@@ -486,7 +486,7 @@ Two live search systems (plus the legacy advanced-search form):
   (`action="duplicate_resolution"`)
 - Deletion reuses stock helpers (`helper.delete_book` + `editbooks.delete_whole_book`);
   the lazy `duplicate_resolve -> editbooks` import is a documented
-  import-linter ignore in `.importlinter`
+  import-linter ignore (the Python app and its import-linter config were deleted)
 - UI: `cps/templates/duplicates.html` + `cps/static/js/duplicates.js`
 - Background scan task: `cps/tasks/duplicate_scan.py` (`TaskDuplicateScan`)
 - Background resolution task: `cps/tasks/duplicate_resolve.py`
@@ -569,17 +569,14 @@ Two live search systems (plus the legacy advanced-search form):
 - Statistics are derived from the OCR/EPUB text cache, never from the files: `cps/text_analysis.py` (the Python seam:
   stopwords, constants, `CorpusBuilder`), `cps/text_analysis_store.py` (storage), `cps/tasks/text_analysis.py`
   (`rebuild_corpus`, `TaskTextAnalysis`)
-- The computation is the PyO3 extension in `rust/taratsa_text` (crate `taratsa_text`): `CorpusBuilder.add()/result()/
-  book_text()/author_text()` plus `html_to_blocks()`, which the full-text index (`rust/backend/src/fulltext.rs`) also uses. `add()` and the similarity
-  pass run with the GIL released, so the single gevent loop keeps serving during a rebuild. `cps/text_analysis.py`
-  loads the stopword file (the crate never reads config) and re-exports the tuning constants from the crate's
-  `settings()`; `src/constants.rs` is the only place they are defined. Change a rule there, then bump
-  `ANALYSIS_VERSION`. The Dockerfile builds the wheel in the `builder` stage with the venv's own interpreter; local
-  dev needs `cargo` + `maturin develop --release` (or `maturin build` + `pip install`) before importing
-  `cps.text_analysis`/`cps.fulltext`, and `cargo test` in the crate covers the text pipeline. Measured 2026-11-24 over
-  14,936 cached documents: 159 s end to end, 1.3 GB peak RSS (previous pure-Python implementation: 759 s, 3.4 GB; the
-  Rust figure includes reading the cache, the Python one excluded it), with `corpus.json`, `book_text.json` and
-  `author_text.json` byte-identical between the two
+- The computation is the plain Rust library `rust/taratsa_text` (crate `taratsa_text`, `rlib`; its PyO3/maturin module was
+  removed 2026-12-02): `CorpusBuilder.add()/result()/book_text()/author_text()` plus `html_to_blocks()`, which the full-text
+  index (`rust/backend/src/fulltext.rs`) also uses. The backend's `analysis_job.rs` drives it on the task worker's blocking
+  thread; the similarity pass runs on a rayon pool of at most 6 threads so the web loop keeps a core. `src/constants.rs` is
+  the only place the tuning constants are defined; the stopword and lexicon JSON files sit beside it and are embedded.
+  Change a rule there, then bump `ANALYSIS_VERSION`. `cargo test` in the crate covers the text pipeline. Measured
+  2026-11-24 over 14,936 cached documents: 159 s end to end, 1.3 GB peak RSS (the earlier pure-Python implementation:
+  759 s, 3.4 GB), with `corpus.json`, `book_text.json` and `author_text.json` byte-identical between the two
 - Hyphenation breaks are joined before anything counts words (`html_to_blocks` in `rust/taratsa_text/src/text.rs`):
   an attached hyphen, whitespace (a line end, or the space TurboOCR writes) and a lowercase continuation become one
   word (`Nasio-\nnal` and `mengu- mumkan` -> `Nasional`, `mengumumkan`). A repeat (`kata- kata`) stays reduplication,
@@ -1112,8 +1109,8 @@ Two live search systems (plus the legacy advanced-search form):
 - The names are what the editor SAVES: authors show `|` as `,` (stored form `Doe| John`), joined by ` & `; tags and
   languages by `,`. **Languages are saved by NAME in the account's locale** (`isoLanguages.get_language_code_from_name`),
   so the list is every language of that locale with this library's usage as the rank (Indonesian 12,866, English 376,
-  Dutch 247, ...). The table is `src/language_names.tsv`, generated from `cps/iso_language_names.py` by
-  `tools/gen_language_names.py`: rerun it when that file changes. A user's locale is `user.locale` (`en` for adminzxc).
+  Dutch 247, ...). The table is `src/language_names.tsv` (`locale<TAB>code<TAB>name`, the source of truth since the Python generator was
+  removed 2026-12-02). A user's locale is `user.locale` (`en` for adminzxc).
 - Tags follow the account's allowed/denied tags exactly like `helper.tags_filters` (a denied tag is never offered).
 - Checked in a real headless Chromium against the sandbox copy of the library (Rust + Flask behind a throwaway Caddy):
   20 tags on click, typing narrows ("zin" after "zine, " offers the Zine tags), ArrowDown + Enter picks, no trailing
@@ -1957,46 +1954,3 @@ Copy `.env.example` to `.env` and configure:
 HARDCOVER_TOKEN=      # Optional: Hardcover API token
 WEBHOOK_TOKEN=        # Optional: Frontend rebuild webhook token
 ```
-
-## Module Boundary Enforcement
-
-Architectural dependencies between `cps/` modules are enforced by
-[import-linter](https://github.com/seddonym/import-linter) using grimp to
-statically analyze the import graph. Contracts are defined in `.importlinter`
-at the repo root and run via `lint-imports` (also wired into the
-`.pre-commit-config.yaml`).
-
-### Contracts
-
-| Contract | Enforces |
-|---|---|
-| `metadata-provider-is-isolated` | `cps.metadata_provider.*` must not depend on the web/UI layer, task framework, or scheduler |
-| `services-are-framework-and-integrations` | `cps.services.*` (worker, scheduler, gmail, simpleldap, SyncToken, goodreads) must not depend on the web/UI layer or task implementations |
-| `tasks-are-background-only` | `cps.tasks.*` background jobs must not depend on the web/UI layer |
-| `cw-login-is-vendored` | `cps.cw_login` is a vendored Flask-Login fork and must not depend on any other `cps.*` module |
-| `cw-advocate-is-vendored` | `cps.cw_advocate` is a vendored requests proxy-validation library and must not depend on any other `cps.*` module |
-
-### Running
-
-```bash
-lint-imports             # check contracts (uses cached graph)
-lint-imports --no-cache  # force full re-analysis
-```
-
-Ignored imports are documented in `.importlinter` under each contract's
-`ignore_imports` section. Each entry represents a known function-level lazy
-import used to break otherwise-unavoidable circular dependencies (for
-example, prometheus-metrics glue between `cps.db` / `cps.helper` and
-`cps.web`). They should ideally be cleaned up in a future refactor by
-introducing a dedicated metrics module that both sides can import freely.
-
-### Adding a new cps submodule
-
-When you introduce a new submodule under `cps/`, decide which layer it belongs
-to (vendored / external-integration / background-task / UI) and either:
-
-- add it to the relevant contract's `source_modules` / `forbidden_modules`
-  lists, or
-- introduce a new contract if it needs its own boundary.
-
-Run `lint-imports --no-cache` after editing `.importlinter`.

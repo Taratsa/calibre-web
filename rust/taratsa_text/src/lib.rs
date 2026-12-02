@@ -1,5 +1,4 @@
-//! Corpus text analysis and sentence tone. The crate is plain Rust (`rlib`, used by `rust/backend`); with the default
-//! feature `python` it is also the PyO3 module `taratsa_text` (`cdylib`, built by maturin).
+//! Corpus text analysis and sentence tone: a plain Rust library used by `rust/backend`.
 
 pub mod classifier;
 pub mod constants;
@@ -13,6 +12,4 @@ pub mod text;
 pub mod tone;
 pub mod value;
 
-#[cfg(feature = "python")]
-mod python;
 pub use constants::{ANALYSIS_VERSION, SENTENCE_TONE_VERSION};

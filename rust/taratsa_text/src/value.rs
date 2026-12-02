@@ -1,7 +1,7 @@
 //! An ordered JSON-like value that serializes the way Python's `json.dumps(value, ensure_ascii=False,
 //! separators=(",", ":"))` does, so the Rust corpus rebuild writes the files the Python store wrote, byte for byte.
 //!
-//! The statistics builders return this instead of Python objects: the PyO3 module converts it to dicts and lists, the
+//! The statistics builders return this, and the
 //! backend writes it to disk. Keys keep insertion order (a Python `dict`); integer keys are written as their decimal
 //! text, which is what `json.dumps` does with them.
 

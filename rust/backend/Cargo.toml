@@ -47,7 +47,7 @@ pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["h
 isolang = "2.4.0"
 serde_yaml_ng = "0.10.0"
 text_html = { path = "../text_html" }
-taratsa_text = { path = "../taratsa_text", default-features = false }
+taratsa_text = { path = "../taratsa_text" }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
 
 [dev-dependencies]

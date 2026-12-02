@@ -2,8 +2,8 @@
 //!
 //! The numbers the book page shows are decided here, in Rust, next to the model that produces them: the polarity
 //! summary, the emotion routing and ranking rules, the corpus calibration and the ``sentiment_sentences.json`` store.
-//! The Python seam (`cps/sentiment_store.py`) only reads the OCR cache, points the models at their files and drives
-//! the loop so the task can report progress.
+//! The backend's tone job (`rust/backend/src/tone_job.rs`) reads the OCR cache, points the models at their files and
+//! drives the loop so the task can report progress.
 //!
 //! ``score`` is the mean polarity (positive probability - negative probability) of a book's sampled sentences,
 //! shifted so the library's median book sits at 0 and scaled so its middle half reaches about -0.25..0.25, then

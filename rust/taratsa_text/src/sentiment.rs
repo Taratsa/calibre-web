@@ -1,7 +1,7 @@
 //! Word-valence scoring with VADER's rule design (negation scope, boosters, contrastive conjunctions).
 //!
 //! VADER itself is English-only (its lexicon would need to be applied to Indonesian prose, which is invalid), so only
-//! the rules are reproduced here; the polarity words come from `cps/sentiment_lexicon.json`. The result is a coarse
+//! the rules are reproduced here; the polarity words come from `sentiment_lexicon.json`. The result is a coarse
 //! ratio of positive to negative *words*, not an opinion about the book.
 
 /// One vocabulary entry's role in the scorer, filled in when the word is interned.
