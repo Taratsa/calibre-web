@@ -8,6 +8,7 @@ adler2 = "2.0.1"
 axum = { version = "0.8.9", features = ["multipart"] }
 deunicode = "1.6.2"
 hex = "0.4.3"
+html-escape = "0.3.1"
 hmac = "0.13.0"
 httpdate = "1.0.3"
 rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }

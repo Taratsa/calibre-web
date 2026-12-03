@@ -217,7 +217,12 @@ async fn login(f: &Fixture, user: &str) -> String {
 }
 
 /// A minimal valid EPUB; optional stored padding keeps its request body above Axum's former extractor limit.
-fn epub_bytes_with_padding(title: &str, creator: &str, padding: usize) -> Vec<u8> {
+fn epub_bytes_with_padding_and_description(
+    title: &str,
+    creator: &str,
+    description: &str,
+    padding: usize,
+) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buffer);
@@ -232,7 +237,7 @@ fn epub_bytes_with_padding(title: &str, creator: &str, padding: usize) -> Vec<u8
         let opf = format!(
             r#"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-<dc:title>{title}</dc:title><dc:creator>{creator}</dc:creator><dc:language>id</dc:language>
+<dc:title>{title}</dc:title><dc:creator>{creator}</dc:creator><dc:language>id</dc:language><dc:description>{description}</dc:description>
 <dc:subject>Uji, Unggah</dc:subject><dc:publisher>Penerbit Uji</dc:publisher><dc:date>2019-05-04</dc:date>
 <dc:identifier opf:scheme="ISBN">978-602-0000</dc:identifier>
 <meta name="calibre:series" content="Seri Uji"/><meta name="calibre:series_index" content="2"/>
@@ -248,8 +253,12 @@ fn epub_bytes_with_padding(title: &str, creator: &str, padding: usize) -> Vec<u8
     buffer.into_inner()
 }
 
+fn epub_bytes_with_padding(title: &str, creator: &str, padding: usize) -> Vec<u8> {
+    epub_bytes_with_padding_and_description(title, creator, "", padding)
+}
+
 fn epub_bytes(title: &str, creator: &str) -> Vec<u8> {
-    epub_bytes_with_padding(title, creator, 0)
+    epub_bytes_with_padding_and_description(title, creator, "", 0)
 }
 
 fn multipart(filename: &str, bytes: &[u8]) -> (String, Vec<u8>) {
@@ -297,13 +306,18 @@ async fn an_epub_upload_creates_the_book_its_folder_its_file_and_an_audit_row() 
         &f,
         Some(&admin),
         "uji.epub",
-        &epub_bytes("Uji Unggah", "Doe, John"),
+        &epub_bytes_with_padding_and_description(
+            "Uji Unggah",
+            "Doe, John",
+            "<p>Catatan <span style=\"color:red\">penting</span> &amp; ampersand</p>",
+            0,
+        ),
     )
     .await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     let json: serde_json::Value = serde_json::from_str(&done.body).unwrap();
     let id = json["book_id"].as_i64().unwrap();
-    assert_eq!(json["title"], "Uji Unggah");
+    assert_eq!(json["description"], "Catatan penting & ampersand");
     assert_eq!(json["author"], "John Doe", "Last, First is flipped");
     assert_eq!(json["languages"], "ind");
     assert_eq!(json["series"], "Seri Uji");
@@ -339,6 +353,12 @@ async fn an_epub_upload_creates_the_book_its_folder_its_file_and_an_audit_row() 
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
+    let stored_description: String = conn
+        .query_row("SELECT text FROM comments WHERE book = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored_description, "Catatan penting & ampersand");
     assert_eq!(data_name, "Uji Unggah - John Doe");
     assert!(size > 100);
     let author: String = conn.query_row("SELECT a.name FROM books_authors_link l JOIN authors a ON a.id = l.author WHERE l.book = ?1", [id], |r| r.get(0)).unwrap();

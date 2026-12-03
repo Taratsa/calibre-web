@@ -1194,8 +1194,13 @@ Two live search systems (plus the legacy advanced-search form):
 - Upload writes ONE transaction: book, links, data row, comments, identifiers, then the folder, the file and the covers;
   a failure removes what it wrote. A cross-device rename (container temp -> bind mount) falls back to copy+delete, like
   `shutil.move`. The duplicate index is only marked pending (`scan_pending=1`): the debounced scan is Flask's until the
-  worker is ported. The comment is stored as uploaded (Flask sanitises with nh3 at write; the book page sanitises on
-  render). `duplicate_index_cache` must exist (it does in production).
+  worker is ported. The comment is stored as uploaded by Flask (nh3 at write); Rust stores an EPUB/PDF description as
+  plain text (`description.rs`: HTML tags removed, entities decoded, paragraphs kept), and the book page sanitises on
+  render.
+- **Descriptions are Calibre `comments`, which may legitimately hold HTML** (Calibre's `comments_to_html()` accepts plain
+  text and HTML fragments). The editor, the public book page (`descriptionToPlain()`) and OPDS (Atom and 2.0) SHOW the
+  text only. Stored HTML is never bulk-rewritten: an editor save whose text equals the stored value's plain text leaves
+  the row untouched, and an edited description is stored as plain text.
 - **Rust answers both endpoints since 2026-11-28** (image `calibre-web:webhook`): `/api/webhook/check` and
   `/api/webhook/upload` are Rust-first on the main host (`@webhook` -> `:8084 :8083`); the old host still reaches Flask
   through its catch-all, so nothing changes for a client that stays there. Verified through Caddy: anonymous

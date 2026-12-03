@@ -71,7 +71,7 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
          INSERT INTO books_publishers_link (book, publisher) VALUES (1, 1);
          INSERT INTO languages VALUES (1, 'ind'), (2, 'eng');
          INSERT INTO books_languages_link (book, lang_code) VALUES (1, 1), (2, 2);
-         INSERT INTO comments (book, text) VALUES (1, 'Catatan penting');
+         INSERT INTO comments (book, text) VALUES (1, '<p>Catatan <span style=\"color:red\">penting</span> &amp; ampersand</p>');
          INSERT INTO ratings VALUES (1, 10), (2, 8);
          INSERT INTO books_ratings_link (book, rating) VALUES (1, 1), (2, 2), (3, 1);
          INSERT INTO data (book, format, uncompressed_size, name) VALUES
@@ -223,7 +223,7 @@ async fn guest_atom_feeds_follow_the_flask_templates() {
         "term=\"Sejarah\"",
         "TAGS: Sejarah<br/>",
         "SERIES: Seri Satu [2.50]<br/>",
-        "        <p>Catatan penting</p>",
+        "        Catatan penting &amp; ampersand",
         "href=\"/opds/cover/1\" rel=\"http://opds-spec.org/image\"",
         "length=\"4\" title=\"EPUB\" mtime=\"2026-01-02T10:00:00+00:00\" type=\"application/epub+zip\"",
         "length=\"8\" title=\"PDF\" mtime=\"2026-01-02T10:00:00+00:00\" type=\"application/pdf\"",
@@ -269,6 +269,26 @@ async fn guest_atom_feeds_follow_the_flask_templates() {
     );
 }
 
+#[tokio::test]
+async fn legacy_html_descriptions_are_plaintext_in_atom_and_opds_json() {
+    let f = fixture();
+    let (status, _, atom) = get(&f, "/opds/books/letter/A", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(atom.contains("Catatan penting &amp; ampersand"));
+    assert!(!atom.contains("<span style"));
+
+    let accept = [(
+        "accept",
+        "application/opds+json;q=1.0, application/atom+xml;q=0.9",
+    )];
+    let (status, _, json) = get(&f, "/opds/books/letter/A", &accept).await;
+    assert_eq!(status, StatusCode::OK);
+    let feed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        feed["publications"][0]["metadata"]["description"],
+        "Catatan penting & ampersand"
+    );
+}
 #[tokio::test]
 async fn public_shelf_feeds_are_read_only_and_private_shelves_are_empty() {
     let f = fixture();

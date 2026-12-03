@@ -1019,10 +1019,10 @@ fn set_rating(tx: &Transaction, book_id: i64, wanted: Option<i64>) -> rusqlite::
     Ok(true)
 }
 
-/// `edit_book_comments`: the text is sanitised on the way in. A textarea posts `\r\n`, and a value equal to what is
-/// stored is left alone (sanitising would otherwise rewrite untouched Calibre HTML on every save).
+/// `edit_book_comments`: Calibre's comments may be HTML, so a save whose text equals the stored value's plain text keeps
+/// the stored value untouched; any edited description is stored as plain text.
 fn set_comments(tx: &Transaction, book_id: i64, posted: &str) -> rusqlite::Result<bool> {
-    let posted = posted.replace("\r\n", "\n");
+    let posted = crate::description::normalize(posted);
     let current: Option<String> = tx
         .query_row(
             "SELECT text FROM comments WHERE book = ?1",
@@ -1030,32 +1030,31 @@ fn set_comments(tx: &Transaction, book_id: i64, posted: &str) -> rusqlite::Resul
             |row| row.get(0),
         )
         .optional()?;
-    if current
-        .as_deref()
-        .map(|text| text.replace("\r\n", "\n"))
-        .as_deref()
-        == Some(posted.as_str())
-        || (current.is_none() && strip(&posted).is_empty())
-    {
-        return Ok(false);
-    }
-    if strip(&posted).is_empty() {
+    if posted.is_empty() {
+        if current.is_none() {
+            return Ok(false);
+        }
         tx.execute("DELETE FROM comments WHERE book = ?1", [book_id])?;
         return Ok(true);
     }
-    let cleaned = crate::ocr_epub::clean_string(&posted);
-    if current.is_some() {
-        tx.execute(
-            "UPDATE comments SET text = ?2 WHERE book = ?1",
-            params![book_id, cleaned],
-        )?;
-    } else {
-        tx.execute(
-            "INSERT INTO comments (book, text) VALUES (?1, ?2)",
-            params![book_id, cleaned],
-        )?;
+    match current.as_deref() {
+        Some(text) if text.replace("\r\n", "\n") == posted => Ok(false),
+        Some(text) if crate::description::to_plain(text) == posted => Ok(false),
+        Some(_) => {
+            tx.execute(
+                "UPDATE comments SET text = ?2 WHERE book = ?1",
+                params![book_id, posted],
+            )?;
+            Ok(true)
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO comments (book, text) VALUES (?1, ?2)",
+                params![book_id, posted],
+            )?;
+            Ok(true)
+        }
     }
-    Ok(true)
 }
 
 /// `modify_identifiers`: the posted set replaces the book's identifiers (`UNIQUE(book, type)`, type is NOCASE).

@@ -206,7 +206,7 @@ async fn upload(
                     "book_id": created.book_id,
                     "title": created.title,
                     "author": created.author,
-                    "description": created.meta.description,
+                    "description": created.description,
                     "publisher": created.meta.publisher,
                     "series": created.meta.series,
                     "series_id": created.meta.series_id,

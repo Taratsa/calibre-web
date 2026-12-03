@@ -34,7 +34,8 @@ pub(crate) struct Created {
     pub(crate) book_id: i64,
     pub(crate) title: String,
     pub(crate) author: String,
-    /// What the metadata reader found, for the answer.
+    pub(crate) description: String,
+    /// What the metadata reader found, for the upload response.
     pub(crate) meta: meta::Meta,
 }
 
@@ -238,10 +239,12 @@ pub(crate) fn create_book(
         )
         .map_err(|error| error.to_string())?;
     }
-    if !parsed.description.is_empty() {
+    // EPUB `dc:description` and PDF metadata can contain markup; `comments.text` is plain text.
+    let description = crate::description::normalize(&parsed.description);
+    if !description.is_empty() {
         tx.execute(
             "INSERT INTO comments (book, text) VALUES (?1, ?2)",
-            params![book_id, parsed.description],
+            params![book_id, description],
         )
         .map_err(|error| error.to_string())?;
     }
@@ -299,6 +302,7 @@ pub(crate) fn create_book(
         book_id,
         title,
         author,
+        description,
         meta: parsed,
     })
 }

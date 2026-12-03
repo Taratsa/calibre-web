@@ -1023,7 +1023,7 @@ async fn the_full_editor_page_is_gated_and_shows_every_field() {
         "name=\"publisher\"",
         "name=\"languages\"",
         "name=\"rating\"",
-        "&lt;p&gt;Old note&lt;/p&gt;",
+        "name=\"comments\" rows=\"7\">Old note</textarea>",
         "name=\"identifier-type-0\" value=\"isbn\"",
         "name=\"identifier-val-1\" value=\"10.1/x\"",
         "/static/js/edit-suggest.js",
@@ -1050,7 +1050,10 @@ async fn the_full_editor_saves_every_field_in_one_go_and_moves_the_folder_once()
             ("publisher", "Penerbit Dua"),
             ("languages", "Indonesian"),
             ("rating", "3.5"),
-            ("comments", "<p>New <script>alert(1)</script>note</p>"),
+            (
+                "comments",
+                "<p>New <script>alert(1)</script>note</p>\r\n<p>Kedua &amp; akhir</p>",
+            ),
             ("identifier-type-0", "isbn"),
             ("identifier-val-0", "222"),
             ("identifier-type-1", "ISBN"),
@@ -1113,8 +1116,11 @@ async fn the_full_editor_saves_every_field_in_one_go_and_moves_the_folder_once()
         ),
         "7"
     );
-    let note = one("SELECT text FROM comments WHERE book=10");
-    assert!(note.contains("note") && !note.contains("<script"), "{note}");
+    assert_eq!(
+        one("SELECT text FROM comments WHERE book=10"),
+        "New note\n\nKedua & akhir",
+        "a posted description is stored as plain text"
+    );
     assert_eq!(
         one("SELECT count(*) FROM identifiers WHERE book=10"),
         "2",
@@ -1310,6 +1316,66 @@ async fn the_editor_deletes_a_whole_book_only_with_the_role_and_a_valid_token() 
     assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.body);
     assert_eq!(done.location(), "/admin/books");
     assert!(!lib_file(&f, "Other Person/Unrelated (12)/Unrelated.pdf"));
+}
+
+#[tokio::test]
+async fn a_description_pasted_from_a_web_page_is_shown_and_stored_as_plain_text() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let pasted = "<p><span style=\"color: rgba(0, 0, 0, 0.92); font-family: -apple-system, 'system-ui'; \
+                  white-space: pre-line; background-color: #ffffff;\">Digitalisasi oleh Kolektif Taratsa.</span></p>\
+                  \n<p><span style=\"color: rgba(0, 0, 0, 0.92);\">&nbsp;</span></p>";
+    Connection::open(&f.metadata)
+        .unwrap()
+        .execute("UPDATE comments SET text = ?1 WHERE book = 10", [pasted])
+        .unwrap();
+
+    let page = call(&f, "GET", "/admin/book/10", Some(&admin), None).await;
+    assert!(
+        page.body
+            .contains("rows=\"7\">Digitalisasi oleh Kolektif Taratsa.</textarea>"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("&lt;span"), "{}", page.body);
+    assert!(!page.body.contains("rgba(0, 0, 0"), "{}", page.body);
+
+    // Saving the form untouched keeps Calibre's stored HTML; an edit stores plain text.
+    let reply = post_editor(
+        &f,
+        &admin,
+        10,
+        &[("comments", "Digitalisasi oleh Kolektif Taratsa.")],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let read = || -> String {
+        Connection::open(&f.metadata)
+            .unwrap()
+            .query_row("SELECT text FROM comments WHERE book = 10", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(read(), pasted);
+    let reply = post_editor(&f, &admin, 10, &[("comments", "Teks baru.")]).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(read(), "Teks baru.");
+}
+
+#[tokio::test]
+async fn clearing_the_description_removes_the_row() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let reply = post_editor(&f, &admin, 10, &[("comments", "  \r\n ")]).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let count: i64 = Connection::open(&f.metadata)
+        .unwrap()
+        .query_row("SELECT count(*) FROM comments WHERE book = 10", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
 }
 
 #[tokio::test]

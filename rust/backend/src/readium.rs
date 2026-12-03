@@ -340,7 +340,7 @@ impl Doc {
     }
 
     /// `" ".join("".join(node.itertext()).split())`.
-    fn collapsed_text(&self, index: Option<usize>) -> String {
+    pub(crate) fn collapsed_text(&self, index: Option<usize>) -> String {
         let Some(index) = index else {
             return String::new();
         };

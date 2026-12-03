@@ -1509,7 +1509,7 @@ fn fill_relationships(conn: &Connection, books: &mut [Book], ids: &[i64]) -> Res
         if let Some(position) = index.get(&book) {
             let entry = &mut books[*position];
             if entry.comment.is_none() {
-                entry.comment = Some(text);
+                entry.comment = Some(crate::description::to_plain(&text));
             }
         }
     }
@@ -2221,7 +2221,7 @@ pub fn book_entry(book: &Book) -> String {
     let comment: Vec<String> = book
         .comment
         .iter()
-        .map(|comment| format!("\n        <p>{}</p>\n    ", e(comment)))
+        .map(|comment| format!("\n        {}\n    ", e(comment)))
         .collect();
     out.push_str(&block("    ", &comment, "    ", "\n"));
     out.push_str("    </div></content>\n");

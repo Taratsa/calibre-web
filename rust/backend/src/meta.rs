@@ -99,13 +99,10 @@ pub fn lang3(code: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Every text below `index`, whitespace-collapsed (`" ".join("".join(node.itertext()).split())` for a list entry).
+/// Every text below `index` including the text after nested elements, whitespace-collapsed
+/// (`" ".join("".join(node.itertext()).split())` for a list entry).
 fn collapsed(doc: &Doc, index: usize) -> String {
-    let mut raw = String::new();
-    for node in doc.iter(index) {
-        raw.push_str(doc.node_text(node));
-    }
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+    doc.collapsed_text(Some(index))
 }
 
 /// The direct children of `index` whose local name is `local`, whatever their namespace.

@@ -25,6 +25,7 @@ pub mod config_admin;
 pub mod cover;
 pub mod cover_render;
 pub mod dbconfig_admin;
+pub mod description;
 pub mod discovery;
 pub mod download;
 pub mod duplicate_index;

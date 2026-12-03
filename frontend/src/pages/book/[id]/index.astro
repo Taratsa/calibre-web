@@ -8,6 +8,7 @@ import { getAllBooks, getAllCategories, formatBytes, getShelves } from '~/data';
 import type { BookDetail } from '~/data/types';
 import { authorPath } from '~/utils/author-url';
 import { bookByPathSegment, bookPath } from '~/utils/book-url';
+import { descriptionToPlain } from '~/utils/description';
 import { reliablePubdate } from '~/utils/pubdate';
 
 const { id } = Astro.params;
@@ -26,8 +27,7 @@ try {
 
 const baseUrl = `${bookPath(book)}/`;
 
-const commentText = detail?.comment || '';
-const cleanComment = commentText.replace(/<[^>]+>/g, '').trim();
+const cleanComment = descriptionToPlain(detail?.comment || '');
 const sizes = new Map<string, number>();
 if (detail?.data) {
   for (const d of detail.data) sizes.set(d.format.toLowerCase(), d.size || 0);
@@ -190,9 +190,7 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
         <p class="authors"><strong>Penulis:</strong> <span set:html={authorStr} /></p>
       )}
 
-      {cleanComment && (
-        <div class="description" set:html={cleanComment} />
-      )}
+      {cleanComment && <p class="description">{cleanComment}</p>}
 
       <div class="formats">
         {buttons.map(b => (

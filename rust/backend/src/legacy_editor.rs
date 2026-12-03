@@ -93,9 +93,11 @@ fn load_view(
         .and_then(|value| value.parse::<f64>().ok())
         .map(|stored| format!("{}", stored / 2.0))
         .unwrap_or_default();
+    // The editor shows the description as plain text: stored Calibre HTML is reduced to its text (`description.rs`).
     let comments = one("SELECT text FROM comments WHERE book = ?1")
         .ok()
         .flatten()
+        .map(|stored| crate::description::to_plain(&stored))
         .unwrap_or_default();
     let identifiers = conn
         .prepare("SELECT type, val FROM identifiers WHERE book = ?1 ORDER BY id")
