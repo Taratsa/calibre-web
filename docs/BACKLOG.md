@@ -63,10 +63,10 @@ labels AND disgust/surprise ranked above chance on BRIGHTER. Otherwise keep the 
    `config.json` instead of the constant.
 4. Page labels (`frontend/src/pages/book/[id]/index.astro`, `emotionNames`): add `enjoyment` -> "Senang" (`contempt`,
    `disgust`, `surprise` already map to Meremehkan, Jijik, Terkejut).
-5. Bump `SENTENCE_TONE_VERSION` in `cps/sentiment.py`, rebuild the image, recreate Flask, restart the pass
+5. Bump `SENTENCE_TONE_VERSION` in `rust/taratsa_text/src/constants.rs`, rebuild the image, recreate Flask, restart the pass
    (about 22 hours), then `./build-frontend.sh`.
 6. Update `AGENTS.md` (model, numbers, attribution for EmoTweetID and BRIGHTER) and re-check the dominant-label rule
-   in `dominant_emotions` (more classes make a >50% top label rarer).
+   in `tone::rank_emotion_labels` (more classes make a >50% top label rarer).
 
 **Time:** GPU fine-tune is minutes to an hour; on this CPU box it would have been about 4-7 hours, which is why it
 moved to the GPU machine. Integration here is about 40 minutes plus the pass restart.
