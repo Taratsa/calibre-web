@@ -1698,6 +1698,24 @@ Two live search systems (plus the legacy advanced-search form):
   One `AbortController` owns all registrations (aborted on `pagehide`, re-registered on a bfcache `pageshow`). Nothing
   happens in browsers without the API. Tool text returned to an agent is untrusted page content (`untrustedContentHint`)
 
+### Recently added feed (`/feed.atom`, 2026-12-03, written: deploy pending)
+- `frontend/src/pages/feed.atom.ts` serves an Atom 1.0 feed of the 50 newest books (`FEED_LIMIT` in `utils/feed.ts`), linked from
+  `BaseLayout.astro` (`<link rel="alternate" type="application/atom+xml">`). It is the site's only feed for readers: `/feed.xml` and
+  `/index.xml` stay retired to a Rust 404 on purpose (old Calibre-Web paths), and `/opds/new` is the same list for ebook apps.
+  No trailing slash: Astro's `trailingSlash: 'always'` 404s `/feed.atom/`, and feed readers fetch the exact URL, so the link and the
+  `self` link carry none. It is not in the sitemap (not a page) and needs no Caddy change (the default handler is Astro)
+- Order is `timestamp` (when the book was added), never `pubdate`: that is Calibre's import-date placeholder for most books. A bulk
+  import therefore fills the whole feed with one batch (24.6k books were added on 4 days); the cap keeps it small
+- Entry ids are `tag:pustaka.taratsa.id,2026:book:<id>`, stable across title and slug changes. The feed `updated` is the newest entry
+  date, not "now", so an unchanged catalogue gives identical bytes. The feed is built once per Astro process (the catalogue only changes
+  with a reseed + image rebuild) and answers `max-age=900, s-maxage=900`
+- Summaries are the first 400 characters of the book's description as TEXT (`plainText()` scans the markup, it does not pattern-match
+  it). 41 titles and author names in the library carry XML-illegal control characters; `xmlText()` drops them, without that one such book
+  makes the whole feed unparseable
+- Checked on a throwaway image of the real Astro build: 200, `application/atom+xml`, well-formed, 50 entries, the same 50 books as the
+  catalogue's newest, newest first, every entry has id/title/updated and an absolute `/book/<slug>/` link, no illegal characters. NOT
+  checked: a real feed reader, W3C validator, Cloudflare caching of the path. Unit tests: `bun test src/utils/feed.test.ts` (14)
+
 ### Accessibility (WCAG 2.2 AA)
 - Public statement: `/aksesibilitas/` (`frontend/src/pages/aksesibilitas.astro`, footer link, in the sitemap). It states
   "partially conformant" and lists what was NOT tested (manual keyboard run, screen reader, 200% zoom, both readers, no
