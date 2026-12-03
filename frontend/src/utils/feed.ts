@@ -1,5 +1,5 @@
 // Atom 1.0 feed of the newest books. Pure on purpose: the route (`pages/feed.atom.ts`) reads the catalogue and the
-// per-book descriptions, this module only turns entries into XML, so it can be tested without an Astro build.
+// per-book descriptions; this module only turns entries into XML, so it can be tested without an Astro build.
 
 /** How many of the newest books the feed lists. */
 export const FEED_LIMIT = 50;
@@ -83,8 +83,8 @@ function decodeEntity(entity: string): string | null {
 }
 
 /**
- * The text of a Calibre description (HTML), for a feed summary: tags dropped by a scan (never a pattern over the
- * markup), the common entities decoded, white space collapsed and the result cut at a word boundary.
+ * Feed-specific flattening keeps its existing behavior for malformed/unclosed markup; descriptions use the shared
+ * block-preserving converter elsewhere.
  */
 export function plainText(html: string, limit = SUMMARY_LIMIT): string {
   let out = '';
@@ -93,8 +93,8 @@ export function plainText(html: string, limit = SUMMARY_LIMIT): string {
     const char = html[index];
     if (char === '<') {
       const close = html.indexOf('>', index);
-      if (close === -1) break; // an unclosed tag: nothing after it is text we can trust
-      out += ' '; // a block tag must not glue two words together
+      if (close === -1) break;
+      out += ' ';
       index = close + 1;
     } else if (char === '&') {
       const semicolon = html.indexOf(';', index);
@@ -117,8 +117,13 @@ export function plainText(html: string, limit = SUMMARY_LIMIT): string {
   const space = cut.lastIndexOf(' ');
   return `${(space > limit / 2 ? cut.slice(0, space) : cut).replace(/[\s.,;:!?-]+$/, '')}…`;
 }
+/** RSS 2.0's `pubDate` and `lastBuildDate` use RFC 822 / RFC 1123 dates rather than Atom's ISO form. */
+export function rssDate(value: string | null | undefined, fallback = new Date()): string {
+  const parsed = atomDate(value);
+  return new Date(parsed ?? fallback.toISOString()).toUTCString();
+}
 
-/** Render the feed. `now` is only used when no entry has a usable date. */
+ /** Render the feed. `now` is only used when no entry has a usable date. */
 export function renderAtom(entries: FeedEntry[], options: FeedOptions, now: Date = new Date()): string {
   const { site } = options;
   const dated = entries.map((entry) => {
@@ -158,5 +163,56 @@ export function renderAtom(entries: FeedEntry[], options: FeedOptions, now: Date
     lines.push('  </entry>');
   }
   lines.push('</feed>');
+  return `${lines.join('\n')}\n`;
+}
+
+/** RSS 2.0 channel metadata. Kept separate from `FeedOptions` because RSS has no Atom author/subtitle contract. */
+export interface RssOptions {
+  /** `https://host`, no trailing slash. */
+  site: string;
+  /** Path of the feed itself, e.g. `/rss.xml`. */
+  selfPath: string;
+  title: string;
+  description: string;
+  language: string;
+  ownerEmail?: string;
+}
+
+/** Render the same newest-book entries as RSS 2.0 for older feed readers. */
+export function renderRss(entries: FeedEntry[], options: RssOptions, now: Date = new Date()): string {
+  const dated = entries.map((entry) => ({
+    entry,
+    added: atomDate(entry.added),
+    updated: atomDate(entry.modified) ?? atomDate(entry.added),
+  }));
+  const newest = dated.reduce<string | null>(
+    (best, { updated }) => (updated && (!best || updated > best) ? updated : best),
+    null,
+  );
+  const self = options.site + options.selfPath;
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">',
+    '  <channel>',
+    `    <title>${xmlText(options.title)}</title>`,
+    `    <link>${xmlText(options.site + '/')}</link>`,
+    `    <description>${xmlText(options.description)}</description>`,
+    `    <language>${xmlText(options.language)}</language>`,
+    `    <lastBuildDate>${rssDate(newest, now)}</lastBuildDate>`,
+    `    <atom:link href="${xmlText(self)}" rel="self" type="application/rss+xml"/>`,
+  ];
+  if (options.ownerEmail) lines.push(`    <managingEditor>${xmlText(options.ownerEmail)}</managingEditor>`);
+  for (const { entry, added, updated } of dated) {
+    lines.push('    <item>');
+    lines.push(`      <title>${xmlText(entry.title.trim() || String(entry.id))}</title>`);
+    lines.push(`      <link>${xmlText(entry.url)}</link>`);
+    lines.push(`      <guid isPermaLink="false">tag:${xmlText(new URL(options.site).hostname)},2026:book:${entry.id}</guid>`);
+    lines.push(`      <pubDate>${rssDate(added ?? updated, now)}</pubDate>`);
+    if (entry.authors.length) lines.push(`      <dc:creator>${xmlText(entry.authors[0])}</dc:creator>`);
+    if (entry.tags.length) lines.push(`      <category>${xmlText(entry.tags[0])}</category>`);
+    if (entry.summary) lines.push(`      <description>${xmlText(entry.summary)}</description>`);
+    lines.push('    </item>');
+  }
+  lines.push('  </channel>', '</rss>');
   return `${lines.join('\n')}\n`;
 }

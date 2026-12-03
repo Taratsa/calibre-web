@@ -1,5 +1,4 @@
-import { describe, expect, test } from 'bun:test';
-import { FEED_LIMIT, atomDate, plainText, renderAtom, xmlText, type FeedEntry } from './feed';
+import { FEED_LIMIT, atomDate, plainText, renderAtom, renderRss, rssDate, xmlText, type FeedEntry } from './feed';
 
 const options = {
   site: 'https://pustaka.example',
@@ -107,5 +106,38 @@ describe('renderAtom', () => {
   });
   test('the limit is a public constant the route applies', () => {
     expect(FEED_LIMIT).toBe(50);
+  });
+});
+
+describe('RSS 2.0', () => {
+  test('uses RFC 822 dates, stable guids and escaped descriptions', () => {
+    const xml = renderRss(
+      [entry({ title: 'Tom & <Jerry>', summary: 'Ringkas & aman' })],
+      {
+        site: 'https://pustaka.example',
+        selfPath: '/rss.xml',
+        title: 'Buku terbaru',
+        description: 'Deskripsi',
+        language: 'id-ID',
+      },
+      new Date('2026-12-03T00:00:00Z'),
+    );
+    expect(xml).toContain('<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"');
+    expect(xml).toContain('<lastBuildDate>Wed, 02 Dec 2026 18:40:00 GMT</lastBuildDate>');
+    expect(xml).toContain('<pubDate>Wed, 02 Dec 2026 18:32:57 GMT</pubDate>');
+    expect(xml).toContain('<dc:creator>Penulis Satu</dc:creator>');
+    expect(xml).toContain('<description>Ringkas &amp; aman</description>');
+    expect(xml).toContain('href="https://pustaka.example/rss.xml" rel="self" type="application/rss+xml"');
+    expect(xml).not.toContain('<b>');
+  });
+
+  test('falls back to the supplied clock when an item has no date', () => {
+    expect(rssDate(null, new Date('2026-12-03T00:00:00Z'))).toBe('Thu, 03 Dec 2026 00:00:00 GMT');
+    const xml = renderRss(
+      [entry({ added: null, modified: null })],
+      { site: 'https://pustaka.example', selfPath: '/rss.xml', title: 't', description: 'd', language: 'id-ID' },
+      new Date('2026-12-03T00:00:00Z'),
+    );
+    expect(xml).toContain('<pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate>');
   });
 });
