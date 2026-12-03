@@ -38,7 +38,8 @@ fn fixture() -> Fixture {
     let meta = Connection::open(&metadata).unwrap();
     meta.execute_batch(
         "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL COLLATE NOCASE, sort TEXT, author_sort TEXT,
-            last_modified TIMESTAMP, path TEXT, timestamp TIMESTAMP, series_index REAL DEFAULT 1);
+            last_modified TIMESTAMP, path TEXT, timestamp TIMESTAMP, series_index REAL DEFAULT 1,
+            pubdate TIMESTAMP DEFAULT '0101-01-01 00:00:00.000000', has_cover INTEGER DEFAULT 0);
          CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
             sort TEXT COLLATE NOCASE, link TEXT NOT NULL DEFAULT '');
          CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, author INTEGER NOT NULL,
@@ -52,13 +53,19 @@ fn fixture() -> Fixture {
          CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER, tag INTEGER);
          CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT);
          CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INTEGER, series INTEGER);
-         CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT, sort TEXT);
          CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);
          CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT);
          CREATE TABLE books_languages_link (id INTEGER PRIMARY KEY, book INTEGER, lang_code INTEGER);
+         CREATE TABLE ratings (id INTEGER PRIMARY KEY, rating INTEGER CHECK(rating > -1 AND rating < 11), link TEXT NOT NULL DEFAULT '', UNIQUE (rating));
+         CREATE TABLE books_ratings_link (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, rating INTEGER NOT NULL, UNIQUE(book, rating));
+         CREATE TABLE comments (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, text TEXT NOT NULL COLLATE NOCASE, UNIQUE(book));
+         CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, type TEXT NOT NULL DEFAULT 'isbn' COLLATE NOCASE, val TEXT NOT NULL COLLATE NOCASE, UNIQUE(book, type));
+         INSERT INTO identifiers (book, type, val) VALUES (10, 'isbn', '111'), (10, 'doi', '10.1/x');
+         INSERT INTO comments (book, text) VALUES (10, '<p>Old note</p>');
          INSERT INTO tags VALUES (1, 'Sejarah'), (2, 'Sastra');
          INSERT INTO books_tags_link (book, tag) VALUES (10, 1), (11, 1), (12, 2);
-         INSERT INTO publishers VALUES (1, 'Penerbit Satu');
+         INSERT INTO publishers VALUES (1, 'Penerbit Satu', NULL);
          INSERT INTO languages VALUES (1, 'ind');
          INSERT INTO books_languages_link (book, lang_code) VALUES (10, 1);
          INSERT INTO authors VALUES (1, 'abc', 'abc', ''), (2, 'Other Person', 'Person, Other', '');
@@ -257,7 +264,7 @@ async fn the_manager_is_for_editors_and_lists_newest_first() {
         solo < second && second < unrelated,
         "newest first (timestamp)"
     );
-    assert!(page.body.contains("Solo &lt;b&gt;"), "titles are escaped");
+    assert!(page.body.contains("href=\"/admin/book/10\">"));
     // ONE document: the manager's body was once wrapped in the layout twice, which showed the navbar (and every other
     // piece of chrome) two times.
     for (needle, name) in [
@@ -304,6 +311,16 @@ async fn search_matches_title_author_and_tag_and_reports_no_results() {
     );
     let none = call(&f, "GET", "/admin/books/rows?q=zzzz", Some(&admin), None).await;
     assert!(none.body.contains("Tidak ada hasil"), "{}", none.body);
+}
+
+#[tokio::test]
+async fn numeric_query_finds_one_book_for_the_full_editor_link() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let rows = call(&f, "GET", "/admin/books/rows?q=11", Some(&admin), None).await;
+    assert_eq!(rows.status, StatusCode::OK, "{}", rows.body);
+    assert!(rows.body.contains("book-11"), "{}", rows.body);
+    assert!(!rows.body.contains("book-10") && !rows.body.contains("book-12"));
 }
 
 #[tokio::test]
@@ -937,55 +954,379 @@ async fn verify_delete_guards(f: &Fixture) {
     assert!(lib_file(f, "abc/Second (11)/Second.epub"));
 }
 
-#[tokio::test]
-async fn legacy_full_editor_is_redirected_or_retired_without_mutation() {
-    let f = fixture();
+/// Post the editor form (urlencoded) as a signed-in editor and return the reply.
+async fn post_editor(f: &Fixture, cookie: &str, id: i64, pairs: &[(&str, &str)]) -> Reply {
+    let page = call(f, "GET", &format!("/admin/book/{id}"), Some(cookie), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let mut body = form_urlencoded::Serializer::new(String::new());
+    body.append_pair("csrf_token", &page.csrf());
+    for (key, value) in pairs {
+        body.append_pair(key, value);
+    }
+    call(
+        f,
+        "POST",
+        &format!("/admin/book/{id}"),
+        Some(cookie),
+        Some(body.finish()),
+    )
+    .await
+}
 
+fn book_row(f: &Fixture, id: i64) -> (String, String, String, f64, String) {
+    Connection::open(&f.metadata)
+        .unwrap()
+        .query_row(
+            "SELECT title, path, author_sort, series_index, pubdate FROM books WHERE id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_full_editor_page_is_gated_and_shows_every_field() {
+    let f = fixture();
     let anonymous = call(&f, "GET", "/admin/book/10", None, None).await;
     assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
     assert!(anonymous.location().starts_with("/login?next="));
-
     let non_editor = login(&f, "hermes").await;
-    let forbidden = call(&f, "GET", "/admin/book/10", Some(&non_editor), None).await;
-    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
-
+    assert_eq!(
+        call(&f, "GET", "/admin/book/10", Some(&non_editor), None)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
     let admin = login(&f, "adminzxc").await;
-    let manager = call(&f, "GET", "/admin/book/10", Some(&admin), None).await;
-    assert_eq!(manager.status, StatusCode::SEE_OTHER);
-    assert_eq!(manager.location(), "/admin/books?q=10");
+    assert_eq!(
+        call(&f, "GET", "/admin/book/9999", Some(&admin), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let page = call(&f, "GET", "/admin/book/10", Some(&admin), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    for piece in [
+        "name=\"title\" value=\"Solo &lt;b&gt;\"",
+        "name=\"authors\" value=\"abc\"",
+        "name=\"tags\" value=\"Sejarah\"",
+        "name=\"series_index\"",
+        "name=\"pubdate\"",
+        "name=\"publisher\"",
+        "name=\"languages\"",
+        "name=\"rating\"",
+        "&lt;p&gt;Old note&lt;/p&gt;",
+        "name=\"identifier-type-0\" value=\"isbn\"",
+        "name=\"identifier-val-1\" value=\"10.1/x\"",
+        "/static/js/edit-suggest.js",
+    ] {
+        assert!(page.body.contains(piece), "missing {piece}: {}", page.body);
+    }
+}
 
-    let retired = call(
+#[tokio::test]
+async fn the_full_editor_saves_every_field_in_one_go_and_moves_the_folder_once() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let reply = post_editor(
+        &f,
+        &admin,
+        10,
+        &[
+            ("title", "Renamed Book"),
+            ("authors", "New Writer & Second Writer"),
+            ("tags", "Sejarah, Baru"),
+            ("series", "Seri Uji"),
+            ("series_index", "2.5"),
+            ("pubdate", "1999-03-04"),
+            ("publisher", "Penerbit Dua"),
+            ("languages", "Indonesian"),
+            ("rating", "3.5"),
+            ("comments", "<p>New <script>alert(1)</script>note</p>"),
+            ("identifier-type-0", "isbn"),
+            ("identifier-val-0", "222"),
+            ("identifier-type-1", "ISBN"),
+            ("identifier-val-1", "333"),
+            ("identifier-type-2", "goodreads"),
+            ("identifier-val-2", "g1"),
+        ],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply.body.contains("Metadata berhasil diperbarui"),
+        "{}",
+        reply.body
+    );
+
+    let (title, path, author_sort, index, pubdate) = book_row(&f, 10);
+    assert_eq!(title, "Renamed Book");
+    assert_eq!(path, "New Writer/Renamed Book (10)");
+    assert!(author_sort.starts_with("Writer, New"), "{author_sort}");
+    assert_eq!(index, 2.5);
+    assert_eq!(pubdate, "1999-03-04 00:00:00.000000");
+    assert!(lib_file(
+        &f,
+        "New Writer/Renamed Book (10)/Renamed Book - New Writer.pdf"
+    ));
+    assert!(
+        !lib_file(&f, "abc/Solo (10)/Solo.pdf"),
+        "the old folder is gone"
+    );
+
+    let meta = Connection::open(&f.metadata).unwrap();
+    let one = |sql: &str| -> String {
+        meta.query_row(&format!("SELECT CAST(({sql}) AS TEXT)"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        one(
+            "SELECT group_concat(name, '|') FROM tags t JOIN books_tags_link l ON l.tag=t.id WHERE l.book=10 ORDER BY l.id"
+        ),
+        "Sejarah|Baru"
+    );
+    assert_eq!(
+        one(
+            "SELECT p.name FROM publishers p JOIN books_publishers_link l ON l.publisher=p.id WHERE l.book=10"
+        ),
+        "Penerbit Dua"
+    );
+    assert_eq!(
+        one(
+            "SELECT g.lang_code FROM languages g JOIN books_languages_link l ON l.lang_code=g.id WHERE l.book=10"
+        ),
+        "ind"
+    );
+    assert_eq!(
+        one(
+            "SELECT r.rating FROM ratings r JOIN books_ratings_link l ON l.rating=r.id WHERE l.book=10"
+        ),
+        "7"
+    );
+    let note = one("SELECT text FROM comments WHERE book=10");
+    assert!(note.contains("note") && !note.contains("<script"), "{note}");
+    assert_eq!(
+        one("SELECT count(*) FROM identifiers WHERE book=10"),
+        "2",
+        "one value per type, the last wins"
+    );
+    assert_eq!(
+        one("SELECT val FROM identifiers WHERE book=10 AND type='isbn'"),
+        "333"
+    );
+    assert_eq!(
+        one("SELECT count(*) FROM metadata_dirtied WHERE book=10"),
+        "1"
+    );
+    let audit: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM audit_log WHERE action='edit' AND resource_type='book' AND resource_id='10'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(audit, 1);
+}
+
+#[tokio::test]
+async fn a_refused_full_editor_save_changes_nothing_and_a_missing_field_is_left_alone() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let before = book_row(&f, 10);
+    // An unknown language is refused: the valid title and author in the same form must NOT be saved or moved.
+    let refused = post_editor(
+        &f,
+        &admin,
+        10,
+        &[
+            ("title", "Half Saved"),
+            ("authors", "Someone Else"),
+            ("languages", "Notalanguage"),
+        ],
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert!(refused.body.contains("notalanguage"), "{}", refused.body);
+    assert_eq!(book_row(&f, 10), before);
+    assert!(lib_file(&f, "abc/Solo (10)/Solo.pdf"));
+    for (bad, value) in [
+        ("series_index", "-1"),
+        ("series_index", "1e3"),
+        ("pubdate", "04/03/1999"),
+        ("rating", "9"),
+    ] {
+        let reply = post_editor(&f, &admin, 10, &[("title", "Half Saved"), (bad, value)]).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}={value}: {}",
+            reply.body
+        );
+        assert_eq!(book_row(&f, 10), before, "{bad}={value}");
+    }
+    // A form that carries only a title leaves every other field alone (no wiping of tags, identifiers or comment).
+    let only_title = post_editor(&f, &admin, 10, &[("title", "Only Title")]).await;
+    assert_eq!(only_title.status, StatusCode::OK, "{}", only_title.body);
+    let meta = Connection::open(&f.metadata).unwrap();
+    let count = |sql: &str| -> i64 { meta.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT count(*) FROM books_tags_link WHERE book=10"),
+        1
+    );
+    assert_eq!(count("SELECT count(*) FROM identifiers WHERE book=10"), 2);
+    assert_eq!(count("SELECT count(*) FROM comments WHERE book=10"), 1);
+    assert_eq!(
+        book_row(&f, 10).1,
+        "abc/Only Title (10)",
+        "a title edit keeps the author folder"
+    );
+}
+
+#[tokio::test]
+async fn the_full_editor_rejects_a_bad_csrf_token_and_a_cover_url_and_never_writes() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let before = book_row(&f, 10);
+    let forged = call(
         &f,
         "POST",
         "/admin/book/10",
         Some(&admin),
-        Some("title=changed&metadata=must-not-be-saved".to_owned()),
+        Some("csrf_token=nope&title=Hacked".to_owned()),
     )
     .await;
-    assert_eq!(retired.status, StatusCode::GONE);
-    assert!(retired.body.contains("tidak disimpan"), "{}", retired.body);
-    assert!(retired.body.contains("/admin/books"), "{}", retired.body);
+    assert_eq!(forged.status, StatusCode::BAD_REQUEST);
+    let url = post_editor(
+        &f,
+        &admin,
+        10,
+        &[("title", "Hacked"), ("cover_url", "http://127.0.0.1/x.jpg")],
+    )
+    .await;
+    assert_eq!(url.status, StatusCode::NOT_IMPLEMENTED, "{}", url.body);
+    assert_eq!(book_row(&f, 10), before);
+}
 
-    let conversion = call(
+#[tokio::test]
+async fn a_detail_view_save_redirects_to_the_book() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let reply = post_editor(
+        &f,
+        &admin,
+        11,
+        &[("title", "Second Again"), ("detail_view", "on")],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.location(), "/book/11/");
+}
+
+#[tokio::test]
+async fn the_editor_deletes_one_format_but_never_the_last_and_needs_the_delete_role() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    Connection::open(&f.metadata)
+        .unwrap()
+        .execute("INSERT INTO data (book, format, uncompressed_size, name) VALUES (10, 'EPUB', 3, 'Solo')", [])
+        .unwrap();
+    std::fs::write(
+        f.metadata.parent().unwrap().join("abc/Solo (10)/Solo.epub"),
+        b"x",
+    )
+    .unwrap();
+    let page = call(&f, "GET", "/admin/book/10", Some(&admin), None).await;
+    let token = page.csrf();
+    let editor = login(&f, "editor").await;
+    let page = call(&f, "GET", "/admin/book/10", Some(&editor), None).await;
+    let denied = call(
+        &f,
+        "POST",
+        "/admin/book/10/delete/epub",
+        Some(&editor),
+        Some(format!("csrf_token={}", page.csrf())),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert!(lib_file(&f, "abc/Solo (10)/Solo.epub"));
+
+    let gone = call(
+        &f,
+        "POST",
+        "/admin/book/10/delete/epub",
+        Some(&admin),
+        Some(format!("csrf_token={token}")),
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::SEE_OTHER, "{}", gone.body);
+    assert!(!lib_file(&f, "abc/Solo (10)/Solo.epub"));
+    assert!(lib_file(&f, "abc/Solo (10)/Solo.pdf"));
+    let last = call(
+        &f,
+        "POST",
+        "/admin/book/10/delete/pdf",
+        Some(&admin),
+        Some(format!("csrf_token={token}")),
+    )
+    .await;
+    assert_eq!(last.status, StatusCode::CONFLICT, "{}", last.body);
+    assert!(
+        lib_file(&f, "abc/Solo (10)/Solo.pdf"),
+        "the last format stays"
+    );
+}
+
+#[tokio::test]
+async fn the_editor_deletes_a_whole_book_only_with_the_role_and_a_valid_token() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let page = call(&f, "GET", "/admin/book/12", Some(&admin), None).await;
+    let token = page.csrf();
+    let forged = call(
+        &f,
+        "POST",
+        "/admin/book/12/delete",
+        Some(&admin),
+        Some("csrf_token=nope".to_owned()),
+    )
+    .await;
+    assert_eq!(forged.status, StatusCode::BAD_REQUEST);
+    assert!(lib_file(&f, "Other Person/Unrelated (12)/Unrelated.pdf"));
+    let done = call(
+        &f,
+        "POST",
+        "/admin/book/12/delete",
+        Some(&admin),
+        Some(format!("csrf_token={token}")),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.body);
+    assert_eq!(done.location(), "/admin/books");
+    assert!(!lib_file(&f, "Other Person/Unrelated (12)/Unrelated.pdf"));
+}
+
+#[tokio::test]
+async fn conversion_is_refused_explicitly_without_changing_anything() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let before = book_row(&f, 10);
+    let reply = call(
         &f,
         "POST",
         "/admin/book/convert/10",
         Some(&admin),
-        Some("format=epub&metadata=must-not-be-saved".to_owned()),
+        Some("book_format_from=pdf&book_format_to=epub".to_owned()),
     )
     .await;
-    assert_eq!(conversion.status, StatusCode::GONE);
-    assert!(
-        conversion.body.contains("/admin/books"),
-        "{}",
-        conversion.body
-    );
-
-    let title: String = Connection::open(&f.metadata)
-        .unwrap()
-        .query_row("SELECT title FROM books WHERE id=10", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(title, "Solo <b>");
+    assert_eq!(reply.status, StatusCode::NOT_IMPLEMENTED, "{}", reply.body);
+    assert_eq!(book_row(&f, 10), before);
 }
 
 /// A library with a custom column is refused with a definite 501 (`no-store`), never handed to Flask (502 here).

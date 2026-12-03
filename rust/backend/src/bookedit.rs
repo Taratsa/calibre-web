@@ -596,19 +596,14 @@ fn strip(text: &str) -> &str {
     strip_whitespaces(text)
 }
 
-/// `edit_book_param` for one field of one book. `checkT`/`checkA` are always on in the manager: a title edit refreshes
-/// the sort (the `books_update_trg` trigger does it with the registered `title_sort`), an author edit refreshes
-/// `author_sort`.
-pub fn save_field(
-    conn: &mut Connection,
-    env: &Env,
+/// The part every save shares: stamp `last_modified` and `metadata_dirtied` when something changed, commit, then
+/// either finish the folder moves or put the folders back.
+fn finish_save(
+    tx: Transaction,
+    moves: Moves,
     book_id: i64,
-    field: Field,
-    value: &str,
+    outcome: Result<bool, SaveError>,
 ) -> Result<Saved, SaveError> {
-    let mut moves = Moves::default();
-    let tx = conn.transaction()?;
-    let outcome = apply_field(&tx, env, book_id, field, value, &mut moves);
     match outcome {
         Ok(changed) => {
             if changed {
@@ -641,6 +636,73 @@ pub fn save_field(
     }
 }
 
+/// `edit_book_param` for one field of one book. `checkT`/`checkA` are always on in the manager: a title edit refreshes
+/// the sort (the `books_update_trg` trigger does it with the registered `title_sort`), an author edit refreshes
+/// `author_sort`.
+pub fn save_field(
+    conn: &mut Connection,
+    env: &Env,
+    book_id: i64,
+    field: Field,
+    value: &str,
+) -> Result<Saved, SaveError> {
+    let mut moves = Moves::default();
+    let tx = conn.transaction()?;
+    let outcome = apply_field(&tx, env, book_id, field, value, &mut moves);
+    finish_save(tx, moves, book_id, outcome)
+}
+
+/// `books.author_sort` for these (stored-form) author names: each author's stored sort, or the computed one.
+fn author_sort_for(tx: &Transaction, inputs: &[String]) -> String {
+    inputs
+        .iter()
+        .map(|name| {
+            let stored: Option<Option<String>> = tx
+                .query_row("SELECT sort FROM authors WHERE name = ?1", [name], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .ok()
+                .flatten();
+            let sort = match stored {
+                Some(Some(sort)) => sort,
+                _ => sorted_author(&name.replace('|', ",")),
+            };
+            sorted_author(&sort)
+        })
+        .collect::<Vec<_>>()
+        .join(" & ")
+}
+
+/// `get_language_code_from_name`: the codes of the typed language names in the editor's locale, in table order. An
+/// unknown name refuses the whole save (Flask warned and committed whatever was left, which could be an empty list).
+fn language_codes(env: &Env, value: &str) -> Result<Vec<String>, SaveError> {
+    let mut codes = Vec::new();
+    let table = crate::suggest::names_for(env.locale);
+    let mut typed: Vec<String> = value
+        .split(',')
+        .map(|name| strip(name).to_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    typed.sort();
+    typed.dedup();
+    let mut remaining = typed;
+    for (code, name) in table {
+        let lower = name.to_lowercase();
+        if let Some(position) = remaining.iter().position(|typed| *typed == lower) {
+            codes.push((*code).to_owned());
+            remaining.remove(position);
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(SaveError::Invalid(format!(
+            "Invalid languages in request: {}",
+            remaining.join(",")
+        )));
+    }
+    Ok(uniq(codes))
+}
+
 fn apply_field(
     tx: &Transaction,
     env: &Env,
@@ -668,24 +730,7 @@ fn apply_field(
         }
         Field::Authors => {
             let inputs = normalize_authors(value, unknown_word(env.locale));
-            let sorts: Vec<String> = inputs
-                .iter()
-                .map(|name| {
-                    let stored: Option<Option<String>> = tx
-                        .query_row("SELECT sort FROM authors WHERE name = ?1", [name], |row| {
-                            row.get(0)
-                        })
-                        .optional()
-                        .ok()
-                        .flatten();
-                    let sort = match stored {
-                        Some(Some(sort)) => sort,
-                        _ => sorted_author(&name.replace('|', ",")),
-                    };
-                    sorted_author(&sort)
-                })
-                .collect();
-            let author_sort = sorts.join(" & ");
+            let author_sort = author_sort_for(tx, &inputs);
             let mut changed = false;
             if book.author_sort != author_sort {
                 tx.execute(
@@ -711,35 +756,341 @@ fn apply_field(
             Ok(set_linked(tx, PUBLISHERS, book_id, &[publisher])?)
         }
         Field::Languages => {
-            let mut codes = Vec::new();
-            let mut unknown = Vec::new();
-            let table = crate::suggest::names_for(env.locale);
-            let mut typed: Vec<String> = value
-                .split(',')
-                .map(|name| strip(name).to_lowercase())
-                .filter(|name| !name.is_empty())
-                .collect();
-            typed.sort();
-            typed.dedup();
-            let mut remaining = typed.clone();
-            // `get_language_code_from_name`: walk the locale's table, so codes come out in table order.
-            for (code, name) in table {
-                let lower = name.to_lowercase();
-                if let Some(position) = remaining.iter().position(|typed| *typed == lower) {
-                    codes.push((*code).to_owned());
-                    remaining.remove(position);
-                }
-            }
-            unknown.extend(remaining);
-            if !unknown.is_empty() {
-                return Err(SaveError::Invalid(format!(
-                    "Invalid languages in request: {}",
-                    unknown.join(",")
-                )));
-            }
-            Ok(set_linked(tx, LANGUAGES, book_id, &uniq(codes))?)
+            let codes = language_codes(env, value)?;
+            Ok(set_linked(tx, LANGUAGES, book_id, &codes)?)
         }
     }
+}
+
+// --- the full editor: every metadata field of one book in one transaction --------------------------------------------
+
+/// What the full editor form posted. A field the form did not carry is `None` and leaves the book alone.
+#[derive(Debug, Default)]
+pub struct FullEdit {
+    pub title: Option<String>,
+    pub authors: Option<String>,
+    pub tags: Option<String>,
+    pub series: Option<String>,
+    pub series_index: Option<String>,
+    pub pubdate: Option<String>,
+    pub publisher: Option<String>,
+    pub languages: Option<String>,
+    pub rating: Option<String>,
+    pub comments: Option<String>,
+    /// (type, value) pairs; the set replaces the book's identifiers.
+    pub identifiers: Option<Vec<(String, String)>>,
+}
+
+/// `books.pubdate` of a book without one: Calibre's `UNDEFINED_DATE`.
+pub const DEFAULT_PUBDATE: &str = "0101-01-01 00:00:00.000000";
+
+/// `edit_book_series_index`: a non-negative decimal (`1`, `2.5`). Empty means "leave it".
+fn parse_series_index(value: &str) -> Result<Option<f64>, SaveError> {
+    let value = strip(value);
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let digits = value.replacen('.', "", 1);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(SaveError::Invalid(format!(
+            "Seriesindex: {value} is not a valid number"
+        )));
+    }
+    value
+        .parse::<f64>()
+        .map(Some)
+        .map_err(|_| SaveError::Invalid(format!("Seriesindex: {value} is not a valid number")))
+}
+
+/// The form's `<input type=date>` value: `YYYY-MM-DD`, or empty for no date.
+fn parse_pubdate(value: &str) -> Result<String, SaveError> {
+    let value = strip(value);
+    if value.is_empty() {
+        return Ok(DEFAULT_PUBDATE.to_owned());
+    }
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map(|date| format!("{} 00:00:00.000000", date.format("%Y-%m-%d")))
+        .map_err(|_| SaveError::Invalid(format!("Invalid publication date: {value}")))
+}
+
+/// Stars (0.5 to 5) as Calibre stores them (1 to 10). Empty removes the rating.
+fn parse_rating(value: &str) -> Result<Option<i64>, SaveError> {
+    let value = strip(value);
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let stars: f64 = value
+        .parse()
+        .map_err(|_| SaveError::Invalid(format!("Invalid rating: {value}")))?;
+    let stored = (stars * 2.0).round();
+    if !(1.0..=10.0).contains(&stored) {
+        return Err(SaveError::Invalid(format!("Invalid rating: {value}")));
+    }
+    Ok(Some(stored as i64))
+}
+
+/// `identifier_list` + `modify_identifiers`: one value per type (case-insensitive, the last wins), `data:` values cut at
+/// the first comma, rows with an empty type or value dropped.
+pub fn clean_identifiers(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (kind, value) in pairs {
+        let kind = strip(kind).to_owned();
+        let mut value = strip(value).to_owned();
+        if kind.is_empty() || value.is_empty() {
+            continue;
+        }
+        if kind.eq_ignore_ascii_case("data") || value.starts_with("data:") {
+            value = value.split(',').next().unwrap_or("").to_owned();
+        }
+        out.retain(|(seen, _)| !seen.eq_ignore_ascii_case(&kind));
+        out.push((kind, value));
+    }
+    out
+}
+
+/// Every field of the full editor in ONE transaction and ONE folder move: a title and an author change together would
+/// otherwise move the folder twice, the second time from a stale path. Anything invalid (an unknown language, a bad
+/// date, a bad rating) is refused before the first write, so a refused form changes nothing.
+pub fn save_full(
+    conn: &mut Connection,
+    env: &Env,
+    book_id: i64,
+    edit: &FullEdit,
+) -> Result<Saved, SaveError> {
+    let mut moves = Moves::default();
+    let tx = conn.transaction()?;
+    let outcome = apply_full(&tx, env, book_id, edit, &mut moves);
+    finish_save(tx, moves, book_id, outcome)
+}
+
+fn apply_full(
+    tx: &Transaction,
+    env: &Env,
+    book_id: i64,
+    edit: &FullEdit,
+    moves: &mut Moves,
+) -> Result<bool, SaveError> {
+    let book = book_row(tx, book_id)?;
+    // Validate first: nothing is written until every field parses.
+    let languages = edit
+        .languages
+        .as_deref()
+        .map(|value| language_codes(env, value))
+        .transpose()?;
+    let series_index = edit
+        .series_index
+        .as_deref()
+        .map(parse_series_index)
+        .transpose()?
+        .flatten();
+    let pubdate = edit.pubdate.as_deref().map(parse_pubdate).transpose()?;
+    let rating = edit.rating.as_deref().map(parse_rating).transpose()?;
+
+    let mut changed = false;
+    let mut title = book.title.clone();
+    if let Some(value) = &edit.title {
+        let mut typed = strip(value).to_owned();
+        if typed.is_empty() {
+            typed = unknown_word(env.locale).to_owned();
+        }
+        if typed != book.title {
+            tx.execute(
+                "UPDATE books SET title = ?2 WHERE id = ?1",
+                params![book_id, typed],
+            )?;
+            title = typed;
+            changed = true;
+        }
+    }
+    let mut first_author: Option<String> = None;
+    if let Some(value) = &edit.authors {
+        let inputs = normalize_authors(value, unknown_word(env.locale));
+        let author_sort = author_sort_for(tx, &inputs);
+        let mut authors_changed = false;
+        if book.author_sort != author_sort {
+            tx.execute(
+                "UPDATE books SET author_sort = ?2 WHERE id = ?1",
+                params![book_id, author_sort],
+            )?;
+            authors_changed = true;
+        }
+        authors_changed |= set_linked(tx, AUTHORS, book_id, &inputs)?;
+        if authors_changed {
+            first_author = Some(inputs[0].clone());
+            changed = true;
+        }
+    }
+    // One move for the new title and the new first author together. An unchanged author list never moves the folder:
+    // 1,006 library folders do not match their first author and must stay where they are.
+    if title != book.title || first_author.is_some() {
+        relocate(tx, env, book_id, &title, first_author.as_deref(), moves)?;
+    }
+
+    if let Some(value) = &edit.tags {
+        let inputs = uniq(value.split(',').map(|tag| strip(tag).to_owned()).collect());
+        changed |= set_linked(tx, TAGS, book_id, &inputs)?;
+    }
+    if let Some(value) = &edit.series {
+        changed |= set_linked(tx, SERIES, book_id, &[strip(value).to_owned()])?;
+    }
+    if let Some(value) = &edit.publisher {
+        changed |= set_linked(tx, PUBLISHERS, book_id, &[strip(value).to_owned()])?;
+    }
+    if let Some(codes) = &languages {
+        changed |= set_linked(tx, LANGUAGES, book_id, codes)?;
+    }
+    if let Some(index) = series_index {
+        let current: f64 = tx.query_row(
+            "SELECT COALESCE(series_index, 1.0) FROM books WHERE id = ?1",
+            [book_id],
+            |row| row.get(0),
+        )?;
+        // The form shows two decimals, so a stored 2.555 comes back as 2.56: only a real edit is saved.
+        if (current * 100.0).round() != (index * 100.0).round() {
+            tx.execute(
+                "UPDATE books SET series_index = ?2 WHERE id = ?1",
+                params![book_id, index],
+            )?;
+            changed = true;
+        }
+    }
+    if let Some(date) = &pubdate {
+        let current: Option<String> = tx.query_row(
+            "SELECT pubdate FROM books WHERE id = ?1",
+            [book_id],
+            |row| row.get(0),
+        )?;
+        let same = current
+            .as_deref()
+            .is_some_and(|stored| stored.get(..10) == date.get(..10));
+        if !same {
+            tx.execute(
+                "UPDATE books SET pubdate = ?2 WHERE id = ?1",
+                params![book_id, date],
+            )?;
+            changed = true;
+        }
+    }
+    if let Some(wanted) = rating {
+        changed |= set_rating(tx, book_id, wanted)?;
+    } else if edit.rating.is_some() {
+        changed |= set_rating(tx, book_id, None)?;
+    }
+    if let Some(text) = &edit.comments {
+        changed |= set_comments(tx, book_id, text)?;
+    }
+    if let Some(pairs) = &edit.identifiers {
+        changed |= set_identifiers(tx, book_id, &clean_identifiers(pairs))?;
+    }
+    Ok(changed)
+}
+
+/// One `ratings` row per value, shared by every book that has it; the book gets at most one link.
+fn set_rating(tx: &Transaction, book_id: i64, wanted: Option<i64>) -> rusqlite::Result<bool> {
+    let current: Option<i64> = tx
+        .query_row(
+            "SELECT r.rating FROM books_ratings_link l JOIN ratings r ON r.id = l.rating WHERE l.book = ?1",
+            [book_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if current == wanted {
+        return Ok(false);
+    }
+    tx.execute("DELETE FROM books_ratings_link WHERE book = ?1", [book_id])?;
+    if let Some(stars) = wanted {
+        let id: Option<i64> = tx
+            .query_row("SELECT id FROM ratings WHERE rating = ?1", [stars], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let id = match id {
+            Some(id) => id,
+            None => {
+                tx.execute("INSERT INTO ratings (rating) VALUES (?1)", [stars])?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute(
+            "INSERT INTO books_ratings_link (book, rating) VALUES (?1, ?2)",
+            params![book_id, id],
+        )?;
+    }
+    Ok(true)
+}
+
+/// `edit_book_comments`: the text is sanitised on the way in. A textarea posts `\r\n`, and a value equal to what is
+/// stored is left alone (sanitising would otherwise rewrite untouched Calibre HTML on every save).
+fn set_comments(tx: &Transaction, book_id: i64, posted: &str) -> rusqlite::Result<bool> {
+    let posted = posted.replace("\r\n", "\n");
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT text FROM comments WHERE book = ?1",
+            [book_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if current
+        .as_deref()
+        .map(|text| text.replace("\r\n", "\n"))
+        .as_deref()
+        == Some(posted.as_str())
+        || (current.is_none() && strip(&posted).is_empty())
+    {
+        return Ok(false);
+    }
+    if strip(&posted).is_empty() {
+        tx.execute("DELETE FROM comments WHERE book = ?1", [book_id])?;
+        return Ok(true);
+    }
+    let cleaned = crate::ocr_epub::clean_string(&posted);
+    if current.is_some() {
+        tx.execute(
+            "UPDATE comments SET text = ?2 WHERE book = ?1",
+            params![book_id, cleaned],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO comments (book, text) VALUES (?1, ?2)",
+            params![book_id, cleaned],
+        )?;
+    }
+    Ok(true)
+}
+
+/// `modify_identifiers`: the posted set replaces the book's identifiers (`UNIQUE(book, type)`, type is NOCASE).
+fn set_identifiers(
+    tx: &Transaction,
+    book_id: i64,
+    wanted: &[(String, String)],
+) -> rusqlite::Result<bool> {
+    let mut changed = false;
+    let existing: Vec<String> = {
+        let mut statement = tx.prepare("SELECT type FROM identifiers WHERE book = ?1")?;
+        let rows = statement.query_map([book_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for kind in existing {
+        if !wanted
+            .iter()
+            .any(|(kept, _)| kept.eq_ignore_ascii_case(&kind))
+        {
+            tx.execute(
+                "DELETE FROM identifiers WHERE book = ?1 AND type = ?2",
+                params![book_id, kind],
+            )?;
+            changed = true;
+        }
+    }
+    for (kind, value) in wanted {
+        let touched = tx.execute(
+            "INSERT INTO identifiers (book, type, val) VALUES (?1, ?2, ?3)
+             ON CONFLICT(book, type) DO UPDATE SET val = excluded.val WHERE val IS NOT excluded.val",
+            params![book_id, kind, value],
+        )?;
+        changed |= touched > 0;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

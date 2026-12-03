@@ -20,7 +20,7 @@ use rusqlite::{Connection, params_from_iter};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const ROLE_ADMIN: i64 = 1;
+pub(crate) const ROLE_ADMIN: i64 = 1;
 const ROLE_EDIT: i64 = 1 << 3;
 const ROLE_DELETE_BOOKS: i64 = 1 << 7;
 /// Rows per page when the setting is missing (`config_books_per_page` default).
@@ -323,9 +323,25 @@ pub(crate) fn listing(
     page: i64,
     limit: i64,
 ) -> rusqlite::Result<Listing> {
-    let page = page.max(1);
     let offset = (page - 1) * limit;
     let (visible, mut args) = visibility(access);
+    if let Ok(id) = query.parse::<i64>()
+        && id > 0
+    {
+        let mut count_args = args.clone();
+        count_args.push(id.to_string());
+        let total: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM books b WHERE {visible} AND b.id = CAST(? AS INTEGER)"),
+            params_from_iter(count_args.iter()),
+            |row| row.get(0),
+        )?;
+        return Ok(Listing {
+            ids: (total == 1).then_some(vec![id]).unwrap_or_default(),
+            page,
+            has_next: false,
+            total: Some(total),
+        });
+    }
     if query.is_empty() {
         let total: i64 = conn.query_row(
             &format!("SELECT count(*) FROM books b WHERE {visible}"),
@@ -707,7 +723,7 @@ impl ReadFailure {
 }
 
 /// Run a read on the catalogue, off the async threads.
-async fn read<T: Send + 'static>(
+pub(crate) async fn read<T: Send + 'static>(
     state: &Arc<AppState>,
     editor: &Editor,
     job: impl FnOnce(&Connection, &settings::Settings) -> rusqlite::Result<T> + Send + 'static,
@@ -809,7 +825,7 @@ async fn rows(
 }
 
 /// The book the account may see (`_managed_book`), else the 404 Flask gives.
-async fn visible_book(
+pub(crate) async fn visible_book(
     state: &Arc<AppState>,
     editor: &Editor,
     id: i64,
@@ -829,7 +845,7 @@ async fn visible_book(
     .await
 }
 
-fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
