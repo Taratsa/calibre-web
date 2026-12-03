@@ -76,13 +76,11 @@ conditional behavior; misses, unsafe paths, unsupported methods and invalid rang
 
 ### OPDS feeds and 2.0 (`src/opds.rs`, written 2026-11-29)
 
-The feeds are a transcription of `cps/opds.py` and `cps/templates/{feed,index,osd}.xml`: the same Atom skeleton (feed
-id, `updated`, self/start/up/search/pagination links), the same per-book entry body (authors in `author_sort` order,
-publisher, Dublin Core language, BISAC categories, TAGS/SERIES/RATING lines, comment, cover and acquisition links) and
-the same Jinja white space, which is why a comparison on the live library is byte-for-byte equal rather than merely
-equivalent. The gettext strings come from the app's own catalogs (`cps/translations/<locale>/LC_MESSAGES/messages.mo`,
-read with a small MO reader), so the Indonesian feed is identical too. Flask's renderer escapes with MarkupSafe and
-quotes path segments with werkzeug's `UnicodeConverter`, both reproduced here.
+The feeds are a transcription of `cps/opds.py` and `cps/templates/{feed,index,osd}.xml` with Rust-owned OPDS 1.2
+conformance corrections: valid navigation/acquisition media types, stable per-feed and navigation-entry IRIs,
+`atom:updated` on navigation entries, Dublin Core publisher/issued elements, and the real app schema's quoted shelf
+order column. The per-book entry body remains the same (authors in `author_sort` order, language, BISAC categories,
+TAGS/SERIES/RATING lines, comment, cover and acquisition links) and translations still come from the app's catalogs.
 
 The guard is `opds::gate`: a cookie, `Authorization`, reverse-proxy login, anonymous browsing off, Google Drive, a
 restricted column, any custom column (its value is printed in every entry) or an identity with archived books leaves the

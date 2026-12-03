@@ -33,7 +33,7 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
     std::fs::write(library.join("Alpha (1)/Alpha book.pdf"), b"%PDF-1.4").unwrap();
     let meta = Connection::open(library.join("metadata.db")).unwrap();
     meta.execute_batch(
-        "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, sort TEXT, path TEXT, uuid TEXT,
+        r###"CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, sort TEXT, path TEXT, uuid TEXT,
             timestamp TIMESTAMP, pubdate TIMESTAMP, series_index REAL, author_sort TEXT,
             last_modified TIMESTAMP, has_cover INTEGER);
          CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, sort TEXT COLLATE NOCASE);
@@ -75,14 +75,15 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
          INSERT INTO ratings VALUES (1, 10), (2, 8);
          INSERT INTO books_ratings_link (book, rating) VALUES (1, 1), (2, 2), (3, 1);
          INSERT INTO data (book, format, uncompressed_size, name) VALUES
-            (1, 'EPUB', 4, 'Alpha book'), (1, 'PDF', 8, 'Alpha book');",
+            (1, 'EPUB', 4, 'Alpha book'), (1, 'PDF', 8, 'Alpha book'),
+            (2, 'EPUB', 5, 'Beta book'), (3, 'EPUB', 6, 'Gamma essays');"###
     )
     .unwrap();
 
     let app_db = dir.path().join("app.db");
     let app = Connection::open(&app_db).unwrap();
     app.execute_batch(&format!(
-        "CREATE TABLE settings (config_use_google_drive INTEGER, config_embed_metadata INTEGER,
+        r###"CREATE TABLE settings (config_use_google_drive INTEGER, config_embed_metadata INTEGER,
             config_unicode_filename INTEGER, config_binariesdir TEXT, config_kepubifypath TEXT,
             config_calibre_dir TEXT, config_calibre_split INTEGER, config_calibre_split_dir TEXT,
             config_trustedhosts TEXT, config_calibre_web_title TEXT, config_anonbrowse INTEGER,
@@ -95,7 +96,7 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
          CREATE TABLE thumbnail (id INTEGER PRIMARY KEY, entity_id INTEGER, type SMALLINT, resolution SMALLINT);
          CREATE TABLE flask_settings (id INTEGER PRIMARY KEY, flask_session_key BLOB);
          CREATE TABLE shelf (id INTEGER PRIMARY KEY, name TEXT, is_public INTEGER, user_id INTEGER);
-         CREATE TABLE book_shelf_link (id INTEGER PRIMARY KEY, book_id INTEGER, shelf INTEGER, sort_order INTEGER);
+         CREATE TABLE book_shelf_link (id INTEGER PRIMARY KEY, book_id INTEGER, shelf INTEGER, "order" INTEGER);
          INSERT INTO shelf VALUES (1, 'Public Shelf', 1, 1), (2, 'Private Shelf', 0, 1);
          INSERT INTO book_shelf_link VALUES (1, 1, 1, 1), (2, 3, 1, 2);
          CREATE TABLE downloads (id INTEGER PRIMARY KEY, book_id INTEGER, user_id INTEGER, hit_count INTEGER,
@@ -106,10 +107,9 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
             (3, 99, 1, 1, '2026-01-03 00:00:00');
          INSERT INTO flask_settings VALUES (1, x'00');
          INSERT INTO settings VALUES (0, 0, 0, '', '', '{library}', 0, '', 'example', 'Pustaka', 1, 0, 0, '', 0, 0, '', 2);
-         INSERT INTO user VALUES (1, 'Guest', 32, 'all', '', '', {guest_view}, 'en');",
+         INSERT INTO user VALUES (1, 'Guest', 32, 'all', '', '', {guest_view}, 'en');"###,
         library = library.to_str().unwrap()
-    ))
-    .unwrap();
+    )).unwrap();
 
     let mut state = Arc::new(AppState::new(app_db, 1));
     {
@@ -217,8 +217,8 @@ async fn guest_atom_feeds_follow_the_flask_templates() {
         "<id>urn:uuid:11111111-1111-1111-1111-111111111111</id>",
         "<updated>2026-01-02T10:00:00+00:00</updated>",
         "<name>Author One</name>",
-        "<name>Balai Pustaka</name>",
-        "<published>1920-05-01T00:00:00+00:00</published>",
+        "<dc:publisher>Balai Pustaka</dc:publisher>",
+        "<dcterms:issued>1920-05-01T00:00:00+00:00</dcterms:issued>",
         "<dcterms:language>ind</dcterms:language>",
         "term=\"Sejarah\"",
         "TAGS: Sejarah<br/>",
@@ -265,7 +265,7 @@ async fn guest_atom_feeds_follow_the_flask_templates() {
     let (status, _, body) = get(&f, "/opds/osd", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        body.contains("<Url type=\"text/html\"\n        template=\"/opds/search/{searchTerms}\"/>")
+        body.contains("<Url type=\"application/atom+xml;profile=opds-catalog;kind=acquisition\"\n        template=\"/opds/search/{searchTerms}\"/>")
     );
 }
 
@@ -597,7 +597,7 @@ async fn ratings_feeds_list_stars_and_their_books_for_a_guest_that_may_see_them(
     let four = body.find("<title>4.0000000000 Stars</title>").expect("4");
     let five = body.find("<title>5.0000000000 Stars</title>").expect("5");
     assert!(four < five, "{body}");
-    assert!(body.contains("<id>/opds/ratings/2</id>") && body.contains("href=\"/opds/ratings/1\""));
+    assert!(body.contains("<id>") && body.contains("href=\"/opds/ratings/1\""));
     assert!(body.contains("<link rel=\"self\"\n        href=\"/opds/ratings?\""));
 
     // the dataset: books holding rating row 1 (books 1 and 3), newest first
@@ -662,10 +662,7 @@ async fn language_feeds_name_the_languages_and_list_their_books_for_a_guest_that
         let english = body.find("<title>English</title>").expect("English");
         let indonesian = body.find("<title>Indonesian</title>").expect("Indonesian");
         assert!(english < indonesian, "{body}");
-        assert!(
-            body.contains("<id>/opds/language/1</id>")
-                && body.contains("href=\"/opds/language/2\"")
-        );
+        assert!(body.contains("<id>urn:uuid:") && body.contains("href=\"/opds/language/2\""));
     }
     // the dataset: books linked to language row 1 (book 1 only)
     let (status, _, body) = get(&f, "/opds/language/1", &[]).await;
@@ -682,4 +679,180 @@ async fn language_feeds_name_the_languages_and_list_their_books_for_a_guest_that
     let (status, _, body) = get(&f, "/opds/language/99", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains("<entry>"));
+}
+
+/// What a client needs from an OPDS 1.2 Atom feed (RFC 4287 + the OPDS 1.2 MUSTs), checked on the parsed document
+/// instead of on strings, over every kind of feed the guest can open.
+#[tokio::test]
+async fn atom_feeds_meet_the_opds_12_rules_clients_depend_on() {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+    use std::collections::HashSet;
+
+    const NAV: &str = "application/atom+xml;profile=opds-catalog;kind=navigation";
+    const ACQ: &str = "application/atom+xml;profile=opds-catalog;kind=acquisition";
+    let f = fixture();
+    let mut feed_ids = HashSet::new();
+    for path in [
+        "/opds",
+        "/opds/new",
+        "/opds/books",
+        "/opds/books/letter/A",
+        "/opds/author",
+        "/opds/author/letter/O",
+        "/opds/author/1",
+        "/opds/publisher",
+        "/opds/publisher/1",
+        "/opds/category",
+        "/opds/formats",
+        "/opds/formats/EPUB",
+        "/opds/shelfindex",
+        "/opds/shelf/1",
+        "/opds/search/alpha",
+    ] {
+        let (status, _, body) = get(&f, path, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let mut reader = Reader::from_str(&body);
+        let mut stack: Vec<String> = Vec::new();
+        // per-entry facts
+        let (mut in_entry, mut has_id, mut has_updated, mut has_title) =
+            (false, false, false, false);
+        let mut has_acquisition = false;
+        let mut feed_has_acquisition_entry = false;
+        let mut feed_has_navigation_entry = false;
+        let mut feed_id = String::new();
+        let mut self_type = String::new();
+        let mut text = String::new();
+        loop {
+            match reader
+                .read_event()
+                .unwrap_or_else(|e| panic!("{path}: not well-formed: {e}"))
+            {
+                Event::Start(tag) | Event::Empty(tag) => {
+                    let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
+                    let is_empty = false;
+                    let _ = is_empty;
+                    assert_ne!(
+                        name, "publisher",
+                        "{path}: <publisher> is not an Atom element (use dc:publisher)"
+                    );
+                    assert_ne!(
+                        name, "published",
+                        "{path}: dc:issued, not atom:published, carries the publication date"
+                    );
+                    if name == "entry" {
+                        in_entry = true;
+                        (has_id, has_updated, has_title, has_acquisition) =
+                            (false, false, false, false);
+                    }
+                    if name == "link" {
+                        let attr = |key: &str| {
+                            tag.attributes()
+                                .flatten()
+                                .find(|a| a.key.as_ref() == key.as_bytes())
+                                .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                                .unwrap_or_default()
+                        };
+                        let (rel, kind) = (attr("rel"), attr("type"));
+                        if rel.starts_with("http://opds-spec.org/acquisition") {
+                            has_acquisition = true;
+                            assert!(
+                                kind.contains('/'),
+                                "{path}: acquisition link needs a media type"
+                            );
+                        }
+                        if rel == "self" && !in_entry {
+                            self_type = kind.clone();
+                        }
+                        if kind.contains("profile=opds-catalog") && rel != "alternate" {
+                            assert!(
+                                kind == NAV || kind == ACQ,
+                                "{path}: catalog link type must carry kind=: {kind}"
+                            );
+                        }
+                        if kind == "application/opensearchdescription+xml" {
+                            assert_eq!(rel, "search");
+                        }
+                    }
+                    if name != "link" && name != "category" {
+                        stack.push(name);
+                    }
+                    text.clear();
+                }
+                Event::Text(t) => text.push_str(&String::from_utf8_lossy(t.as_ref())),
+                Event::End(tag) => {
+                    let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
+                    let parent = stack.iter().rev().nth(1).map(String::as_str);
+                    let direct_entry_child = in_entry && parent == Some("entry");
+                    if name != "link" && name != "category" {
+                        stack.pop();
+                    }
+                    match name.as_str() {
+                        "id" if direct_entry_child => {
+                            has_id = true;
+                            assert!(
+                                text.starts_with("urn:"),
+                                "{path}: entry id must be an IRI, got {text:?}"
+                            );
+                        }
+                        "id" if !in_entry && stack.last().map(String::as_str) == Some("feed") => {
+                            feed_id = text.clone();
+                        }
+                        "updated" if direct_entry_child => has_updated = true,
+                        "title" if direct_entry_child => {
+                            has_title = !text.trim().is_empty();
+                        }
+                        "entry" => {
+                            assert!(
+                                has_id && has_updated,
+                                "{path}: entry needs atom:id and atom:updated"
+                            );
+                            assert!(has_title, "{path}: entry needs a non-empty title");
+                            if has_acquisition {
+                                feed_has_acquisition_entry = true;
+                            } else {
+                                feed_has_navigation_entry = true;
+                            }
+                            in_entry = false;
+                        }
+                        _ => {}
+                    }
+                    text.clear();
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        assert!(
+            !(feed_has_acquisition_entry && feed_has_navigation_entry),
+            "{path}: a feed is acquisition or navigation, never both"
+        );
+        if feed_has_acquisition_entry {
+            assert_eq!(
+                self_type, ACQ,
+                "{path}: a feed of books links itself as acquisition"
+            );
+        }
+        if feed_has_navigation_entry {
+            assert_eq!(
+                self_type, NAV,
+                "{path}: a feed of subsections links itself as navigation"
+            );
+        }
+        assert!(
+            feed_id.starts_with("urn:uuid:"),
+            "{path}: feed id {feed_id:?}"
+        );
+        assert!(
+            feed_ids.insert(feed_id.clone()),
+            "{path}: feed id {feed_id} is shared with another feed"
+        );
+    }
+
+    // The search description must advertise the OPDS catalog media type (OPDS 1.2 section 3).
+    let (_, _, osd) = get(&f, "/opds/osd", &[]).await;
+    assert!(
+        osd.contains("<Url type=\"application/atom+xml;profile=opds-catalog;kind=acquisition\"")
+    );
+    assert!(!osd.contains("<Url type=\"application/atom+xml\""));
 }

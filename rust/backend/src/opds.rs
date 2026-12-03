@@ -1,9 +1,8 @@
 //! OPDS 1.2 (Atom) feeds for the anonymous guest: a port of `cps/opds.py` and `cps/templates/{feed,index,osd}.xml`.
 //!
-//! Rust answers the feeds the anonymous visitor can open on an unrestricted library (no custom columns), with the bytes
-//! Flask produces: the same Atom skeleton (including the `urn:uuid:…` feed id, which Flask reuses for every feed), the
-//! same per-book entry body (TAGS/SERIES/RATING lines, Dublin Core language, BISAC categories, acquisition links), the
-//! same pagination links and the same translations from the app's gettext catalogs.
+//! Rust answers the feeds the anonymous visitor can open on an unrestricted library (no custom columns), preserving
+//! the catalog's translations and book-entry semantics while emitting valid OPDS 1.2 feed/media types, stable IRIs,
+//! Atom-required navigation metadata, Dublin Core publisher/issued elements and acquisition links.
 //!
 //! Identity follows the product boundary: a verified session cookie is that user (role, language and tag filters,
 //! sidebar bits, archived books), a cookie that does not verify is the anonymous visitor, `Authorization: Basic` is
@@ -24,6 +23,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -41,12 +41,30 @@ pub const SIDEBAR_RATING: i64 = 1 << 13;
 pub const SIDEBAR_FORMAT: i64 = 1 << 14;
 pub const SIDEBAR_HOT: i64 = 1 << 4;
 
-/// `feed.xml`: the whole-file id Flask gives every feed. Kept for client continuity; a per-feed id would be a format
-/// change of its own.
+/// Stable catalog identifier kept for the root feed for client continuity.
 pub const FEED_ID: &str = "urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2";
-const ATOM_NAV: &str = "application/atom+xml;profile=opds-catalog;type=feed;kind=navigation";
-const ATOM_FEED: &str = "application/atom+xml;profile=opds-catalog";
+const ATOM_NAV: &str = "application/atom+xml;profile=opds-catalog;kind=navigation";
+const ATOM_ACQUISITION: &str = "application/atom+xml;profile=opds-catalog;kind=acquisition";
 const BISAC: &str = "http://www.bisg.org/standards/bisac_subject/index.html";
+
+fn root_feed_type(href: &str) -> &'static str {
+    match href {
+        "/opds/new" | "/opds/hot" | "/opds/discover" | "/opds/rated" => ATOM_ACQUISITION,
+        _ => ATOM_NAV,
+    }
+}
+
+fn subsection_type(_folder: &str) -> &'static str {
+    ATOM_ACQUISITION
+}
+
+fn letter_type(folder: &str) -> &'static str {
+    if folder == "books/letter" {
+        ATOM_ACQUISITION
+    } else {
+        ATOM_NAV
+    }
+}
 
 /// A GET route (HEAD comes with it); any other method is a plain 405.
 fn read<H, T>(handler: H) -> MethodRouter<Arc<AppState>>
@@ -153,6 +171,40 @@ impl Feed {
             Self::LanguageIndex | Self::LanguageDataset(_) => "language",
             Self::ShelfIndex | Self::ShelfDataset(_) => "shelf",
             Self::Search(_) => "search",
+        }
+    }
+
+    /// The OPDS 1.2 media type for this feed's own and pagination links.
+    fn atom_type(&self) -> &'static str {
+        match self {
+            Self::Root
+            | Self::BooksIndex
+            | Self::AuthorIndex
+            | Self::AuthorLetter(_)
+            | Self::PublisherIndex
+            | Self::CategoryIndex
+            | Self::CategoryLetter(_)
+            | Self::SeriesIndex
+            | Self::SeriesLetter(_)
+            | Self::FormatsIndex
+            | Self::RatingsIndex
+            | Self::LanguageIndex
+            | Self::ShelfIndex => ATOM_NAV,
+            Self::Osd => ATOM_NAV,
+            Self::New
+            | Self::Hot
+            | Self::Discover
+            | Self::Rated
+            | Self::BooksLetter(_)
+            | Self::AuthorDataset(_)
+            | Self::PublisherDataset(_)
+            | Self::CategoryDataset(_)
+            | Self::SeriesDataset(_)
+            | Self::FormatsDataset(_)
+            | Self::RatingsDataset(_)
+            | Self::LanguageDataset(_)
+            | Self::ShelfDataset(_)
+            | Self::Search(_) => ATOM_ACQUISITION,
         }
     }
 
@@ -1035,7 +1087,7 @@ fn shelf_dataset_page(
         });
     }
     let mut links_statement = app
-        .prepare("SELECT book_id FROM book_shelf_link WHERE shelf = ?1 ORDER BY sort_order ASC")
+        .prepare("SELECT book_id FROM book_shelf_link WHERE shelf = ?1 ORDER BY \"order\" ASC")
         .map_err(|error| Refuse(format!("shelf links: {error}")))?;
     let links = links_statement
         .query_map([shelf_id], |row| row.get::<_, Option<i64>>(0))
@@ -1730,6 +1782,7 @@ fn letters(
         .map_err(|error| Refuse(format!("letters: {error}")))?
         .into_iter()
         .flatten()
+        .filter(|letter| !letter.is_empty())
         .collect();
     let total = found.len() as i64 + 1;
     let mut elements = Vec::new();
@@ -1979,22 +2032,27 @@ fn ratings(
 // ---------------------------------------------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------------------------------------------
-
-/// `Semantics of `feed.xml`'s header, byte for byte.
+/// OPDS 1.2 feed header. `self_href` is also the stable feed id input; the root keeps the historical UUID.
 fn feed_header(
     ctx: &Ctx,
     self_href: &str,
     pagination: Option<&Pagination>,
     page_base: Option<&str>,
+    atom_type: &str,
 ) -> String {
     let mut out = String::with_capacity(4096);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:dc=\"http://purl.org/dc/terms/\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n");
     out.push_str("  <icon>/static/favicon.ico</icon>\n");
-    out.push_str(&format!("  <id>{FEED_ID}</id>\n"));
+    let feed_id = if self_href == "/opds?" || self_href == "/opds" {
+        FEED_ID.to_owned()
+    } else {
+        catalog_id(self_href)
+    };
+    out.push_str(&format!("  <id>{feed_id}</id>\n"));
     out.push_str(&format!("  <updated>{}</updated>\n", ctx.now));
     out.push_str(&format!(
-        "  <link rel=\"self\"\n        href=\"{}\"\n        type=\"{ATOM_NAV}\"/>\n",
+        "  <link rel=\"self\"\n        href=\"{}\"\n        type=\"{atom_type}\"/>\n",
         e(self_href)
     ));
     out.push_str(&format!(
@@ -2003,21 +2061,19 @@ fn feed_header(
     out.push_str(&format!(
         "  <link rel=\"up\"\n        href=\"/opds\"\n        type=\"{ATOM_NAV}\"/>\n"
     ));
-    // Line 15 (`{% set page_base … %}`) always emits its newline; each pagination block leaves its `{% if %}` line's
-    // newline inside the body and its `{% endif %}` line's newline outside (Jinja runs with trim_blocks off).
     out.push('\n');
     let base = page_base.map_or_else(|| self_page_base(self_href), str::to_owned);
     let blocks: [Option<String>; 3] = [
         match pagination {
             Some(pagination) if pagination.has_prev() => Some(format!(
-                "  <link rel=\"first\"\n        href=\"{}\"\n        type=\"{ATOM_NAV}\"/>\n",
+                "  <link rel=\"first\"\n        href=\"{}\"\n        type=\"{atom_type}\"/>\n",
                 e(&base)
             )),
             _ => None,
         },
         match pagination {
             Some(pagination) if pagination.has_next() => Some(format!(
-                "  <link rel=\"next\"\n        title=\"{}\"\n        href=\"{}?offset={}\"\n        type=\"{ATOM_NAV}\"/>\n",
+                "  <link rel=\"next\"\n        title=\"{}\"\n        href=\"{}?offset={}\"\n        type=\"{atom_type}\"/>\n",
                 e(ctx.labels.get("Next")),
                 e(&base),
                 pagination.next_offset()
@@ -2026,7 +2082,7 @@ fn feed_header(
         },
         match pagination {
             Some(pagination) if pagination.has_prev() => Some(format!(
-                "  <link rel=\"previous\"\n        href=\"{}?offset={}\"\n        type=\"{ATOM_NAV}\"/>\n",
+                "  <link rel=\"previous\"\n        href=\"{}?offset={}\"\n        type=\"{atom_type}\"/>\n",
                 e(&base),
                 pagination.previous_offset()
             )),
@@ -2042,7 +2098,7 @@ fn feed_header(
     }
     out.push_str("    <link rel=\"search\"\n      href=\"/opds/osd\"\n      type=\"application/opensearchdescription+xml\"/>\n");
     out.push_str(&format!(
-        "  <link type=\"application/atom+xml\" rel=\"search\" title=\"{}\" href=\"/opds/search/{{searchTerms}}\" />\n",
+        "  <link type=\"{ATOM_ACQUISITION}\" rel=\"search\" title=\"{}\" href=\"/opds/search/{{searchTerms}}\" />\n",
         e(ctx.labels.get("Search"))
     ));
     out.push_str(&format!("  <title>{}</title>\n", e(&ctx.settings.title)));
@@ -2090,13 +2146,16 @@ pub fn book_entry(book: &Book) -> String {
         .iter()
         .map(|publisher| {
             format!(
-                "\n      <publisher>\n        <name>{}</name>\n      </publisher>\n    ",
+                "\n      <dc:publisher>{}</dc:publisher>\n    ",
                 e(publisher)
             )
         })
         .collect();
     out.push_str(&block("    ", &publisher, "    ", "\n"));
-    out.push_str(&format!("    <published>{}</published>\n", book.published));
+    out.push_str(&format!(
+        "    <dcterms:issued>{}</dcterms:issued>\n",
+        book.published
+    ));
     let languages: Vec<String> = book
         .languages
         .iter()
@@ -2251,29 +2310,47 @@ pub fn werkzeug_quote(value: &str) -> String {
     out
 }
 
-/// `{% for entry in listelements %}`: an author/publisher/category/series index row.
-pub fn list_entry(element: &Element, folder: &str) -> String {
-    let url = format!("/opds/{folder}/{}", e(&werkzeug_quote(&element.id)));
+fn catalog_id(path: &str) -> String {
+    let digest = Sha256::digest(path.as_bytes());
+    let hex = hex::encode(digest);
     format!(
-        "\n  <entry>\n    \n    <title>{}</title>\n    \n    <id>{url}</id>\n    <link rel=\"subsection\" type=\"{ATOM_FEED}\" href=\"{url}\"/>\n  </entry>\n  ",
-        e(&element.name)
+        "urn:uuid:{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
     )
 }
 
-pub fn shelf_list_entry(element: &Element) -> String {
+/// `{% for entry in listelements %}`: an author/publisher/category/series index row.
+pub fn list_entry(element: &Element, folder: &str, updated: &str) -> String {
+    let url = format!("/opds/{folder}/{}", e(&werkzeug_quote(&element.id)));
+    format!(
+        "\n  <entry>\n    \n    <title>{}</title>\n    \n    <id>{}</id>\n    <updated>{updated}</updated>\n    <link rel=\"subsection\" type=\"{}\" href=\"{url}\"/>\n  </entry>\n  ",
+        e(&element.name),
+        catalog_id(&url),
+        subsection_type(folder)
+    )
+}
+
+pub fn shelf_list_entry(element: &Element, updated: &str) -> String {
     let url = format!("/opds/shelf/{}", e(&werkzeug_quote(&element.id)));
     format!(
-        "\n  <entry>\n    \n    <title>{}</title>\n    \n    <id>{url}</id>\n    <link rel=\"subsection\" type=\"{ATOM_FEED}\" href=\"{url}\"/>\n  </entry>\n  ",
-        e(&element.name)
+        "\n  <entry>\n    \n    <title>{}</title>\n    \n    <id>{}</id>\n    <updated>{updated}</updated>\n    <link rel=\"subsection\" type=\"{ATOM_ACQUISITION}\" href=\"{url}\"/>\n  </entry>\n  ",
+        e(&element.name),
+        catalog_id(&url)
     )
 }
 
 /// `{% for entry in letterelements %}`: one letter of a letter index.
-pub fn letter_entry(element: &Element, folder: &str) -> String {
+pub fn letter_entry(element: &Element, folder: &str, updated: &str) -> String {
     let url = format!("/opds/{folder}/{}", e(&werkzeug_quote(&element.id)));
     format!(
-        "\n  <entry>\n    <title>{}</title>\n    <id>{url}</id>\n    <link rel=\"subsection\" type=\"{ATOM_FEED}\" href=\"{url}\"/>\n  </entry>\n  ",
-        e(&element.name)
+        "\n  <entry>\n    <title>{}</title>\n    <id>{}</id>\n    <updated>{updated}</updated>\n    <link rel=\"subsection\" type=\"{}\" href=\"{url}\"/>\n  </entry>\n  ",
+        e(&element.name),
+        catalog_id(&url),
+        letter_type(folder)
     )
 }
 
@@ -2398,7 +2475,13 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
                 Feed::ShelfDataset(id) => Some(format!("/opds/shelf/{id}")),
                 _ => None,
             };
-            let mut out = feed_header(ctx, self_href, Some(pagination), shelf_base.as_deref());
+            let mut out = feed_header(
+                ctx,
+                self_href,
+                Some(pagination),
+                shelf_base.as_deref(),
+                feed.atom_type(),
+            );
             out.push('\n');
             if books.is_empty() {
                 // `{% if entries and entries[0] %}` false: its own line only.
@@ -2423,7 +2506,13 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
             pagination,
             link_query,
         } => {
-            let mut out = feed_header(ctx, self_href, Some(pagination), Some(link_query));
+            let mut out = feed_header(
+                ctx,
+                self_href,
+                Some(pagination),
+                Some(link_query),
+                feed.atom_type(),
+            );
             out.push('\n');
             if books.is_empty() {
                 out.push_str("  \n");
@@ -2464,23 +2553,33 @@ fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String
                 Feed::ShelfIndex => Some("/opds/shelfindex"),
                 _ => None,
             };
-            let mut out = feed_header(ctx, self_href, Some(pagination), page_base);
+            let mut out = feed_header(
+                ctx,
+                self_href,
+                Some(pagination),
+                page_base,
+                feed.atom_type(),
+            );
             out.push('\n');
             out.push_str("  \n");
             if *letters {
                 out.push_str("  \n");
                 out.push_str("  ");
                 for element in elements {
-                    out.push_str(&letter_entry(element, &format!("{folder}/letter")));
+                    out.push_str(&letter_entry(
+                        element,
+                        &format!("{folder}/letter"),
+                        &ctx.now,
+                    ));
                 }
                 out.push('\n');
             } else {
                 out.push_str("  ");
                 for element in elements {
                     if matches!(feed, Feed::ShelfIndex) {
-                        out.push_str(&shelf_list_entry(element));
+                        out.push_str(&shelf_list_entry(element, &ctx.now));
                     } else {
-                        out.push_str(&list_entry(element, folder));
+                        out.push_str(&list_entry(element, folder, &ctx.now));
                     }
                 }
                 out.push('\n');
@@ -3145,21 +3244,24 @@ fn render_root(ctx: &Ctx) -> String {
     out.push_str("  <icon>/static/favicon.ico</icon>\n");
     out.push_str(&format!("  <id>{FEED_ID}</id>\n"));
     out.push_str(&format!("  <updated>{}</updated>\n", ctx.now));
-    out.push_str("  <link rel=\"self\" href=\"/opds\" type=\"application/atom+xml;profile=opds-catalog;kind=navigation\"/>\n");
     out.push_str(&format!(
-        "  <link rel=\"start\" title=\"{}\" href=\"/opds\"\n        type=\"application/atom+xml;profile=opds-catalog;kind=navigation\"/>\n",
+        "  <link rel=\"self\" href=\"/opds\" type=\"{ATOM_NAV}\"/>\n"
+    ));
+    out.push_str(&format!(
+        "  <link rel=\"start\" title=\"{}\" href=\"/opds\"\n        type=\"{ATOM_NAV}\"/>\n",
         e(ctx.labels.get("Start"))
     ));
     out.push_str("  <link rel=\"search\"\n      href=\"/opds/osd\"\n      type=\"application/opensearchdescription+xml\"/>\n");
     out.push_str(&format!(
-        "  <link type=\"application/atom+xml\" rel=\"search\" title=\"{}\" href=\"/opds/search/{{searchTerms}}\" />\n",
+        "  <link type=\"{ATOM_ACQUISITION}\" rel=\"search\" title=\"{}\" href=\"/opds/search/{{searchTerms}}\" />\n",
         e(ctx.labels.get("Search"))
     ));
     out.push_str(&format!("  <title>{title}</title>\n  <author>\n    <name>{title}</name>\n    <uri>https://github.com/janeczku/calibre-web</uri>\n  </author>\n"));
     // Lines 18-24: the one unconditional entry.
     out.push_str(&format!(
-        "  <entry>\n    <title>{}</title>\n    <link href=\"/opds/books\" type=\"{ATOM_FEED}\"/>\n    <id>/opds/books</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n",
+        "  <entry>\n    <title>{}</title>\n    <link href=\"/opds/books\" type=\"{ATOM_NAV}\"/>\n    <id>{}</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n",
         e(ctx.labels.get("Alphabetical Books")),
+        catalog_id("/opds/books"),
         ctx.now,
         e(ctx.labels.get("Books sorted alphabetically"))
     ));
@@ -3287,8 +3389,10 @@ fn render_root(ctx: &Ctx) -> String {
                 "  "
             };
             out.push_str(&format!(
-                "\n{indent}<entry>\n    <title>{}</title>\n    <link href=\"{href}\" type=\"{ATOM_FEED}\"/>\n    <id>{href}</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n",
+                "\n{indent}<entry>\n    <title>{}</title>\n    <link href=\"{href}\" type=\"{}\"/>\n    <id>{}</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n",
                 e(ctx.labels.get(label)),
+                root_feed_type(href),
+                catalog_id(href),
                 ctx.now,
                 e(ctx.labels.get(content))
             ));
@@ -3301,8 +3405,9 @@ fn render_root(ctx: &Ctx) -> String {
     // Lines 140-148: the shelf entry (`g.allow_anonymous`, which the gate requires); its link has two spaces and its
     // body starts with the two spaces that end the `{% if %}` line.
     out.push_str(&format!(
-        "   \n  <entry>\n    <title>{}</title>\n    <link  href=\"/opds/shelfindex\" type=\"{ATOM_FEED}\"/>\n    <id>/opds/shelfindex</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n  \n</feed>",
+        "   \n  <entry>\n    <title>{}</title>\n    <link  href=\"/opds/shelfindex\" type=\"{ATOM_NAV}\"/>\n    <id>{}</id>\n    <updated>{}</updated>\n    <content type=\"text\">{}</content>\n  </entry>\n  \n</feed>",
         e(ctx.labels.get("Shelves")),
+        catalog_id("/opds/shelfindex"),
         ctx.now,
         e(ctx.labels.get("Books organized in shelves"))
     ));
@@ -3320,10 +3425,10 @@ fn render_osd(ctx: &Ctx) -> String {
             "   <Description>{description}</Description>\n",
             "   <Developer>Janeczku</Developer>\n",
             "   <Contact>https://github.com/janeczku/calibre-web</Contact>\n",
-            "   <Url type=\"text/html\"\n        template=\"/opds/search/{{searchTerms}}\"/>\n",
-            "   <Url type=\"application/atom+xml\"\n        template=\"/opds/search?query={{searchTerms}}\"/>\n",
+            "   <Url type=\"application/atom+xml;profile=opds-catalog;kind=acquisition\"\n        template=\"/opds/search/{{searchTerms}}\"/>\n",
+            "   <Url type=\"application/atom+xml;profile=opds-catalog;kind=acquisition\"\n        template=\"/opds/search?query={{searchTerms}}\"/>\n",
             "   <SyndicationRight>open</SyndicationRight>\n",
-            "   <Language>en-EN</Language>\n",
+            "   <Language>en</Language>\n",
             "   <OutputEncoding>UTF-8</OutputEncoding>\n",
             "   <InputEncoding>UTF-8</InputEncoding>\n",
             "</OpenSearchDescription>"
