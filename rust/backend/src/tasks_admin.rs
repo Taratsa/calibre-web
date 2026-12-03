@@ -23,6 +23,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/tasks", get(page))
         .route("/tasks/rows", get(rows))
         .route("/tasks/{id}/cancel", post(cancel))
+        .route("/tasks/{id}/pause", post(pause))
+        .route("/tasks/{id}/resume", post(resume))
 }
 
 const FORBIDDEN: (&str, &str) = (
@@ -93,8 +95,14 @@ fn urlencoding(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-fn status_text(locale: &str, stat: Stat) -> &'static str {
-    match stat {
+fn status_text(locale: &str, task: &TaskView) -> &'static str {
+    if task.paused {
+        return t(locale, "Paused", "Dijeda");
+    }
+    if task.pause_requested {
+        return t(locale, "Pausing…", "Menjeda…");
+    }
+    match task.stat {
         Stat::Waiting => t(locale, "Waiting", "Menunggu"),
         Stat::Fail => t(locale, "Failed", "Gagal"),
         Stat::Started => t(locale, "Started", "Dimulai"),
@@ -102,6 +110,14 @@ fn status_text(locale: &str, stat: Stat) -> &'static str {
         Stat::Ended => t(locale, "Ended", "Berakhir"),
         Stat::Cancelled => t(locale, "Cancelled", "Dibatalkan"),
     }
+}
+
+fn action_form(task: u64, action: &str, csrf: &str, label: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"/tasks/{task}/{action}\" style=\"display:inline\"><input type=\"hidden\" name=\"csrf_token\" value=\"{}\"><button type=\"submit\">{}</button></form> ",
+        e(csrf),
+        e(label),
+    )
 }
 
 fn runtime(started: Option<DateTime<Utc>>, ended: Option<DateTime<Utc>>) -> String {
@@ -150,23 +166,40 @@ fn rows_html(
         body.push_str(&format!(
             "<td>{}</td><td>{}</td><td>{} %</td><td>{}</td><td>{}</td><td>{}</td>",
             e(&message),
-            e(status_text(locale, task.stat)),
+            e(status_text(locale, task)),
             (task.progress * 100.0).round() as i64,
             e(&runtime(task.started, task.ended)),
             e(&task.started.map_or_else(String::new, |at| at.to_rfc3339())),
             e(error),
         ));
         if admin {
-            if task.cancellable && !task.stat.dead() {
-                body.push_str(&format!(
-                    "<td><form method=\"post\" action=\"/tasks/{}/cancel\"><input type=\"hidden\" name=\"csrf_token\" value=\"{}\"><button type=\"submit\">{}</button></form></td>",
-                    task.num,
-                    e(csrf),
-                    e(t(locale, "Cancel", "Batal")),
-                ));
-            } else {
-                body.push_str("<td></td>");
+            let mut actions = String::new();
+            if !task.stat.dead() {
+                if task.paused {
+                    actions.push_str(&action_form(
+                        task.num,
+                        "resume",
+                        csrf,
+                        t(locale, "Resume", "Lanjutkan"),
+                    ));
+                } else if task.pausable && !task.pause_requested {
+                    actions.push_str(&action_form(
+                        task.num,
+                        "pause",
+                        csrf,
+                        t(locale, "Pause", "Jeda"),
+                    ));
+                }
+                if task.cancellable {
+                    actions.push_str(&action_form(
+                        task.num,
+                        "cancel",
+                        csrf,
+                        t(locale, "Cancel", "Batal"),
+                    ));
+                }
             }
+            body.push_str(&format!("<td>{actions}</td>"));
         }
         body.push_str("</tr>\n");
     }
@@ -298,5 +331,43 @@ async fn cancel(
         return redirect("/tasks?error=csrf", None);
     }
     state.queue().cancel(id);
+    rows(State(state), headers).await
+}
+
+async fn pause(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    body: Bytes,
+) -> Response {
+    control(state, headers, id, body, |queue, id| queue.pause(id)).await
+}
+
+async fn resume(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    body: Bytes,
+) -> Response {
+    control(state, headers, id, body, |queue, id| queue.resume(id)).await
+}
+
+/// Admin + CSRF gate shared by pause and resume; a stale or invalid request changes nothing and returns the rows.
+async fn control(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    id: u64,
+    body: Bytes,
+    act: impl FnOnce(&crate::jobs::Queue, u64) -> bool,
+) -> Response {
+    let admin = match require_admin(&state, &headers, "/tasks", FORBIDDEN).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return redirect("/tasks?error=csrf", None);
+    }
+    act(state.queue(), id);
     rows(State(state), headers).await
 }

@@ -13,7 +13,7 @@
 //! costs a re-run, not data.
 
 use chrono::{DateTime, Utc};
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -50,8 +50,23 @@ pub trait Job: Send + 'static {
     fn cancellable(&self) -> bool {
         false
     }
+    /// Does this task support checkpoint-and-resume pause? Paused tasks must return from `run` promptly.
+    fn pausable(&self) -> bool {
+        false
+    }
     /// The work. `Err` becomes the task's error text and the `Fail` status.
     fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String>;
+    /// The queue calls this one. A [`Job::pausable`] job may answer [`JobResult::Paused`] with itself once it has
+    /// checkpointed; every other job just runs.
+    fn run_resumable(self: Box<Self>, ctx: &Ctx) -> JobResult {
+        JobResult::Completed(self.run(ctx))
+    }
+}
+
+/// The result of one cooperative job run. A paused job is returned to the queue with its state intact.
+pub enum JobResult {
+    Completed(Result<(), String>),
+    Paused(Box<dyn Job>),
 }
 
 /// The task's view of its own record.
@@ -59,6 +74,7 @@ pub struct Ctx {
     shared: Arc<Shared>,
     num: u64,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
 }
 
 impl Ctx {
@@ -77,6 +93,11 @@ impl Ctx {
     /// True once a cancel arrived; a cancellable task returns promptly when it sees this.
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// True once an administrator has requested a cooperative pause.
+    pub fn pause_requested(&self) -> bool {
+        self.pause.load(Ordering::SeqCst)
     }
 
     /// `task.self_cleanup = True`: a run that found nothing to do should not clutter the list.
@@ -100,12 +121,16 @@ pub struct TaskView {
     pub ended: Option<DateTime<Utc>>,
     pub hidden: bool,
     pub cancellable: bool,
+    pub pausable: bool,
+    pub paused: bool,
+    pub pause_requested: bool,
     pub scheduled: bool,
 }
 
 struct Record {
     view: TaskView,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
 }
 
 impl std::ops::Deref for Record {
@@ -159,13 +184,19 @@ struct Entry {
     num: u64,
     job: Box<dyn Job>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+}
+
+enum Command {
+    Run(Entry),
+    Resume(u64),
 }
 
 /// The queue handle: clone it into whatever enqueues work.
 #[derive(Clone)]
 pub struct Queue {
     shared: Arc<Shared>,
-    sender: mpsc::UnboundedSender<Entry>,
+    sender: mpsc::UnboundedSender<Command>,
 }
 
 impl Queue {
@@ -176,7 +207,7 @@ impl Queue {
             next: AtomicU64::new(1),
         });
         let (sender, receiver) = mpsc::unbounded_channel();
-        tokio::spawn(worker(shared.clone(), receiver));
+        tokio::spawn(worker(shared.clone(), receiver, sender.downgrade()));
         Self { shared, sender }
     }
 
@@ -199,6 +230,7 @@ impl Queue {
     ) -> u64 {
         let num = self.shared.next.fetch_add(1, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
         let view = TaskView {
             num,
             user: user.unwrap_or("System").to_owned(),
@@ -212,6 +244,9 @@ impl Queue {
             ended: None,
             hidden,
             cancellable: job.cancellable(),
+            pausable: job.pausable(),
+            paused: false,
+            pause_requested: false,
             scheduled,
         };
         self.shared
@@ -221,9 +256,15 @@ impl Queue {
             .push(Record {
                 view,
                 cancel: cancel.clone(),
+                pause: pause.clone(),
             });
         // The worker owns the receiver for the life of the process; a send only fails during shutdown.
-        let _ = self.sender.send(Entry { num, job, cancel });
+        let _ = self.sender.send(Command::Run(Entry {
+            num,
+            job,
+            cancel,
+            pause,
+        }));
         num
     }
 
@@ -246,6 +287,9 @@ impl Queue {
             ended: None,
             hidden: false,
             cancellable: false,
+            pausable: false,
+            paused: false,
+            pause_requested: false,
             scheduled: false,
         };
         self.shared
@@ -255,6 +299,7 @@ impl Queue {
             .push(Record {
                 view,
                 cancel: Arc::new(AtomicBool::new(false)),
+                pause: Arc::new(AtomicBool::new(false)),
             });
         Tracker {
             shared: self.shared.clone(),
@@ -272,20 +317,61 @@ impl Queue {
 
     /// `WorkerThread.end_task`: true when the task exists, is cancellable and was not already finished.
     pub fn cancel(&self, num: u64) -> bool {
+        let was_paused = {
+            let mut records = self.shared.records.lock().expect("task list lock");
+            let Some(record) = records.iter_mut().find(|record| record.num == num) else {
+                return false;
+            };
+            if !record.cancellable || record.stat.dead() {
+                return false;
+            }
+            record.cancel.store(true, Ordering::SeqCst);
+            record.stat = if record.stat == Stat::Waiting {
+                Stat::Cancelled
+            } else {
+                Stat::Ended
+            };
+            record.ended = Some(Utc::now());
+            record.pause_requested = false;
+            std::mem::take(&mut record.paused)
+        };
+        if was_paused {
+            // The worker still holds the parked job; this lets it go (the dead task is skipped when it comes up).
+            let _ = self.sender.send(Command::Resume(num));
+        }
+        true
+    }
+
+    /// Ask a pausable task to stop at its next checkpoint. The task is only `paused` once its job has handed itself back.
+    pub fn pause(&self, num: u64) -> bool {
         let mut records = self.shared.records.lock().expect("task list lock");
         let Some(record) = records.iter_mut().find(|record| record.num == num) else {
             return false;
         };
-        if !record.cancellable || record.stat.dead() {
+        if !record.pausable || record.stat.dead() || record.paused || record.pause_requested {
             return false;
         }
-        record.cancel.store(true, Ordering::SeqCst);
-        record.stat = if record.stat == Stat::Waiting {
-            Stat::Cancelled
-        } else {
-            Stat::Ended
-        };
-        record.ended = Some(Utc::now());
+        record.pause.store(true, Ordering::SeqCst);
+        record.pause_requested = true;
+        true
+    }
+
+    /// Put a paused task back at the end of the queue; its job continues from its checkpoint.
+    pub fn resume(&self, num: u64) -> bool {
+        {
+            let mut records = self.shared.records.lock().expect("task list lock");
+            let Some(record) = records.iter_mut().find(|record| record.num == num) else {
+                return false;
+            };
+            if !record.paused || record.stat.dead() {
+                return false;
+            }
+            record.pause.store(false, Ordering::SeqCst);
+            record.paused = false;
+            record.pause_requested = false;
+            record.stat = Stat::Waiting;
+        }
+        let _ = self.sender.send(Command::Resume(num));
         true
     }
 
@@ -336,41 +422,113 @@ impl Tracker {
     }
 }
 
-async fn worker(shared: Arc<Shared>, mut receiver: mpsc::UnboundedReceiver<Entry>) {
-    let mut backlog: VecDeque<Entry> = VecDeque::new();
-    loop {
-        let entry = match backlog.pop_front() {
-            Some(entry) => entry,
-            None => match receiver.recv().await {
-                Some(entry) => entry,
-                None => return,
-            },
+enum Start {
+    Go,
+    Park,
+    Skip,
+}
+
+async fn worker(
+    shared: Arc<Shared>,
+    mut receiver: mpsc::UnboundedReceiver<Command>,
+    requeue: mpsc::WeakUnboundedSender<Command>,
+) {
+    // Paused jobs wait here, not on the worker: the queue keeps running other tasks meanwhile.
+    let mut parked: HashMap<u64, Entry> = HashMap::new();
+    while let Some(command) = receiver.recv().await {
+        let entry = match command {
+            Command::Run(entry) => entry,
+            Command::Resume(num) => {
+                // A resumed task goes to the back of the queue; a cancelled one is skipped when it comes up.
+                if let Some(entry) = parked.remove(&num)
+                    && let Some(sender) = requeue.upgrade()
+                {
+                    let _ = sender.send(Command::Run(entry));
+                }
+                continue;
+            }
         };
-        let Entry { num, job, cancel } = entry;
-        // Cancelled while it waited: it never starts.
-        let skip = shared
+        let Entry {
+            num,
+            job,
+            cancel,
+            pause,
+        } = entry;
+        // Cancelled while it waited: it never starts. Paused while it waited: it is parked without running.
+        let start = shared
             .with(num, |record| {
-                if record.stat == Stat::Waiting {
-                    record.stat = Stat::Started;
-                    record.started = Some(Utc::now());
-                    false
+                if record.stat != Stat::Waiting {
+                    Start::Skip
+                } else if record.pause.load(Ordering::SeqCst) {
+                    record.pause.store(false, Ordering::SeqCst);
+                    record.paused = true;
+                    record.pause_requested = false;
+                    Start::Park
                 } else {
-                    true
+                    record.stat = Stat::Started;
+                    if record.started.is_none() {
+                        record.started = Some(Utc::now());
+                    }
+                    Start::Go
                 }
             })
-            .unwrap_or(true);
-        if skip {
-            shared.clean();
-            continue;
+            .unwrap_or(Start::Skip);
+        match start {
+            Start::Skip => {
+                shared.clean();
+                continue;
+            }
+            Start::Park => {
+                parked.insert(
+                    num,
+                    Entry {
+                        num,
+                        job,
+                        cancel,
+                        pause,
+                    },
+                );
+                continue;
+            }
+            Start::Go => {}
         }
         let ctx = Ctx {
             shared: shared.clone(),
             num,
-            cancel,
+            cancel: cancel.clone(),
+            pause: pause.clone(),
         };
-        let outcome = tokio::task::spawn_blocking(move || job.run(&ctx)).await;
+        let outcome = tokio::task::spawn_blocking(move || job.run_resumable(&ctx)).await;
         let result = match outcome {
-            Ok(result) => result,
+            Ok(JobResult::Completed(result)) => result,
+            Ok(JobResult::Paused(job)) => {
+                // A cancel that arrived while the job was checkpointing wins: the job is dropped, not parked.
+                let park = shared
+                    .with(num, |record| {
+                        if record.stat == Stat::Started && !record.cancel.load(Ordering::SeqCst) {
+                            record.pause.store(false, Ordering::SeqCst);
+                            record.paused = true;
+                            record.pause_requested = false;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if park {
+                    parked.insert(
+                        num,
+                        Entry {
+                            num,
+                            job,
+                            cancel,
+                            pause,
+                        },
+                    );
+                }
+                shared.clean();
+                continue;
+            }
             Err(join) => Err(if join.is_panic() {
                 "the task panicked".to_owned()
             } else {
@@ -379,6 +537,8 @@ async fn worker(shared: Arc<Shared>, mut receiver: mpsc::UnboundedReceiver<Entry
         };
         shared.with(num, |record| {
             record.ended = Some(Utc::now());
+            record.pause_requested = false;
+            record.paused = false;
             // A cancel already moved a running task to `Ended`; the result of the work does not undo that.
             if record.stat == Stat::Started {
                 match &result {
@@ -646,6 +806,153 @@ mod tests {
             (manual, Stat::Success),
             "a manual task is untouched"
         );
+    }
+
+    /// Counts to `target`, one step per poll; hands itself back when a pause is requested, keeping its count.
+    struct Counts {
+        done: Arc<AtomicUsize>,
+        target: usize,
+    }
+
+    impl Job for Counts {
+        fn name(&self) -> String {
+            "Counts".to_owned()
+        }
+        fn cancellable(&self) -> bool {
+            true
+        }
+        fn pausable(&self) -> bool {
+            true
+        }
+        fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+            match self.run_resumable(ctx) {
+                JobResult::Completed(result) => result,
+                JobResult::Paused(_) => Err("paused".to_owned()),
+            }
+        }
+        fn run_resumable(self: Box<Self>, ctx: &Ctx) -> JobResult {
+            while self.done.load(Ordering::SeqCst) < self.target {
+                if ctx.cancelled() {
+                    return JobResult::Completed(Ok(()));
+                }
+                if ctx.pause_requested() {
+                    return JobResult::Paused(self);
+                }
+                self.done.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            JobResult::Completed(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paused_task_frees_the_worker_and_resumes_where_it_stopped() {
+        let queue = Queue::start();
+        let done = Arc::new(AtomicUsize::new(0));
+        let counting = queue.add(
+            None,
+            Counts {
+                done: done.clone(),
+                target: 400,
+            },
+            false,
+        );
+        until(&queue, |tasks| tasks[0].stat == Stat::Started).await;
+        assert!(queue.pause(counting));
+        assert!(!queue.pause(counting), "a second request is refused");
+        until(&queue, |tasks| tasks[0].paused).await;
+        let at_pause = done.load(Ordering::SeqCst);
+        assert!(
+            at_pause > 0 && at_pause < 400,
+            "it stopped part way: {at_pause}"
+        );
+        let order = Arc::new(Mutex::new(Vec::new()));
+        queue.add(None, steps("other", &order, Ok(())), false);
+        until(&queue, |tasks| tasks[1].stat == Stat::Success).await;
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            at_pause,
+            "a paused task does no work while another runs"
+        );
+        assert!(queue.resume(counting));
+        assert!(
+            !queue.resume(counting),
+            "a task that runs is not resumed twice"
+        );
+        until(&queue, |tasks| tasks[0].stat == Stat::Success).await;
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            400,
+            "each step ran exactly once"
+        );
+        assert!(!queue.pause(counting), "a finished task cannot be paused");
+    }
+
+    #[tokio::test]
+    async fn a_task_paused_while_waiting_never_starts_until_resumed_and_cancel_drops_it() {
+        let queue = Queue::start();
+        let release = Arc::new(AtomicBool::new(false));
+        queue.add(
+            None,
+            Waits {
+                release: release.clone(),
+                saw_cancel: Arc::new(AtomicBool::new(false)),
+            },
+            false,
+        );
+        let first = Arc::new(AtomicUsize::new(0));
+        let second = Arc::new(AtomicUsize::new(0));
+        let waiting = queue.add(
+            None,
+            Counts {
+                done: first.clone(),
+                target: 3,
+            },
+            false,
+        );
+        let doomed = queue.add(
+            None,
+            Counts {
+                done: second.clone(),
+                target: 3,
+            },
+            false,
+        );
+        until(&queue, |tasks| tasks[0].stat == Stat::Started).await;
+        assert!(queue.pause(waiting));
+        assert!(queue.pause(doomed));
+        release.store(true, Ordering::SeqCst);
+        until(&queue, |tasks| tasks[1].paused && tasks[2].paused).await;
+        assert_eq!(first.load(Ordering::SeqCst), 0, "it never ran");
+        assert!(queue.cancel(doomed), "a paused task can be cancelled");
+        assert!(queue.resume(waiting));
+        until(&queue, |tasks| tasks[1].stat == Stat::Success).await;
+        assert_eq!(first.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            second.load(Ordering::SeqCst),
+            0,
+            "the cancelled one never ran"
+        );
+        assert_eq!(queue.tasks()[2].stat, Stat::Cancelled);
+        assert!(!queue.resume(doomed));
+    }
+
+    #[tokio::test]
+    async fn a_task_that_cannot_pause_refuses_it() {
+        let queue = Queue::start();
+        let release = Arc::new(AtomicBool::new(false));
+        let num = queue.add(
+            None,
+            Waits {
+                release: release.clone(),
+                saw_cancel: Arc::new(AtomicBool::new(false)),
+            },
+            false,
+        );
+        until(&queue, |tasks| tasks[0].stat == Stat::Started).await;
+        assert!(!queue.pause(num));
+        assert!(!queue.resume(num));
+        release.store(true, Ordering::SeqCst);
     }
 
     #[test]

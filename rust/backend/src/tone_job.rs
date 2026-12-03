@@ -11,16 +11,16 @@
 
 use crate::AppState;
 use crate::analysis_job::{
-    analysis_directory, authorize, cached_markup, json_response, load_entries,
+    Entry, analysis_directory, authorize, cached_markup, json_response, load_entries,
 };
-use crate::jobs::{Ctx, Job};
+use crate::jobs::{Ctx, Job, JobResult};
 use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use taratsa_text::tone::Scorer;
+use taratsa_text::tone::{Scorer, stored_book_ids};
 use taratsa_text::{classifier, data, emotions};
 
 /// The directories of the three models below the model root.
@@ -65,17 +65,54 @@ pub fn model_root(static_directory: &Path) -> PathBuf {
 }
 
 /// `TaskSentenceTone`: score every book with cached text, or only `book_ids`.
+///
+/// The whole-library run can be paused: at a book boundary it writes what it has scored, drops its scorer and hands
+/// itself back to the queue with the book list and the index of the next book, so a resume continues there and the
+/// queue is free for other tasks in between.
 pub struct SentenceTone {
     pub metadata_db: PathBuf,
     pub book_path: PathBuf,
     pub cache_directory: PathBuf,
     pub model_root: PathBuf,
     pub book_ids: Option<Vec<i64>>,
+    /// The books of this run, read when it first starts; kept across a pause so the run is one pass over one list.
+    entries: Option<Vec<Entry>>,
+    /// Index of the first book not yet handled.
+    next: usize,
+    /// Books that got a record in the runs before the last pause.
+    scored: usize,
+}
+
+/// How one stretch of work ended.
+enum Step {
+    Done(usize),
+    Paused,
+    Stopped,
 }
 
 impl SentenceTone {
-    /// `score_books`: returns how many books got a tone; writes the stored file.
-    fn score(&self, ctx: &Ctx) -> Result<usize, String> {
+    pub fn new(
+        metadata_db: PathBuf,
+        book_path: PathBuf,
+        cache_directory: PathBuf,
+        model_root: PathBuf,
+        book_ids: Option<Vec<i64>>,
+    ) -> Self {
+        Self {
+            metadata_db,
+            book_path,
+            cache_directory,
+            model_root,
+            book_ids,
+            entries: None,
+            next: 0,
+            scored: 0,
+        }
+    }
+
+    /// `score_books`: score from the current position until the end, a pause or a cancel; the stored file is
+    /// written at each of those.
+    fn step(&mut self, ctx: &Ctx) -> Result<Step, String> {
         let models = Models::at(&self.model_root);
         if !models.configured() {
             return Err(format!(
@@ -86,20 +123,58 @@ impl SentenceTone {
         classifier::configure(&models.sentiment.to_string_lossy());
         emotions::configure("id", &models.emotion_id.to_string_lossy());
         emotions::configure("en", &models.emotion_en.to_string_lossy());
-        let entries = load_entries(&self.metadata_db, self.book_ids.as_deref(), false)?;
-        let total = entries.len();
+        if self.entries.is_none() {
+            self.entries = Some(load_entries(
+                &self.metadata_db,
+                self.book_ids.as_deref(),
+                false,
+            )?);
+        }
+        let total = self.entries.as_ref().map_or(0, Vec::len);
         let store = analysis_directory(&self.cache_directory)?.join("sentiment_sentences.json");
+        // A fresh scorer per stretch: it merges into whatever the file holds when it writes, so a record another task
+        // stored while this one was paused is never overwritten by a stale copy.
+        // A library pass skips books the store already holds at this version: they are not scored again. The
+        // per-book button (`book_ids`) always rescores its book. Read per stretch, so a resume sees what others stored.
+        let done_before = if self.book_ids.is_none() {
+            stored_book_ids(&store)
+        } else {
+            std::collections::HashSet::new()
+        };
         let mut scorer = Scorer::new(store, data::language_words());
-        for (index, entry) in entries.iter().enumerate() {
-            if let Some(markup) = cached_markup(&self.book_path, &self.cache_directory, entry) {
+        while self.next < total {
+            if ctx.cancelled() {
+                scorer.checkpoint()?;
+                self.scored += scorer.scored();
+                return Ok(Step::Stopped);
+            }
+            if ctx.pause_requested() {
+                scorer.checkpoint()?;
+                self.scored += scorer.scored();
+                ctx.message(format!("Paused at {} of {total} books", self.next));
+                return Ok(Step::Paused);
+            }
+            let entry = self
+                .entries
+                .as_ref()
+                .map(|entries| entries[self.next].clone());
+            if let Some(entry) = entry
+                && !done_before.contains(&entry.id)
+                && let Some(markup) = cached_markup(&self.book_path, &self.cache_directory, &entry)
+            {
                 scorer.add(entry.id, &markup, &entry.languages)?;
             }
+            self.next += 1;
             // The store is only rewritten every 200 books, so this is the first sign of movement.
-            let done = index + 1;
-            ctx.progress(done as f64 / total as f64);
-            ctx.message(format!("Scoring sentence tone: {done} of {total} books"));
+            ctx.progress(self.next as f64 / total as f64);
+            ctx.message(format!(
+                "Scoring sentence tone: {} of {total} books",
+                self.next
+            ));
         }
-        scorer.finish()
+        scorer.finish()?;
+        self.scored += scorer.scored();
+        Ok(Step::Done(self.scored))
     }
 }
 
@@ -108,12 +183,34 @@ impl Job for SentenceTone {
         "Sentence tone".to_owned()
     }
 
+    /// The per-book button's task is tiny and hidden; only the library pass has controls.
+    fn cancellable(&self) -> bool {
+        self.book_ids.is_none()
+    }
+
+    fn pausable(&self) -> bool {
+        self.book_ids.is_none()
+    }
+
     fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        match self.run_resumable(ctx) {
+            JobResult::Completed(result) => result,
+            JobResult::Paused(_) => Err("paused outside the queue".to_owned()),
+        }
+    }
+
+    fn run_resumable(mut self: Box<Self>, ctx: &Ctx) -> JobResult {
         ctx.message("Scoring sentence tone");
-        let books = self.score(ctx)?;
-        ctx.progress(1.0);
-        ctx.message(format!("Sentence tone complete: {books} books"));
-        Ok(())
+        match self.step(ctx) {
+            Ok(Step::Done(books)) => {
+                ctx.progress(1.0);
+                ctx.message(format!("Sentence tone complete: {books} books"));
+                JobResult::Completed(Ok(()))
+            }
+            Ok(Step::Stopped) => JobResult::Completed(Ok(())),
+            Ok(Step::Paused) => JobResult::Paused(self),
+            Err(error) => JobResult::Completed(Err(error)),
+        }
     }
 }
 
@@ -146,13 +243,13 @@ async fn queue(
             json!({"success": false, "message": "Sentence tone does not support Google Drive libraries"}),
         );
     }
-    let job = SentenceTone {
-        metadata_db: settings.metadata_db(),
-        book_path: settings.book_path().to_owned(),
-        cache_directory: state.ocr_cache_directory.clone(),
-        model_root: model_root(&state.static_directory),
-        book_ids: book_id.map(|id| vec![id]),
-    };
+    let job = SentenceTone::new(
+        settings.metadata_db(),
+        settings.book_path().to_owned(),
+        state.ocr_cache_directory.clone(),
+        model_root(&state.static_directory),
+        book_id.map(|id| vec![id]),
+    );
     // The per-book button's task is hidden: it is listed while it waits and runs and then forgotten.
     let task_id = state.queue().add(Some(&admin.name), job, book_id.is_some());
     json_response(
@@ -203,13 +300,13 @@ mod tests {
         let directory = std::env::temp_dir().join("tone-job-no-models");
         queue.add(
             Some("adminzxc"),
-            SentenceTone {
-                metadata_db: directory.join("metadata.db"),
-                book_path: directory.clone(),
-                cache_directory: directory.join("ocr-cache").join("results"),
-                model_root: directory.join("sentiment_model"),
-                book_ids: None,
-            },
+            SentenceTone::new(
+                directory.join("metadata.db"),
+                directory.clone(),
+                directory.join("ocr-cache").join("results"),
+                directory.join("sentiment_model"),
+                None,
+            ),
             false,
         );
         for _ in 0..200 {

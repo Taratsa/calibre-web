@@ -317,6 +317,15 @@ fn load_store(path: &std::path::Path) -> BTreeMap<String, Record> {
     stored
 }
 
+/// Ids of the books the store at ``path`` already holds at the current version; empty for a missing file or another
+/// version, so a version bump rescoring everything still happens.
+pub fn stored_book_ids(path: &std::path::Path) -> std::collections::HashSet<i64> {
+    load_store(path)
+        .keys()
+        .filter_map(|key| key.parse().ok())
+        .collect()
+}
+
 /// Scores books with the transformer models and keeps ``sentiment_sentences.json`` up to date.
 ///
 /// Books are buffered so the classifier sees ~32 books' sentences per call (a convenient progress and write unit);
@@ -440,12 +449,18 @@ impl Scorer {
         self.current.len()
     }
 
-    /// Flush the last batch, write the store and return how many books got a record in this run.
-    pub fn finish(&mut self) -> Result<usize, String> {
+    /// Flush the buffered books and write every record not yet stored, so a paused or stopped run loses nothing.
+    pub fn checkpoint(&mut self) -> Result<(), String> {
         self.flush()?;
         if !self.current.is_empty() && self.current.len() != self.written {
             self.write()?;
         }
+        Ok(())
+    }
+
+    /// Flush the last batch, write the store and return how many books got a record in this run.
+    pub fn finish(&mut self) -> Result<usize, String> {
+        self.checkpoint()?;
         Ok(self.current.len())
     }
 }
@@ -596,6 +611,28 @@ mod tests {
         .expect("legacy record");
         assert!(load_store(&path).contains_key("8"));
         assert!(!load_store(&path).contains_key("9"));
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn stored_ids_come_only_from_the_current_version() {
+        let path = temporary_store("ids");
+        assert!(stored_book_ids(&path).is_empty(), "no file, no ids");
+        std::fs::write(
+            &path,
+            r#"{"version":5,"books":{"7":{"mean":0.1},"12":{"mean":-0.2},"x":{"mean":0.0},"9":{}}}"#,
+        )
+        .expect("store");
+        assert_eq!(
+            stored_book_ids(&path),
+            [7, 12].into_iter().collect(),
+            "a record without a mean or a non-numeric key is not a book"
+        );
+        std::fs::write(&path, r#"{"version":1,"books":{"7":{"mean":0.1}}}"#).expect("old version");
+        assert!(
+            stored_book_ids(&path).is_empty(),
+            "another version is rescored"
+        );
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
     }
 

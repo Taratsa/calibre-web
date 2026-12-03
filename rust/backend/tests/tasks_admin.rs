@@ -301,3 +301,124 @@ async fn anonymous_and_non_admin_cancel_are_refused() {
     .await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
 }
+
+struct Pausable {
+    steps: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Job for Pausable {
+    fn name(&self) -> String {
+        "Pausable job".to_owned()
+    }
+    fn cancellable(&self) -> bool {
+        true
+    }
+    fn pausable(&self) -> bool {
+        true
+    }
+    fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        match self.run_resumable(ctx) {
+            taratsa_backend::jobs::JobResult::Completed(result) => result,
+            taratsa_backend::jobs::JobResult::Paused(_) => Err("paused".to_owned()),
+        }
+    }
+    fn run_resumable(self: Box<Self>, ctx: &Ctx) -> taratsa_backend::jobs::JobResult {
+        while self.steps.load(Ordering::SeqCst) < 200 {
+            if ctx.cancelled() {
+                return taratsa_backend::jobs::JobResult::Completed(Ok(()));
+            }
+            if ctx.pause_requested() {
+                return taratsa_backend::jobs::JobResult::Paused(self);
+            }
+            self.steps.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        taratsa_backend::jobs::JobResult::Completed(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn admin_pauses_and_resumes_a_task_and_others_cannot() {
+    let fixture = fixture();
+    let cookie = login(&fixture, "adminzxc").await;
+    let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let number = fixture.state.queue().add(
+        Some("adminzxc"),
+        Pausable {
+            steps: steps.clone(),
+        },
+        false,
+    );
+    wait_started(fixture.state.queue(), number).await;
+    let page = request(&fixture, "GET", "/tasks", Some(&cookie), None).await;
+    assert!(page.body.contains(&format!("/tasks/{number}/pause")));
+    assert!(page.body.contains(&format!("/tasks/{number}/cancel")));
+    let token = page.csrf();
+
+    let bad = request(
+        &fixture,
+        "POST",
+        &format!("/tasks/{number}/pause"),
+        Some(&cookie),
+        Some("csrf_token=bad".to_owned()),
+    )
+    .await;
+    assert_eq!(bad.location(), "/tasks?error=csrf");
+    let hermes = login(&fixture, "hermes").await;
+    let refused = request(
+        &fixture,
+        "POST",
+        &format!("/tasks/{number}/pause"),
+        Some(&hermes),
+        Some(String::new()),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    let paused = request(
+        &fixture,
+        "POST",
+        &format!("/tasks/{number}/pause"),
+        Some(&cookie),
+        Some(format!("csrf_token={token}")),
+    )
+    .await;
+    assert_eq!(paused.status, StatusCode::OK);
+    for _ in 0..200 {
+        if fixture.state.queue().tasks()[0].paused {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    let rows = request(&fixture, "GET", "/tasks/rows", Some(&cookie), None).await;
+    assert!(rows.body.contains("Paused") && rows.body.contains(&format!("/tasks/{number}/resume")));
+    assert!(!rows.body.contains(&format!("/tasks/{number}/pause")));
+    let at_pause = steps.load(Ordering::SeqCst);
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        steps.load(Ordering::SeqCst),
+        at_pause,
+        "no work while paused"
+    );
+
+    let resumed = request(
+        &fixture,
+        "POST",
+        &format!("/tasks/{number}/resume"),
+        Some(&cookie),
+        Some(format!("csrf_token={token}")),
+    )
+    .await;
+    assert_eq!(resumed.status, StatusCode::OK);
+    for _ in 0..600 {
+        if fixture.state.queue().tasks()[0].stat.dead() {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(steps.load(Ordering::SeqCst), 200);
+    assert_eq!(
+        fixture.state.queue().tasks()[0].stat,
+        taratsa_backend::jobs::Stat::Success
+    );
+}
