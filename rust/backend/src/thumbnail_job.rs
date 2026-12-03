@@ -305,25 +305,9 @@ fn convert_webp(source: &Path, target: &Path) -> Result<(), String> {
 }
 
 fn identify_size(path: &Path) -> Result<(i64, i64), String> {
-    let output = Command::new("identify")
-        .args(["-format", "%w %h"])
-        .arg(path)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(format!("identify failed for {}", path.display()));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut values = text.split_whitespace();
-    let width = values
-        .next()
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| "identify returned no width".to_owned())?;
-    let height = values
-        .next()
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| "identify returned no height".to_owned())?;
-    Ok((width, height))
+    image::image_dimensions(path)
+        .map(|(width, height)| (i64::from(width), i64::from(height)))
+        .map_err(|error| format!("failed to read dimensions for {}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -339,9 +323,18 @@ mod tests {
     }
 
     #[test]
-    fn height_and_even_width_follow_flask() {
-        assert_eq!((612 * 255 / 792) % 2, 1);
-        assert_eq!(612 * 255 / 792 + 1, 198);
-        assert_eq!(255 * 4, 1020);
+    fn reads_jpeg_dimensions_without_decoding_pixels() {
+        use image::ExtendedColorType;
+        use image::codecs::jpeg::JpegEncoder;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cover.jpg");
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode(&[0; 3 * 2 * 3], 3, 2, ExtendedColorType::Rgb8)
+            .unwrap();
+        fs::write(&path, bytes).unwrap();
+
+        assert_eq!(identify_size(&path).unwrap(), (3, 2));
     }
 }
