@@ -153,6 +153,12 @@ pub(crate) fn text(locale: &str, key: &str) -> &'static str {
         ("select_all", false) => "Pilih semua di halaman ini",
         ("select", true) => "Select",
         ("select", false) => "Pilih",
+        ("unpublished", true) => {
+            "No public page yet: the book appears after the next frontend rebuild"
+        }
+        ("unpublished", false) => {
+            "Belum ada halaman publik: buku muncul setelah pembangunan ulang frontend berikutnya"
+        }
         ("selected", true) => "Selected books",
         ("selected", false) => "Buku terpilih",
         ("archive", true) => "Archive",
@@ -416,6 +422,8 @@ pub(crate) fn listing(
 pub(crate) struct Row {
     pub id: i64,
     pub cells: Vec<(Field, String)>,
+    /// The public page `/book/<id>/` exists (the id is in the slug map); a book added since the last reseed has none yet.
+    pub public: bool,
 }
 
 /// `_manage_cell_text`: authors in the order of `author_sort` with `|` shown as `,`, languages by name in the account's
@@ -568,7 +576,7 @@ fn pager(locale: &str, query: &str, listing: &Listing) -> String {
     };
     let button = |page: i64, label: &str| {
         format!(
-            "<button type=\"button\" hx-get=\"/admin/books/rows?page={page}{q}\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{}</button>",
+            "<button type=\"button\" hx-get=\"/admin/books/rows?page={page}{q}\" hx-include=\"this\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{}</button>",
             e(label)
         )
     };
@@ -626,8 +634,17 @@ pub(crate) fn rows_html(locale: &str, query: &str, listing: &Listing, rows: &[Ro
                     .collect();
                 format!(
                     "<tr id=\"book-{id}\"><td><input type=\"checkbox\" name=\"ids\" value=\"{id}\" aria-label=\"{select} #{id}\"></td>\
-                     <td><a href=\"/book/{id}/\">{id}</a></td>{cells}<td><a href=\"/admin/book/{id}\">{full}</a></td></tr>\n",
+                     <td>{shown}</td>{cells}<td><a href=\"/admin/book/{id}\">{full}</a></td></tr>\n",
                     id = row.id,
+                    shown = if row.public {
+                        format!("<a href=\"/book/{}/\">{}</a>", row.id, row.id)
+                    } else {
+                        format!(
+                            "<span title=\"{}\">{}</span>",
+                            e(text(locale, "unpublished")),
+                            row.id
+                        )
+                    },
                     select = e(text(locale, "select")),
                     full = e(text(locale, "full")),
                 )
@@ -653,6 +670,7 @@ fn load_rows(conn: &Connection, locale: &str, ids: &[i64]) -> rusqlite::Result<V
                     .iter()
                     .map(|field| Ok((*field, cell_text(conn, locale, *id, *field)?)))
                     .collect::<rusqlite::Result<Vec<_>>>()?,
+                public: false,
             })
         })
         .collect()
@@ -762,11 +780,15 @@ async fn manage(
         editor.user_locale.clone(),
     );
     let app_db = state.app_db.clone();
+    let state2 = Arc::clone(&state);
     let q2 = q.clone();
     let result = read(&state, &editor, move |conn, _| {
         let limit = per_page(&app_db);
         let found = listing(conn, &access, &q2, number, limit)?;
-        let rows = load_rows(conn, &user_locale, &found.ids)?;
+        let mut rows = load_rows(conn, &user_locale, &found.ids)?;
+        for row in &mut rows {
+            row.public = state2.book_slug(row.id).is_some();
+        }
         Ok((found, rows))
     })
     .await;
@@ -811,10 +833,14 @@ async fn rows(
         editor.user_locale.clone(),
     );
     let app_db = state.app_db.clone();
+    let state2 = Arc::clone(&state);
     let q2 = q.clone();
     let result = read(&state, &editor, move |conn, _| {
         let found = listing(conn, &access, &q2, number, per_page(&app_db))?;
-        let rows = load_rows(conn, &user_locale, &found.ids)?;
+        let mut rows = load_rows(conn, &user_locale, &found.ids)?;
+        for row in &mut rows {
+            row.public = state2.book_slug(row.id).is_some();
+        }
         Ok((found, rows))
     })
     .await;
