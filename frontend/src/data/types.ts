@@ -74,7 +74,7 @@ export interface BookText {
     emotions: [string, number][];
   } | null;
   /**
-   * Sentence-level tone from the transformer classifier (cps/sentiment_store.py), any language, independent of
+   * Sentence-level tone from the transformer classifier (rust/taratsa_text/src/tone.rs), any language, independent of
    * `sentiment`: the mean polarity of a sampled sentences, calibrated across the library so 0 is the median book.
    * Absent when the classifier has not run or the book had too few sample sentences.
    */
