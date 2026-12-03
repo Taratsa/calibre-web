@@ -252,7 +252,7 @@ Two live search systems (plus the legacy advanced-search form):
     placeholder), so a year filter excludes every undated book; the status line says so. Do not "fix" it by using
     the raw `pubdate`
   - Active criteria show as removable chips (each links to the same search without it). Search result pages are
-    `noindex,nofollow`; old `/search?q=` links 301 to `/search/?q=` and keep the query
+    `noindex,follow`; old `/search?q=` links 301 to `/search/?q=` and keep the query
 - Results reuse `BookGrid`/`BookCard`, so a search hit looks like every other listing and a coverless book gets its
   generated cover
 - Results are plain SSR HTML (no client JS); identical queries are CDN-cached (`s-maxage=300`,
@@ -1698,23 +1698,8 @@ Two live search systems (plus the legacy advanced-search form):
   One `AbortController` owns all registrations (aborted on `pagehide`, re-registered on a bfcache `pageshow`). Nothing
   happens in browsers without the API. Tool text returned to an agent is untrusted page content (`untrustedContentHint`)
 
-### Recently added feed (`/feed.atom`, 2026-12-03, written: deploy pending)
-- `frontend/src/pages/feed.atom.ts` serves an Atom 1.0 feed of the 50 newest books (`FEED_LIMIT` in `utils/feed.ts`), linked from
-  `BaseLayout.astro` (`<link rel="alternate" type="application/atom+xml">`). It is the site's only feed for readers: `/feed.xml` and
-  `/index.xml` stay retired to a Rust 404 on purpose (old Calibre-Web paths), and `/opds/new` is the same list for ebook apps.
-  No trailing slash: Astro's `trailingSlash: 'always'` 404s `/feed.atom/`, and feed readers fetch the exact URL, so the link and the
-  `self` link carry none. It is not in the sitemap (not a page) and needs no Caddy change (the default handler is Astro)
-- Order is `timestamp` (when the book was added), never `pubdate`: that is Calibre's import-date placeholder for most books. A bulk
-  import therefore fills the whole feed with one batch (24.6k books were added on 4 days); the cap keeps it small
-- Entry ids are `tag:pustaka.taratsa.id,2026:book:<id>`, stable across title and slug changes. The feed `updated` is the newest entry
-  date, not "now", so an unchanged catalogue gives identical bytes. The feed is built once per Astro process (the catalogue only changes
-  with a reseed + image rebuild) and answers `max-age=900, s-maxage=900`
-- Summaries are the first 400 characters of the book's description as TEXT (`plainText()` scans the markup, it does not pattern-match
-  it). 41 titles and author names in the library carry XML-illegal control characters; `xmlText()` drops them, without that one such book
-  makes the whole feed unparseable
-- Checked on a throwaway image of the real Astro build: 200, `application/atom+xml`, well-formed, 50 entries, the same 50 books as the
-  catalogue's newest, newest first, every entry has id/title/updated and an absolute `/book/<slug>/` link, no illegal characters. NOT
-  checked: a real feed reader, W3C validator, Cloudflare caching of the path. Unit tests: `bun test src/utils/feed.test.ts` (14)
+- **Recently added feeds (`/feed.atom` and `/rss.xml`, 2026-12-03, written: deploy pending):** both routes serve the same 50 newest books (`FEED_LIMIT` in `utils/feed.ts`), ordered by `timestamp` (when added), never `pubdate` (Calibre's import-date placeholder for most books). `/feed.atom` is Atom 1.0; `/rss.xml` is RSS 2.0 for older readers. Both are linked from `BaseLayout.astro` with their standard discovery MIME type, use stable `tag:` book ids/guid values, plain-text 400-character descriptions, XML-illegal-character removal, and `max-age=900, s-maxage=900`. Their bytes are stable until the catalogue changes because each is built once per Astro process. `/feed.xml` and `/index.xml` remain retired old Calibre-Web paths, and neither new feed is in the sitemap (they are feeds, not pages); no Caddy change
+- **Feed verification:** `bun test src/utils/feed.test.ts` covers Atom and RSS (16 tests). A throwaway image of the final Astro build returned 200, `application/atom+xml` for `/feed.atom` and `application/rss+xml` for `/rss.xml`; both were well-formed with 50 entries, and `/rss.xml/` returned 404. A real feed reader, W3C/RSS validator and Cloudflare caching were not checked
 
 ### Accessibility (WCAG 2.2 AA)
 - Public statement: `/aksesibilitas/` (`frontend/src/pages/aksesibilitas.astro`, footer link, in the sitemap). It states
@@ -1745,6 +1730,18 @@ Two live search systems (plus the legacy advanced-search form):
 - `datePublished`, `book:release_date` and the visible "Tahun" row use `reliablePubdate()`
   (`frontend/src/utils/pubdate.ts`): Calibre fills `pubdate` with the import date when a book has none, so a
   date within 31 days before `timestamp` (or after it) is treated as a placeholder and omitted
+- Book descriptions use a useful Calibre comment first. Single-word classification labels and short non-sentence comments
+  are not used as the meta description; the fallback is title, authors, formats and the first three categories. The
+  book page no longer emits `BreadcrumbList` JSON-LD because it has no visible breadcrumb navigation.
+
+#### Video Pages
+- `/video/<id>/` emits `VideoObject` JSON-LD with `name`, `description`, `thumbnailUrl`, `uploadDate`, `embedUrl` and
+  the channel as publisher when known. The page uses the video's own thumbnail for `og:image` and `og:image:alt`.
+  If the source description is missing, `utils/video-seo.ts` builds a short fallback from title, source and channel
+  instead of the old placeholder sentence.
+- `/video-sitemap.xml` is a Google video sitemap generated from the same video list and advertised in `robots.txt`.
+  It only contains videos that have a stable thumbnail URL. `/video/?q=`, `?sort=` and `?page=` are `noindex,follow`
+  with the canonical pointing at `/video/`; the unfiltered first page remains indexable.
 
 #### Author Pages
 - `name`, `image`, `description`, `sameAs` (Goodreads), `url`

@@ -55,6 +55,7 @@ const pagination = Array.from({ length: Math.min(totalPages, 7) }, (_, index) =>
   title="Video"
   description={`Arsip ${uniqueVideos.length.toLocaleString('id-ID')} video terkait sejarah Indonesia: Perpustakaan Online Genosida 1965-1966, katalog Arsip Mei 1998, dan kanal @jakartanicus.`}
   canonical="/video/"
+  noindex={Boolean(query || sort !== 'terbaru' || safePage > 1)}
   ogType="website"
 >
   <div class="video-heading">

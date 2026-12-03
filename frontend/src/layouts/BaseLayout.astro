@@ -6,14 +6,16 @@ export interface Props {
   title: string;
   description?: string;
   ogImage?: string;
+  ogImageAlt?: string;
   canonical?: string;
+  /** Use noindex while keeping normal links crawlable. */
   noindex?: boolean;
   ogType?: 'website' | 'book' | 'profile' | 'article';
   /** og:locale; defaults to the site language. */
   locale?: string;
 }
 
-const { title, description, ogImage, canonical, noindex = false, ogType, locale = 'id_ID' } = Astro.props;
+const { title, description, ogImage, ogImageAlt, canonical, noindex = false, ogType, locale = 'id_ID' } = Astro.props;
 const siteUrl = 'https://pustaka.taratsa.id';
 function cleanPath(pathname: string): string {
   if (pathname === '/' || pathname === '/index.html') return '/';
@@ -73,7 +75,7 @@ const moreNav: NavLink[] = [
 
     <title>{fullTitle}</title>
     <link rel="canonical" href={canonicalUrl} />
-    {noindex && <meta name="robots" content="noindex,nofollow" />}
+    {noindex && <meta name="robots" content="noindex,follow" />}
 
     <meta name="description" content={ogDescription} />
     <meta property="og:site_name" content="Pustaka Taratsa" />
@@ -82,6 +84,7 @@ const moreNav: NavLink[] = [
     <meta property="og:type" content={ogType ?? (title === 'Beranda' ? 'website' : 'book')} />
     <meta property="og:url" content={canonicalUrl} />
     <meta property="og:image" content={ogImageUrl} />
+    {ogImageAlt && <meta property="og:image:alt" content={ogImageAlt} />}
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:locale" content={locale} />
@@ -102,6 +105,7 @@ const moreNav: NavLink[] = [
 
     <link rel="alternate" type="application/opensearchdescription+xml" href="/opensearch.xml" title="Pustaka Taratsa" />
     <link rel="alternate" type="application/atom+xml" href="/feed.atom" title="Pustaka Taratsa: buku terbaru" />
+    <link rel="alternate" type="application/rss+xml" href="/rss.xml" title="Pustaka Taratsa: buku terbaru (RSS)" />
     <link rel="sitemap" href="/sitemap.xml" type="application/xml" />
     <link rel="icon" href="/favicon.ico" />
     <link rel="api-catalog" href="/.well-known/api-catalog" />

@@ -1,14 +1,14 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro'
 import VideoCard from '../../components/VideoCard.astro'
-import { videos as allVideos, decodeEntities } from '../../data/videos'
+import { videos as allVideos } from '../../data/videos'
 import { getTranscript, formatTimestamp } from '../../data/video-transcripts'
-
+import { videoDescription, videoMetaDescription, videoUploadDate } from '../../utils/video-seo'
 const { id } = Astro.params
 const video = id ? allVideos.find((item) => item.id === id) : undefined
 if (!video) return new Response(null, { status: 404 })
 
-const description = video.providerDescription || 'Deskripsi YouTube belum tersedia.'
+const description = videoDescription(video)
 const posted = new Date(video.date)
 const dateLabel = Number.isNaN(posted.valueOf())
   ? video.date.slice(0, 10)
@@ -23,9 +23,25 @@ const languageNames: Record<string, string> = { en: 'Inggris', th: 'Thai', ms: '
 const transcriptLanguage = transcript?.lang && transcript.lang !== 'id'
   ? languageNames[transcript.lang.split('-')[0]] ?? transcript.lang
   : null
+const uploadDate = videoUploadDate(video)
+const videoJsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'VideoObject',
+  name: video.providerTitle,
+  description: videoMetaDescription(video),
+  thumbnailUrl: video.thumbnail ? [video.thumbnail] : undefined,
+  uploadDate,
+  embedUrl: video.embedUrl,
+  publisher: video.channel && video.channel !== 'Kanal tidak tersedia'
+    ? { '@type': 'Organization', name: video.channel, url: video.channelUrl }
+    : undefined,
+}
 ---
 
-<BaseLayout title={`${video.providerTitle} | Video`} description={description.slice(0, 200)} canonical={`/video/${video.id}/`} ogType="article">
+<BaseLayout title={`${video.providerTitle} | Video`} description={videoMetaDescription(video)} ogImage={video.thumbnail ?? undefined} ogImageAlt={video.providerTitle} canonical={`/video/${video.id}/`} ogType="article">
+  <Fragment slot="head">
+    <script type="application/ld+json" set:html={JSON.stringify(videoJsonLd)} />
+  </Fragment>
   <p class="back"><a href="/video/">← Kembali ke Video</a></p>
 
   <article class="video-detail">

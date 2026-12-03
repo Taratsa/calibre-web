@@ -12,6 +12,7 @@ Disallow: /me
 Content-Signal: ai-train=no, search=yes, ai-input=yes, use=reference
 
 Sitemap: ${site}/sitemap.xml
+Sitemap: ${site}/video-sitemap.xml
 `;
   return new Response(body, {
     headers: {
