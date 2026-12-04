@@ -770,7 +770,7 @@ fn clean_builder() -> Builder<'static> {
     ]
     .into_iter()
     .collect();
-    let generic: HashSet<&'static str> = ["class", "style"].into_iter().collect();
+    let generic: HashSet<&'static str> = ["class", "style", "id"].into_iter().collect();
     let mut attrs: HashMap<&'static str, HashSet<&'static str>> = HashMap::new();
     attrs.insert(
         "a",
@@ -862,6 +862,15 @@ mod tests {
         assert_eq!(
             clean_string("<script>x</script><p class='a' onclick='x'>A &amp; B</p>"),
             "<p class=\"a\">A &amp; B</p>"
+        );
+    }
+    #[test]
+    fn keeps_fragment_ids_for_footnote_links_and_removes_event_handlers() {
+        assert_eq!(
+            clean_string(
+                r##"<p><a href="#fn15" id="fn_back15" onclick="run()">[15]</a></p><p><a href="#fn_back15" id="fn15">[15] note</a></p>"##
+            ),
+            r##"<p><a href="#fn15" id="fn_back15">[15]</a></p><p><a href="#fn_back15" id="fn15">[15] note</a></p>"##
         );
     }
 }

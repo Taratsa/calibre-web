@@ -28,7 +28,7 @@ const ROLE_VIEWER: i64 = 1 << 8;
 /// changes every cache file name, so old files are ignored and a book is extracted again; bump the one the change
 /// touches: `CACHE_VERSION` for the key layout, `EPUB_EXTRACT_VERSION` for EPUB extraction, `PDF_LAYOUT_VERSION` for PDFs.
 pub(crate) const CACHE_VERSION: u32 = 6;
-pub(crate) const EPUB_EXTRACT_VERSION: u32 = 2;
+pub(crate) const EPUB_EXTRACT_VERSION: u32 = 3;
 pub(crate) const PDF_LAYOUT_VERSION: u32 = 2;
 
 #[derive(Clone, Copy)]
@@ -577,7 +577,7 @@ mod tests {
         };
         assert_eq!(
             cache_file_name(&epub),
-            "7-c63099c1734e1e8020e092e19350259047d032257e16ccfa1b402ae9b5149755.json"
+            "7-98e365e43e2ebe86d93d6fbff51129eb5f78864fcc9dc51a4f3ff0c6236794fb.json"
         );
         let pdf = CacheKey {
             book_id: 7,
