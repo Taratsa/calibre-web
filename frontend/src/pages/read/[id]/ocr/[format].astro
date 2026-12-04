@@ -151,27 +151,6 @@ const ocrDescription = document && plainText
     <nav class="ocr-reader__toolbar" aria-label="Alat pembaca">
       <a href={bookUrl}>← Kembali ke buku</a>
       <a href={originalUrl} target="_blank" rel="noopener noreferrer">Buka dokumen asli</a>
-      {!pending && (
-        <div class="ocr-reader__tools">
-          <div class="ocr-reader__segmented" role="group" aria-label="Ukuran teks" data-fontsize>
-            <button type="button" data-fontsize-down aria-label="A−, perkecil teks">A−</button>
-            <button type="button" data-fontsize-reset aria-label="100%, atur ulang ukuran teks" title="Atur ulang ukuran teks">100%</button>
-            <button type="button" data-fontsize-up aria-label="A+, perbesar teks">A+</button>
-          </div>
-          <div class="ocr-reader__segmented" role="group" aria-label="Perataan teks" data-align>
-            <button type="button" data-align-value="left" aria-label="Rata kiri" title="Rata kiri" aria-pressed="true">
-              <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 9h9M3 13h14M3 17h9" /></svg>
-            </button>
-            <button type="button" data-align-value="justify" aria-label="Rata kiri-kanan" title="Rata kiri-kanan" aria-pressed="false">
-              <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 9h14M3 13h14M3 17h14" /></svg>
-            </button>
-          </div>
-          <div class="ocr-reader__segmented" role="group" aria-label="Unduh teks" data-download data-title={book.title} data-authors={authorNames} data-format={requestedFormat} data-ocr={String(isOcr)}>
-            <button type="button" data-download-format="txt" title="Unduh sebagai teks biasa (.txt)">Unduh .txt</button>
-            <button type="button" data-download-format="md" title="Unduh sebagai Markdown (.md)">Unduh .md</button>
-          </div>
-        </div>
-      )}
     </nav>
     <header class="ocr-reader__header">
       <h1 id="ocr-top">{readHeading}: {book.title}</h1>
@@ -194,29 +173,72 @@ const ocrDescription = document && plainText
         </button>
       </section>
     ) : (
-      <>
-        <div class="ocr-progress" data-progress data-title={book.title}>
-          <nav class="ocr-progress__bar" aria-label="Posisi membaca">
-            <ol class="ocr-progress__chain" data-progress-chain></ol>
-            <span class="ocr-progress__percent" data-progress-percent aria-hidden="true">0%</span>
-            <span class="ocr-progress__line" data-progress-line aria-hidden="true"></span>
-          </nav>
-        </div>
+      <div class={toc.length > 0 ? 'ocr-reader__body ocr-reader__body--toc' : 'ocr-reader__body'}>
         {toc.length > 0 && (
-          <details class="ocr-reader__toc">
-            <summary>Daftar isi</summary>
-            <ol>
-              {toc.map(item => (
-                <li style={`--toc-level: ${item.level}`}><a href={`#${item.id}`}>{item.text}</a></li>
-              ))}
-            </ol>
-          </details>
+          <aside class="ocr-reader__toc-rail" aria-label="Daftar isi">
+            <nav class="ocr-reader__toc" aria-labelledby="ocr-toc-title">
+              <h2 id="ocr-toc-title">Daftar isi</h2>
+              <ol>
+                {toc.map(item => (
+                  <li style={`--toc-level: ${item.level}`}><a href={`#${item.id}`}>{item.text}</a></li>
+                ))}
+              </ol>
+            </nav>
+          </aside>
         )}
-        <article class="ocr-reader__content" set:html={contentHtml} />
-        <button class="ocr-reader__top" type="button" aria-label="Kembali ke atas" data-scroll-top>
-          ↑ <span>Kembali ke atas</span>
-        </button>
-      </>
+        <section class="ocr-reader__text" aria-label="Isi buku">
+          {toc.length > 0 && (
+            <details class="ocr-reader__toc-mobile">
+              <summary>Daftar isi</summary>
+              <ol>
+                {toc.map(item => (
+                  <li style={`--toc-level: ${item.level}`}><a href={`#${item.id}`}>{item.text}</a></li>
+                ))}
+              </ol>
+            </details>
+          )}
+          <div class="ocr-progress" data-progress data-title={book.title}>
+            <nav class="ocr-progress__bar" aria-label="Posisi membaca">
+              <ol class="ocr-progress__chain" data-progress-chain></ol>
+              <span class="ocr-progress__percent" data-progress-percent aria-hidden="true">0%</span>
+              <span class="ocr-progress__line" data-progress-line aria-hidden="true"></span>
+            </nav>
+          </div>
+          <article class="ocr-reader__content" set:html={contentHtml} />
+          <button class="ocr-reader__top" type="button" aria-label="Kembali ke atas" data-scroll-top>
+            ↑ <span>Kembali ke atas</span>
+          </button>
+        </section>
+        <aside class="ocr-reader__appearance" aria-labelledby="ocr-appearance-title">
+          <h2 id="ocr-appearance-title">Tampilan</h2>
+          <div class="ocr-reader__appearance-group">
+            <span>Ukuran teks</span>
+            <div class="ocr-reader__segmented" role="group" aria-label="Ukuran teks" data-fontsize>
+              <button type="button" data-fontsize-down aria-label="A−, perkecil teks">A−</button>
+              <button type="button" data-fontsize-reset aria-label="100%, atur ulang ukuran teks" title="Atur ulang ukuran teks">100%</button>
+              <button type="button" data-fontsize-up aria-label="A+, perbesar teks">A+</button>
+            </div>
+          </div>
+          <div class="ocr-reader__appearance-group">
+            <span>Perataan</span>
+            <div class="ocr-reader__segmented" role="group" aria-label="Perataan teks" data-align>
+              <button type="button" data-align-value="left" aria-label="Rata kiri" title="Rata kiri" aria-pressed="true">
+                <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 9h9M3 13h14M3 17h9" /></svg>
+              </button>
+              <button type="button" data-align-value="justify" aria-label="Rata kiri-kanan" title="Rata kiri-kanan" aria-pressed="false">
+                <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 9h14M3 13h14M3 17h14" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="ocr-reader__appearance-group">
+            <span>Unduh teks</span>
+            <div class="ocr-reader__segmented" role="group" aria-label="Unduh teks" data-download data-title={book.title} data-authors={authorNames} data-format={requestedFormat} data-ocr={String(isOcr)}>
+              <button type="button" data-download-format="txt" title="Unduh sebagai teks biasa (.txt)">Unduh .txt</button>
+              <button type="button" data-download-format="md" title="Unduh sebagai Markdown (.md)">Unduh .md</button>
+            </div>
+          </div>
+        </aside>
+      </div>
     )}
   </div>
 </BaseLayout>
@@ -658,8 +680,28 @@ const ocrDescription = document && plainText
   }
   #ocr-top { scroll-margin-top: 4rem; }
   .ocr-reader {
+    width: 100%;
     max-width: 74ch;
     margin: 0 auto 2rem;
+  }
+  .ocr-reader__text { width: min(100%, 74ch); margin-inline: auto; }
+  .ocr-reader__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  .ocr-reader__toc-rail,
+  .ocr-reader__appearance { display: none; }
+  .ocr-reader__text { min-width: 0; }
+  .ocr-reader__appearance h2,
+  .ocr-reader__toc h2 { margin: 0 0 1rem; font-size: 1rem; font-weight: 700; }
+  .ocr-reader__appearance-group {
+    display: grid;
+    gap: 0.35rem;
+    margin-bottom: 1rem;
+    color: var(--muted-strong);
+    font-size: 0.875rem;
   }
   .ocr-reader__toolbar {
     display: flex;
@@ -672,13 +714,6 @@ const ocrDescription = document && plainText
     min-height: 2.75rem;
     display: inline-flex;
     align-items: center;
-  }
-  .ocr-reader__tools {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 0.75rem;
-    align-items: center;
-    margin-left: auto;
   }
   .ocr-reader__segmented {
     display: inline-flex;
@@ -745,20 +780,7 @@ const ocrDescription = document && plainText
     text-decoration: underline;
     text-underline-offset: 0.15em;
   }
-  .ocr-reader__toc {
-    margin: 1.5rem 0;
-    padding: 0.25rem 1.25rem;
-    background: var(--surface);
-    border: 1px solid var(--border-subtle);
-    border-radius: 4px;
-  }
-  .ocr-reader__toc summary {
-    min-height: 2.75rem;
-    display: flex;
-    align-items: center;
-    font-weight: 700;
-    cursor: pointer;
-  }
+  .ocr-reader__toc { margin: 0; }
   .ocr-pending {
     display: grid;
     gap: 1rem;
@@ -841,6 +863,7 @@ const ocrDescription = document && plainText
     overscroll-behavior: contain;
     list-style: none;
   }
+  .ocr-reader__toc-rail:empty { display: none; }
   .ocr-reader__toc li {
     padding-left: calc((var(--toc-level) - 1) * 1rem);
     line-height: 1.4;
@@ -974,5 +997,23 @@ const ocrDescription = document && plainText
     .ocr-reader__content {
       padding: 1rem;
     }
+  }
+  .ocr-reader__toc-mobile { display: block; margin: 0 0 1rem; padding: 0.25rem 1rem; background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 4px; }
+  .ocr-reader__toc-mobile summary { display: flex; align-items: center; min-height: 2.75rem; font-weight: 700; cursor: pointer; }
+  .ocr-reader__toc-mobile ol { max-height: 50vh; margin: 0.25rem 0 0.75rem; padding: 0; overflow-y: auto; list-style: none; }
+  .ocr-reader__toc-mobile li { padding-left: calc((var(--toc-level) - 1) * 1rem); }
+  .ocr-reader__toc-mobile a { display: inline-flex; align-items: center; min-height: 2.5rem; }
+  /* Wikipedia-inspired rails: TOC left, appearance right, text centered. */
+  @media (min-width: 1360px) {
+    .ocr-reader { max-width: min(100%, 128ch); }
+    .ocr-reader__body { grid-template-columns: minmax(0, 74ch) minmax(10rem, 1fr); gap: 1rem; }
+    .ocr-reader__body--toc { grid-template-columns: minmax(10rem, 1fr) minmax(0, 74ch) minmax(10rem, 1fr); }
+    .ocr-reader__toc-rail,
+    .ocr-reader__appearance { position: sticky; top: 1rem; display: block; max-height: calc(100vh - 2rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+    .ocr-reader__text { width: 100%; }
+    .ocr-reader__toc ol { max-height: calc(100vh - 4rem); margin: 0; padding: 0; }
+    .ocr-reader__toc li { font-size: 0.875rem; }
+    .ocr-reader__toc li a { padding-block: 0.4rem; }
+    .ocr-reader__toc-mobile { display: none; }
   }
 </style>

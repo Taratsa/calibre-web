@@ -1795,9 +1795,13 @@ Two live search systems (plus the legacy advanced-search form):
   503. Text is extracted on the first status/page request, so a newly added EPUB is linked and readable at once; only
   the sitemap needs `./build-frontend.sh` to list it in `ocr-ready.json`. The reader notice and "0.0 detik" meta
   are shown for PDFs only
+- EPUB reader extraction preserves sanitized `id` attributes (needed for in-page footnote references/backlinks like
+  `href="#fn15"` / `id="fn15"`). Bump `EPUB_EXTRACT_VERSION` in `rust/backend/src/ocr_status.rs` if extraction or sanitization
+  changes: cached EPUB HTML is keyed by this version and otherwise won't be regenerated.
 - Reader text spacing (`pages/read/[id]/ocr/[format].astro`): Tailwind's reset zeroes `p` margins, so
   `.ocr-reader__content p` sets `margin: 0 0 0.9em` (about 15 px gap). `.ocr-footnotes p` has its own tighter margin
   (0.35rem) with higher specificity and is unaffected; do not remove the `p` rule or the text runs together
+  at desktop widths where the app shell leaves room (TOC left from 1360 px when headings exist, appearance right; three columns at 1720 px), with the text column fixed at 74ch. Rails are sticky and independently scroll if tall. On smaller widths the TOC is a disclosure above the text; appearance controls remain hidden rather than adding a second mobile toolbar.
 - Reader settings on the same page, kept in `localStorage` and applied by an inline `<head>` script before first paint
   (no flash): text size `ocr-font-scale` (6 steps, 85-175%) and text alignment `ocr-text-align`. Alignment is a
   two-button toggle (icons, `aria-pressed`): left (default, stores nothing) or justify, which sets
@@ -1840,6 +1844,7 @@ Two live search systems (plus the legacy advanced-search form):
   server's page limit (`PDF_TOO_LARGE`, default `MAX_PDF_PAGES` 2000: 17326 has 3,053 pages, 17813 has 2,595). Raise
   that limit on the server (a RAGFlow deployment at `TURBOOCR_URL`) before retrying those two. Queue work through
   `POST /api/read/<id>/ocr/<fmt>` (cap 5 pending), never many at once: the server is the bottleneck
+- **TurboOCR `feat/pp-doclayout-v4` compatibility checked 2026-12-04**: the running server advertises GPU/layout/tables/autorotate, and the branch keeps the same `/ocr/stream` NDJSON protocol (`meta`/`page`/`page_error`/`error`/`end`), page fields, `blocks` `{class, content, order_index, bounding_box}` and the same 25 class labels. Our Rust parser therefore remains wire-compatible. Not tested on that feature branch's actual candidate image with a real PDF. Its V4 model/decoder is claimed as default; output differences/quality still need corpus validation before switching the server image.
 - The Flask viewer shells (`/read/<id>/<fmt>` -> epub.js/pdf.js/etc.) send `X-Robots-Tag: noindex`
   (`add_security_headers` in `cps/web.py`); do not also `Disallow` them in robots.txt or crawlers never see it
 
