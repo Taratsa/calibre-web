@@ -1728,7 +1728,7 @@ Two live search systems (plus the legacy advanced-search form):
 #### Book Pages
 - `url`, `name`, `author` (Person array), `image`, `inLanguage`
 - `description`, `isbn`, `datePublished`, `publisher`
-- `bookFormat` (EBook/Book), `aggregateRating`
+- `bookFormat` (always `EBook` when the book has a file: Google rejects `Book`, which is not a schema.org BookFormatType), `aggregateRating`
 - `inLanguage` and `og:locale` come from Calibre's ISO 639-2 codes (`ind`) mapped to ISO 639-1 / locale
   (`id`, `id_ID`) by `languageTag()` / `ogLocale()` in `frontend/src/data/index.ts`. Add new languages to
   `ISO_639_1` there. `BookLayout` passes the locale to `BaseLayout`, which emits the only `og:locale`
@@ -1893,6 +1893,19 @@ Two live search systems (plus the legacy advanced-search form):
   (see "Cloudflare caching")
 - `Vary: Accept, Accept-Encoding`
 - WebP served to supporting browsers via `?fm=webp` or `Accept` header
+- **Cover WebP quality is explicit** (`WEBP_QUALITY` = 80 in `rust/backend/src/thumbnail_job.rs`; every writer goes through
+  `thumbnail_job::convert_webp`/`write_thumbnail`: thumbnails, `cover.webp` on upload and on demand). ImageMagick's
+  default quality wrote files about 1.7x the size of q75 on 40 real covers (1.5x for quality-88 JPEG sources, 2.7x for
+  quality-100 ones; production thumbnails had a median of 36 KB at ~353x510). The on-demand original used a LOSSLESS
+  encoder (`image`'s `new_lossless`), the library's `cover.webp` files (13.5k, 4.3 GB, median 154 KB) are the result. Only
+  NEW files use q80: existing cache and `cover.webp` files are untouched until deleted, so regenerate on purpose (delete the
+  `cover_<id>_r*.webp` and `cover.webp` you want redone; `library/` is never touched by agents, ask first). Placeholder
+  cards stay lossless (flat colour, median 4.9 KB).
+- **AVIF was benchmarked and NOT adopted (2026-12-04)**: 150 covers, Pillow 12.3, SSIM on luma. At the same SSIM AVIF is
+  about 0% (sm 255h), +1% (md 510h) and -7% (lg 1020h) the bytes of WebP q75, with 2-8x the encode time (31/50/88 ms vs
+  4/12/39 ms) and 1.5-2x the decode time; matching WebP's size needs AVIF q40-50, which lowers SSIM (p10 0.89-0.93 vs 0.96).
+  Revisit only for `lg`/the full cover, with `Accept: image/avif` negotiation and its own cache. Not measured: a
+  perceptual metric (SSIMULACRA2), page load on throttled networks.
 - **The nightly "Generate Cover Thumbnails" task was the busiest thing in the app** (found 2026-11-28 by sampling threads: the
   Flask web thread used 2% of a core, the task worker `Thread-4` 85% for ~5 minutes at 04:00 UTC, while it generated 7 files
   for 13,159 books). Cause: `thumbnail` (44,030 rows) had no index, and the task runs about four lookups per book

@@ -406,32 +406,7 @@ fn generate_thumbnail(
 }
 
 fn convert_webp_cached(source: &FsPath, target: &FsPath) -> Result<(), String> {
-    use image::codecs::webp::WebPEncoder;
-    use image::{ExtendedColorType, ImageReader};
-    let image = ImageReader::open(source)
-        .map_err(|error| error.to_string())?
-        .decode()
-        .map_err(|error| error.to_string())?
-        .to_rgb8();
-    let temporary = target.with_extension(format!("webp.{}.tmp", std::process::id()));
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let mut bytes = Vec::new();
-    WebPEncoder::new_lossless(&mut bytes)
-        .encode(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            ExtendedColorType::Rgb8,
-        )
-        .map_err(|error| error.to_string())?;
-    std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
-    if let Err(error) = std::fs::rename(&temporary, target) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    Ok(())
+    crate::thumbnail_job::convert_webp(source, target)
 }
 
 fn placeholder_response(data: Vec<u8>, fmt: &str, route: CoverRoute, method: &Method) -> Response {

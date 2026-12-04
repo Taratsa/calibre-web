@@ -368,15 +368,8 @@ fn write_cover(
     // The nightly Flask task also leaves a `cover.webp` in the folder (`create_original_cover_webp`); writing it here
     // means the folder is complete without waiting for that task.
     let webp = folder.join("cover.webp");
-    let ok = std::process::Command::new("convert")
-        .arg(&target)
-        .args(["-colorspace", "sRGB"])
-        .arg(&webp)
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !ok {
-        tracing::warn!("cannot write {}: convert failed", webp.display());
+    if let Err(error) = crate::thumbnail_job::convert_webp(&target, &webp) {
+        tracing::warn!("cannot write {}: {error}", webp.display());
     }
     true
 }
