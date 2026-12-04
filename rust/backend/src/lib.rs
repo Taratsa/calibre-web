@@ -191,7 +191,8 @@ impl AppState {
 
     /// The process-wide job queue; the first call starts its worker on the current runtime.
     pub fn queue(&self) -> &jobs::Queue {
-        self.queue.get_or_init(jobs::Queue::start)
+        self.queue
+            .get_or_init(|| jobs::Queue::start_persistent(self.app_db.clone()))
     }
 
     pub async fn settings(&self) -> Result<Arc<Settings>, String> {

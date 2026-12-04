@@ -3,23 +3,20 @@
 //! It keeps Flask's semantics because the `/tasks` page, the cancel button and every task's own code depend on them:
 //! one worker runs tasks one at a time in the order they were added; a task has a status (`Waiting` 0, `Fail` 1, `Started` 2,
 //! `Success` 3, `Ended` 4, `Cancelled` 5), a progress fraction, a message and an error; a `hidden` task is listed while it
-//! waits and runs and then forgotten; a finished task stays listed, and only the newest [`RETAIN_DEAD`] of those are kept;
-//! cancelling a WAITING task marks it `Cancelled` and it never starts, cancelling a RUNNING cancellable task marks it
+//! waits and runs and then forgotten; visible finished tasks are kept in SQLite across restarts.
+//! Cancelling a waiting task marks it `Cancelled`; cancelling a running cancellable task marks it
 //! `Ended` at once and raises the flag the task polls with [`Ctx::cancelled`].
 //!
-//! Tasks are blocking (SQLite, image decoding, files), so each one runs on `spawn_blocking`. A task that panics fails with
-//! the panic text instead of taking the worker down. Nothing is persisted: every job this is meant for is idempotent and
-//! re-runnable (cover thumbnails, the metadata backup, the OCR cache, the corpus rebuild), so a restart that drops the queue
-//! costs a re-run, not data.
+//! Tasks run on `spawn_blocking`. A restart does not resume jobs.
 
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
-/// Finished tasks kept in the list (Flask's `TASK_CLEANUP_TRIGGER`).
-pub const RETAIN_DEAD: usize = 20;
+use rusqlite::{Connection, params};
 
 /// Flask's `STAT_*` numbers, which `plain_tasks_rows.html` and the cancel rule read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +100,7 @@ impl Ctx {
     /// `task.self_cleanup = True`: a run that found nothing to do should not clutter the list.
     pub fn forget_when_done(&self) {
         self.shared.with(self.num, |record| record.hidden = true);
+        self.shared.persist(self.num);
     }
 }
 
@@ -149,6 +147,9 @@ impl std::ops::DerefMut for Record {
 struct Shared {
     records: Mutex<Vec<Record>>,
     next: AtomicU64,
+    database: Option<PathBuf>,
+    persistence_failed: AtomicBool,
+    persistence: Mutex<()>,
 }
 
 impl Shared {
@@ -160,24 +161,117 @@ impl Shared {
             .map(change)
     }
 
-    /// Drop hidden tasks that are done and keep the newest [`RETAIN_DEAD`] dead ones (`cleanup_tasks`).
+    /// Drop hidden tasks once they are done; visible history has no automatic retention limit.
     fn clean(&self) {
-        let mut records = self.records.lock().expect("task list lock");
-        records.retain(|record| !(record.hidden && record.stat.dead()));
-        let dead: Vec<u64> = {
-            let mut dead: Vec<(DateTime<Utc>, u64)> = records
-                .iter()
-                .filter(|record| record.stat.dead())
-                .map(|record| (record.ended.unwrap_or(record.added), record.num))
-                .collect();
-            dead.sort();
-            dead.into_iter().map(|(_, num)| num).collect()
-        };
-        if dead.len() > RETAIN_DEAD {
-            let drop: Vec<u64> = dead[..dead.len() - RETAIN_DEAD].to_vec();
-            records.retain(|record| !drop.contains(&record.num));
+        self.records
+            .lock()
+            .expect("task list lock")
+            .retain(|record| !(record.hidden && record.stat.dead()));
+    }
+
+    fn persist(&self, num: u64) {
+        let Some(path) = &self.database else { return };
+        // Serialize snapshot creation and writes, so a later cancellation/completion cannot be overwritten
+        // by an older snapshot. The task-list lock is released before any SQLite operations.
+        let _guard = self.persistence.lock().expect("task persistence lock");
+        if self.persistence_failed.load(Ordering::SeqCst) { return; }
+        let view = self.with(num, |record| record.view.clone());
+        if let Some(view) = view {
+            let result = if view.hidden {
+                Connection::open(path).and_then(|db| db.execute("DELETE FROM task_history WHERE id = ?1", [view.num as i64]).map(|_| ()))
+            } else {
+                save_view(path, &view)
+            };
+            if let Err(error) = result {
+                tracing::error!(%error, task = num, "could not persist task history");
+            }
         }
     }
+
+    fn allocate(&self) -> u64 {
+        let _guard = self.persistence.lock().expect("task persistence lock");
+        let num = self.next.fetch_add(1, Ordering::SeqCst);
+        if let Some(path) = &self.database {
+            let result = Connection::open(path).and_then(|db| {
+                db.execute(
+                    "UPDATE task_history_sequence SET next_id = ?1 WHERE id = 1",
+                    [(num + 1) as i64],
+                )
+            });
+            if let Err(error) = result {
+                tracing::error!(%error, "could not reserve task ID");
+                self.persistence_failed.store(true, Ordering::SeqCst);
+            }
+        }
+        num
+    }
+}
+
+fn init_history(path: &Path) -> rusqlite::Result<(Vec<Record>, u64)> {
+    let db = Connection::open(path)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS task_history (id INTEGER PRIMARY KEY, user TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL, status INTEGER NOT NULL, progress REAL NOT NULL, error TEXT, added TEXT NOT NULL, started TEXT, ended TEXT, scheduled INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS task_history_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), next_id INTEGER NOT NULL);
+        INSERT OR IGNORE INTO task_history_sequence (id, next_id) VALUES (1, 1);")?;
+    db.execute("UPDATE task_history SET status = 1, error = 'Interrupted by backend restart', ended = ?1 WHERE status IN (0, 2)", [Utc::now().to_rfc3339()])?;
+    let next: i64 = db.query_row("SELECT max(next_id, coalesce((SELECT max(id) + 1 FROM task_history), 1)) FROM task_history_sequence WHERE id = 1", [], |row| row.get(0))?;
+    let mut statement = db.prepare("SELECT id, user, name, message, status, progress, error, added, started, ended, scheduled FROM task_history ORDER BY id")?;
+    let records = statement
+        .query_map([], |row| {
+            let date = |index| -> rusqlite::Result<Option<DateTime<Utc>>> {
+                let value: Option<String> = row.get(index)?;
+                value
+                    .map(|value| {
+                        DateTime::parse_from_rfc3339(&value)
+                            .map(|date| date.with_timezone(&Utc))
+                            .map_err(|error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    index,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(error),
+                                )
+                            })
+                    })
+                    .transpose()
+            };
+            let status: i64 = row.get(4)?;
+            let stat = match status {
+                1 => Stat::Fail,
+                3 => Stat::Success,
+                4 => Stat::Ended,
+                5 => Stat::Cancelled,
+                _ => return Err(rusqlite::Error::IntegralValueOutOfRange(4, status)),
+            };
+            Ok(Record {
+                view: TaskView {
+                    num: row.get::<_, i64>(0)? as u64,
+                    user: row.get(1)?,
+                    name: row.get(2)?,
+                    message: row.get(3)?,
+                    stat,
+                    progress: row.get(5)?,
+                    error: row.get(6)?,
+                    added: date(7)?.ok_or(rusqlite::Error::InvalidQuery)?,
+                    started: date(8)?,
+                    ended: date(9)?,
+                    hidden: false,
+                    cancellable: false,
+                    pausable: false,
+                    paused: false,
+                    pause_requested: false,
+                    scheduled: row.get(10)?,
+                },
+                cancel: Arc::new(AtomicBool::new(false)),
+                pause: Arc::new(AtomicBool::new(false)),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((records, next as u64))
+}
+
+fn save_view(path: &Path, view: &TaskView) -> rusqlite::Result<()> {
+    let db = Connection::open(path)?;
+    db.execute("INSERT INTO task_history (id, user, name, message, status, progress, error, added, started, ended, scheduled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(id) DO UPDATE SET user=excluded.user, name=excluded.name, message=excluded.message, status=excluded.status, progress=excluded.progress, error=excluded.error, added=excluded.added, started=excluded.started, ended=excluded.ended, scheduled=excluded.scheduled", params![view.num as i64, view.user, view.name, view.message, view.stat as i64, view.progress, view.error, view.added.to_rfc3339(), view.started.map(|v| v.to_rfc3339()), view.ended.map(|v| v.to_rfc3339()), view.scheduled])?;
+    Ok(())
 }
 
 struct Entry {
@@ -202,9 +296,31 @@ pub struct Queue {
 impl Queue {
     /// Start the worker on the current Tokio runtime.
     pub fn start() -> Self {
+        Self::start_inner(None)
+    }
+
+    /// Start a queue whose completed visible tasks are stored in the application database.
+    pub fn start_persistent(path: PathBuf) -> Self {
+        Self::start_inner(Some(path))
+    }
+
+    fn start_inner(database: Option<PathBuf>) -> Self {
+        let (database, records, next) = match database {
+            Some(path) => match init_history(&path) {
+                Ok((records, next)) => (Some(path), records, next),
+                Err(error) => {
+                    tracing::error!(%error, "could not load task history; persistence disabled for this queue");
+                    (None, Vec::new(), 1)
+                }
+            },
+            None => (None, Vec::new(), 1),
+        };
         let shared = Arc::new(Shared {
-            records: Mutex::new(Vec::new()),
-            next: AtomicU64::new(1),
+            records: Mutex::new(records),
+            next: AtomicU64::new(next),
+            database,
+            persistence_failed: AtomicBool::new(false),
+            persistence: Mutex::new(()),
         });
         let (sender, receiver) = mpsc::unbounded_channel();
         tokio::spawn(worker(shared.clone(), receiver, sender.downgrade()));
@@ -228,7 +344,7 @@ impl Queue {
         hidden: bool,
         scheduled: bool,
     ) -> u64 {
-        let num = self.shared.next.fetch_add(1, Ordering::SeqCst);
+        let num = self.shared.allocate();
         let cancel = Arc::new(AtomicBool::new(false));
         let pause = Arc::new(AtomicBool::new(false));
         let view = TaskView {
@@ -258,6 +374,7 @@ impl Queue {
                 cancel: cancel.clone(),
                 pause: pause.clone(),
             });
+        self.shared.persist(num);
         // The worker owns the receiver for the life of the process; a send only fails during shutdown.
         let _ = self.sender.send(Command::Run(Entry {
             num,
@@ -272,7 +389,7 @@ impl Queue {
     /// reports into it. It is listed as started at once and ends through [`Tracker::finish`]. Because it never occupies
     /// the single worker, a long wait cannot hold OCR, analysis or thumbnails back.
     pub fn track(&self, user: Option<&str>, name: &str) -> Tracker {
-        let num = self.shared.next.fetch_add(1, Ordering::SeqCst);
+        let num = self.shared.allocate();
         let now = Utc::now();
         let view = TaskView {
             num,
@@ -301,6 +418,7 @@ impl Queue {
                 cancel: Arc::new(AtomicBool::new(false)),
                 pause: Arc::new(AtomicBool::new(false)),
             });
+        self.shared.persist(num);
         Tracker {
             shared: self.shared.clone(),
             num,
@@ -335,6 +453,7 @@ impl Queue {
             record.pause_requested = false;
             std::mem::take(&mut record.paused)
         };
+        self.shared.persist(num);
         if was_paused {
             // The worker still holds the parked job; this lets it go (the dead task is skipped when it comes up).
             let _ = self.sender.send(Command::Resume(num));
@@ -418,6 +537,7 @@ impl Tracker {
                 }
             }
         });
+        self.shared.persist(self.num);
         self.shared.clean();
     }
 }
@@ -492,6 +612,7 @@ async fn worker(
             }
             Start::Go => {}
         }
+        shared.persist(num);
         let ctx = Ctx {
             shared: shared.clone(),
             num,
@@ -554,6 +675,7 @@ async fn worker(
                 }
             }
         });
+        shared.persist(num);
         shared.clean();
     }
 }
@@ -756,20 +878,96 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_newest_finished_tasks_are_kept() {
+    async fn all_finished_tasks_are_kept() {
         let queue = Queue::start();
+        const RETAIN_DEAD: usize = 20;
         let order = Arc::new(Mutex::new(Vec::new()));
         for _ in 0..(RETAIN_DEAD + 7) {
             queue.add(None, steps("job", &order, Ok(())), false);
         }
         until(&queue, |_| order.lock().unwrap().len() == RETAIN_DEAD + 7).await;
         until(&queue, |tasks| {
-            tasks.len() == RETAIN_DEAD && tasks.iter().all(|t| t.stat.dead())
+            tasks.len() == RETAIN_DEAD + 7 && tasks.iter().all(|t| t.stat.dead())
         })
         .await;
         let kept: Vec<u64> = queue.tasks().iter().map(|t| t.num).collect();
-        assert_eq!(kept.first(), Some(&8), "the oldest seven were dropped");
+        assert_eq!(kept.first(), Some(&1));
         assert_eq!(kept.last(), Some(&(RETAIN_DEAD as u64 + 7)));
+    }
+
+    #[tokio::test]
+    async fn persistent_history_survives_restart_and_preserves_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let queue = Queue::start_persistent(path.clone());
+        let tracker = queue.track(Some("alice"), "import");
+        tracker.message("failed to read");
+        tracker.progress(0.25);
+        tracker.finish(Err("disk full".into()));
+        let abandoned = queue.track(Some("bob"), "unfinished");
+        drop(abandoned);
+        drop(queue);
+
+        let restarted = Queue::start_persistent(path);
+        let tasks = restarted.tasks();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(
+            (tasks[0].num, tasks[0].user.as_str(), tasks[0].name.as_str()),
+            (1, "alice", "import")
+        );
+        assert_eq!(
+            (
+                tasks[0].stat,
+                tasks[0].message.as_str(),
+                tasks[0].error.as_deref()
+            ),
+            (Stat::Fail, "failed to read", Some("disk full"))
+        );
+        assert!(tasks[0].started.is_some() && tasks[0].ended.is_some());
+        assert_eq!((tasks[1].num, tasks[1].user.as_str(), tasks[1].stat), (2, "bob", Stat::Fail));
+        assert_eq!(tasks[1].error.as_deref(), Some("Interrupted by backend restart"));
+        assert!(tasks[1].ended.is_some());
+        assert!(!restarted.cancel(1));
+        let next = restarted.track(None, "next");
+        assert_eq!(next.num, 3);
+        next.finish(Ok(()));
+    }
+
+    #[tokio::test]
+    async fn persistent_waiting_cancellation_is_not_executed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let queue = Queue::start_persistent(path.clone());
+        let release = Arc::new(AtomicBool::new(false));
+        queue.add(
+            None,
+            Waits {
+                release: release.clone(),
+                saw_cancel: Arc::new(AtomicBool::new(false)),
+            },
+            false,
+        );
+        until(&queue, |tasks| tasks[0].stat == Stat::Started).await;
+        let waiting = queue.add(
+            Some("alice"),
+            Waits {
+                release: release.clone(),
+                saw_cancel: Arc::new(AtomicBool::new(false)),
+            },
+            false,
+        );
+        assert!(queue.cancel(waiting));
+        let restarted = Queue::start_persistent(path);
+        let tasks = restarted.tasks();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(
+            (tasks[1].num, tasks[1].stat, tasks[1].user.as_str()),
+            (waiting, Stat::Cancelled, "alice")
+        );
+        assert_eq!(tasks[0].stat, Stat::Fail);
+        assert!(tasks[1].started.is_none());
+        assert!(!restarted.cancel(waiting));
+        release.store(true, Ordering::SeqCst);
     }
 
     #[tokio::test]
