@@ -226,7 +226,7 @@ img { max-width: 100%; height: auto; display: block; }
 }
 .sidebar .brand { padding: 0.25rem 0.5rem; }
 .sidebar form { margin: 0; }
-.side-search__modes { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem; margin-top: 0.4rem; }
+.side-search__modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.35rem; margin-top: 0.4rem; }
 .side-search__mode {
   min-height: 36px;
   padding: 0 0.5rem;

@@ -101,6 +101,7 @@ pub mod upload_admin;
 pub mod userrules;
 pub mod users_admin;
 pub mod users_db;
+pub mod video_index;
 pub mod viewconfig;
 pub mod webhook_check;
 pub mod webhook_upload;

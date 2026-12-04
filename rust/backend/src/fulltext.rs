@@ -76,6 +76,79 @@ pub fn create_table_sql() -> String {
          min_infix_len='2' index_exact_words='1'"
     )
 }
+/// The independent video index: do not reuse `text_chunks` or its book-only id and count assumptions.
+pub const VIDEO_TABLE: &str = "video_chunks";
+pub const VIDEO_CHUNK_CHARS: usize = 900;
+pub const VIDEO_STRIDE: i64 = 100_000;
+pub const VIDEO_KIND_STRIDE: i64 = 50_000;
+pub const VIDEO_TRANSCRIPT_STRIDE: i64 = 10_000;
+
+/// Stable document id: `video_key * VIDEO_STRIDE + kind * VIDEO_KIND_STRIDE + sequence`.
+/// Titles use kind 0; transcript paragraphs use kind 1 and store the start timestamp in `ts`.
+pub fn video_chunk_id(video_key: i64, kind: i64, sequence: usize) -> Option<i64> {
+    if video_key <= 0 || !(0..=1).contains(&kind) || sequence >= VIDEO_TRANSCRIPT_STRIDE as usize {
+        return None;
+    }
+    video_key
+        .checked_mul(VIDEO_STRIDE)?
+        .checked_add(kind.checked_mul(VIDEO_KIND_STRIDE)?)?
+        .checked_add(i64::try_from(sequence).ok()?)
+}
+
+pub fn create_video_table_sql() -> String {
+    format!(
+        "create table if not exists {VIDEO_TABLE}(body text, video_id string, video_key bigint, kind integer, ts integer, seq integer) \
+         min_infix_len='2' index_exact_words='1'"
+    )
+}
+
+/// Split a transcript paragraph into contiguous UTF-8 slices of at most `size` Unicode characters.
+pub fn chunk_video_text(text: &str, size: usize) -> Vec<&str> {
+    if text.is_empty() || size == 0 {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut length = 0;
+    for (index, character) in text.char_indices() {
+        length += 1;
+        if length == size {
+            let end = index + character.len_utf8();
+            chunks.push(&text[start..end]);
+            start = end;
+            length = 0;
+        }
+    }
+    if start < text.len() {
+        chunks.push(&text[start..]);
+    }
+    chunks
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    #[test]
+    fn video_ids_do_not_overlap_title_and_transcript_ranges() {
+        assert_eq!(video_chunk_id(1, 0, 0), Some(100_000));
+        assert_eq!(video_chunk_id(1, 1, 0), Some(150_000));
+        assert_eq!(video_chunk_id(1, 1, 9999), Some(159_999));
+        assert_eq!(video_chunk_id(0, 0, 0), None);
+        assert_eq!(video_chunk_id(1, 1, 10_000), None);
+        assert_eq!(
+            create_video_table_sql(),
+            "create table if not exists video_chunks(body text, video_id string, video_key bigint, kind integer, ts integer, seq integer) min_infix_len='2' index_exact_words='1'"
+        );
+    }
+
+    #[test]
+    fn video_text_chunks_preserve_unicode_and_content() {
+        assert_eq!(chunk_video_text("é中a", 2), ["é中", "a"]);
+        assert!(chunk_video_text("", 900).is_empty());
+        assert!(chunk_video_text("x", 0).is_empty());
+    }
+}
 
 #[cfg(test)]
 mod tests {

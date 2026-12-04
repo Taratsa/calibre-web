@@ -48,7 +48,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
 }
 
-/// The one rebuild in flight (the process is a single service, as Flask's worker queue was).
 pub struct Progress {
     running: AtomicBool,
     done: AtomicUsize,
@@ -218,15 +217,32 @@ async fn run(
     PROGRESS.removed.store(0, Ordering::Relaxed);
     PROGRESS.total.store(0, Ordering::Relaxed);
     PROGRESS.set_message("Starting");
-    let task_id = uuid::Uuid::new_v4().to_string();
+    let task = state.queue().track(Some(&admin.name), "Full-text Index");
     let progress = PROGRESS.clone();
+    let data = crate::video_index::data_directory();
     tokio::spawn(async move {
-        rebuild(state, manticore, progress.clone()).await;
+        let result = async {
+            rebuild(state, manticore.clone(), progress.clone()).await?;
+            let (videos, passages) = rebuild_videos(manticore, data, progress.clone()).await?;
+            Ok::<_, String>((videos, passages))
+        }
+        .await;
+        match result {
+            Ok((videos, passages)) => {
+                task.message(format!(
+                    "Indexed video search: {videos} videos, {passages} passages"
+                ));
+                task.finish(Ok(()));
+            }
+            Err(error) => {
+                progress.set_message(format!("Full-text index failed: {error}"));
+                task.finish(Err(error));
+            }
+        }
         progress.running.store(false, Ordering::Relaxed);
     });
-    tracing::info!("full-text rebuild queued (task {task_id})");
     json(
-        serde_json::json!({"success": true, "message": "Full-text index queued", "task_id": task_id}),
+        serde_json::json!({"success": true, "message": "Full-text index queued"}),
         StatusCode::OK,
     )
 }
@@ -250,13 +266,17 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
 
 /// Index every cached format, then drop the books that have left the library.
 #[tracing::instrument(level = "debug", skip(state, manticore, progress))]
-async fn rebuild(state: Arc<AppState>, manticore: Arc<Manticore>, progress: Arc<Progress>) {
+async fn rebuild(
+    state: Arc<AppState>,
+    manticore: Arc<Manticore>,
+    progress: Arc<Progress>,
+) -> Result<(), String> {
     let settings = match state.settings().await {
         Ok(settings) => (*settings).clone(),
         Err(error) => {
             tracing::error!("full-text rebuild: settings unavailable: {error}");
             progress.set_message(format!("Settings unavailable: {error}"));
-            return;
+            return Err(error);
         }
     };
     let metadata_db = settings.metadata_db();
@@ -266,18 +286,18 @@ async fn rebuild(state: Arc<AppState>, manticore: Arc<Manticore>, progress: Arc<
         Ok(Err(error)) => {
             tracing::error!("full-text rebuild: cannot read the catalogue: {error}");
             progress.set_message(format!("Catalogue unavailable: {error}"));
-            return;
+            return Err(error.to_string());
         }
         Err(error) => {
             progress.set_message(format!("Catalogue task failed: {error}"));
-            return;
+            return Err(error.to_string());
         }
     };
     progress.total.store(rows.len(), Ordering::Relaxed);
     if let Err(error) = manticore.ensure_table().await {
         tracing::error!("full-text rebuild: {error}");
         progress.set_message(format!("Manticore unavailable: {error}"));
-        return;
+        return Err(error.to_string());
     }
     let library = settings.book_path().to_path_buf();
     let cache = state.ocr_cache_directory.clone();
@@ -317,7 +337,6 @@ async fn rebuild(state: Arc<AppState>, manticore: Arc<Manticore>, progress: Arc<
     .count()
     .await;
     let _ = writes;
-    // A book that has left the library keeps its chunks until a rebuild notices: remove it now.
     let in_library: std::collections::HashSet<i64> = rows.iter().map(|row| row.book).collect();
     let mut stale: Vec<i64> = manticore
         .indexed_book_ids()
@@ -339,6 +358,32 @@ async fn rebuild(state: Arc<AppState>, manticore: Arc<Manticore>, progress: Arc<
     );
     tracing::info!("{message}");
     progress.set_message(message);
+    Ok(())
+}
+
+async fn rebuild_videos(
+    manticore: Arc<Manticore>,
+    data_directory: std::path::PathBuf,
+    progress: Arc<Progress>,
+) -> Result<(usize, usize), String> {
+    let source = tokio::task::spawn_blocking(move || crate::video_index::load(&data_directory))
+        .await
+        .map_err(|error| error.to_string())??;
+    progress.set_message(format!(
+        "Indexing {} video titles and subtitles",
+        source.len()
+    ));
+    progress.total.store(source.len(), Ordering::Relaxed);
+    progress.done.store(0, Ordering::Relaxed);
+    let (videos, passages) = manticore
+        .rebuild_videos(&source)
+        .await
+        .map_err(|error| error.to_string())?;
+    progress.done.store(videos, Ordering::Relaxed);
+    progress.set_message(format!(
+        "Video index complete: {videos} videos, {passages} passages"
+    ));
+    Ok((videos, passages))
 }
 
 // --------------------------------------------------------------------------- the Flask -> Rust push

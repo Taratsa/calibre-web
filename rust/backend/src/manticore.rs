@@ -38,6 +38,7 @@ pub struct Manticore {
     base: String,
     client: reqwest::Client,
     table_ready: AtomicBool,
+    video_table_ready: AtomicBool,
     /// One lock per book: two writers replacing the same book must not interleave their delete and insert, while
     /// different books are written in parallel (the full reindex does exactly that).
     book_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
@@ -62,10 +63,10 @@ impl Manticore {
             base,
             client,
             table_ready: AtomicBool::new(false),
+            video_table_ready: AtomicBool::new(false),
             book_locks: Mutex::new(HashMap::new()),
         }))
     }
-
     fn book_lock(&self, book_id: i64) -> Arc<tokio::sync::Mutex<()>> {
         self.book_locks
             .lock()
@@ -74,7 +75,6 @@ impl Manticore {
             .or_default()
             .clone()
     }
-
     /// One SQL statement; returns its rows. `total` is unused here (the reindex counts locally).
     async fn sql(
         &self,
@@ -135,11 +135,14 @@ impl Manticore {
             .json()
             .await
             .map_err(|error| FulltextError(error.to_string()))?;
-        // `errors` is a list of per-document errors; an empty list is success.
-        let failed = payload
-            .get("errors")
-            .and_then(|value| value.as_array())
-            .is_some_and(|errors| !errors.is_empty());
+        // Manticore versions report per-document errors either as a boolean or as a non-empty list.
+        let failed = payload.get("errors").is_some_and(|value| {
+            value.as_bool() == Some(true)
+                || value.as_array().is_some_and(|errors| !errors.is_empty())
+        }) || payload
+            .get("error")
+            .and_then(|value| value.as_str())
+            .is_some_and(|error| !error.is_empty());
         if failed {
             return unavailable(payload.to_string().chars().take(300).collect::<String>());
         }
@@ -154,6 +157,68 @@ impl Manticore {
             .await?;
         self.table_ready.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    pub async fn ensure_video_table(&self) -> Result<(), FulltextError> {
+        if self.video_table_ready.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.sql(&fulltext::create_video_table_sql(), QUERY_TIMEOUT)
+            .await?;
+        self.video_table_ready.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Rebuild the independent derived video table wholesale; its source is the checked-in catalogue/transcripts.
+    pub async fn rebuild_videos(
+        &self,
+        records: &[crate::video_index::VideoRecord],
+    ) -> Result<(usize, usize), FulltextError> {
+        self.ensure_video_table().await?;
+        self.sql(
+            &format!("truncate table {}", fulltext::VIDEO_TABLE),
+            WRITE_TIMEOUT,
+        )
+        .await?;
+        let mut batch = Vec::with_capacity(BULK_DOCUMENTS);
+        let mut passages = 0;
+        for record in records {
+            let (video_id, video_key, title, transcript) = (
+                &record.id,
+                &record.key,
+                record.title.as_str(),
+                &record.transcript,
+            );
+            let mut sequence = [0_usize; 2];
+            for (kind, text, timestamp) in std::iter::once((0_usize, title, 0_i64)).chain(
+                transcript
+                    .iter()
+                    .map(|(ts, text)| (1_usize, text.as_str(), *ts)),
+            ) {
+                for body in fulltext::chunk_video_text(text, fulltext::VIDEO_CHUNK_CHARS) {
+                    let seq = sequence[kind];
+                    let id = fulltext::video_chunk_id(*video_key, kind as i64, seq).ok_or_else(
+                        || FulltextError(format!("video {video_id} has too many passages")),
+                    )?;
+                    batch.push(
+                        serde_json::json!({"insert": {"index": fulltext::VIDEO_TABLE, "id": id,
+                        "doc": {"body": body, "video_id": video_id, "video_key": video_key,
+                                "kind": kind, "ts": timestamp, "seq": seq}}})
+                        .to_string(),
+                    );
+                    sequence[kind] += 1;
+                    passages += 1;
+                    if batch.len() == BULK_DOCUMENTS {
+                        self.bulk(&batch).await?;
+                        batch.clear();
+                    }
+                }
+            }
+        }
+        if !batch.is_empty() {
+            self.bulk(&batch).await?;
+        }
+        Ok((records.len(), passages))
     }
 
     async fn delete_range(&self, low: i64, high: i64) -> Result<(), FulltextError> {

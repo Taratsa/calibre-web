@@ -363,6 +363,36 @@ Two live search systems (plus the legacy advanced-search form):
   word "buruh" does not match "perburuhan"; use fuzzy or a longer word); snippets are plain chunks, not page-accurate
   anchors (the reader has no passage anchors, so a hit opens the book's text page)
 
+### Video and subtitle search (`/search/video/`, 2026-12-04, written: deploy pending)
+- Third tab "Video & subtitle" in `SearchTabs.astro`; page `pages/search/video.astro` (SSR, `noindex`, 503 + `no-store`
+  when Manticore is down), query code `frontend/src/utils/video-fulltext.ts` (same `matchExpression()` and
+  exact-then-`fuzzy=1, distance=1` rules as the book search). One result per video (`group by video_key within group
+  order by weight() desc, kind asc`), best passage, highlighted snippet; a subtitle hit links to the watch URL at
+  `?t=<seconds>s`, a title hit says so. Counts are `count(distinct video_key)`, 20 per page, 25 pages max
+- A SEPARATE Manticore table `video_chunks(body, video_id, video_key, kind, ts, seq)` (same `min_infix_len=2,
+  index_exact_words=1` options), because `text_chunks`' id scheme, `searchableBooks()` and `lastChunks()` assume every
+  row is a book. id = `key*100_000 + kind*50_000 + seq` (`fulltext::video_chunk_id`); `kind` 0 = title, 1 = subtitle
+  line; `key` is 1-based over the video ids sorted ascending; one document per subtitle line (max 710 characters seen),
+  longer text is cut at 900 characters
+- Source is the read-only mounted seed data (`frontend/src/data/wordpress-videos.json` +
+  `video-transcripts/<id>.json`, directory from `VIDEO_DATA_DIR`, else the parent of `BOOK_SLUGS_PATH`), read by
+  `rust/backend/src/video_index.rs` and STRICT: a malformed catalogue or transcript file fails the run instead of
+  indexing less. The index is rebuilt wholesale (`truncate` + bulk insert, ~13 s for 3,702 videos / 90,026 passages
+  on a scratch Manticore) by the admin button "Rebuild Full-Text Index Now" (`POST /fulltext/run`, after the books),
+  as the same visible "Full-text Index" task. It does NOT follow a reseed by itself: run the button after new
+  transcripts or videos. Until the first run the table does not exist and `/search/video/` answers 503
+- Checked 2026-12-04 on a scratch Manticore 32.1.3 (`cargo test --release --test video_index_live -- --ignored` with
+  `MANTICORE_URL`/`VIDEO_DATA_DIR`) and a throwaway Astro image: 302 videos for "reformasi", 20 results per page, no
+  horizontal overflow at 390 and 1365 px. NOT checked on production
+
+### `/tasks` history
+- Visible tasks are stored in `app.db` (`task_history`, `task_history_sequence`; created by the backend at start-up) on
+  create, start and finish, so the list survives a restart. A task that was waiting or running at a restart is marked
+  failed with "Interrupted by backend restart" and is NEVER re-run. Hidden (`forget_when_done`) tasks are deleted.
+  There is NO retention limit: every row loads into memory at start-up and renders on `/tasks`, so the list grows
+  without bound. Add paging or a cap when it gets long. If the history cannot be loaded or an ID cannot be reserved,
+  the queue falls back to memory only (logged)
+
 ## Static Files Location
 | Path | Location | Served By |
 |------|----------|-----------|

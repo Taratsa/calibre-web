@@ -1,8 +1,8 @@
 ---
-// The two search modes side by side. Each tab carries the current query, so switching mode re-runs the same words
-// in the other one ("reforma agraria" in the catalog becomes "reforma agraria" inside the books).
+// The search modes sit side by side. Each tab carries the current query, so switching mode re-runs the same words
+// in the other index.
 export interface Props {
-  active: 'catalog' | 'text';
+  active: 'catalog' | 'text' | 'video';
   q?: string;
 }
 
@@ -11,7 +11,9 @@ const query = q ? `?q=${encodeURIComponent(q)}` : '';
 const tabs = [
   { key: 'catalog', label: 'Katalog', hint: 'judul, penulis, kategori', href: `/search/${query}` },
   { key: 'text', label: 'Di dalam teks', hint: 'isi buku', href: `/search/text/${query}` },
+  { key: 'video', label: 'Video & subtitle', hint: 'video dan subtitel', href: `/search/video/${query}` },
 ] as const;
+
 ---
 
 <nav class="search-tabs" aria-label="Jenis pencarian">
@@ -27,8 +29,10 @@ const tabs = [
   .search-tabs { display: flex; gap: 0.25rem; margin: 0 0 1.25rem; border-bottom: 1px solid var(--border-subtle); }
   .search-tabs a {
     display: flex;
+    flex: 1;
     flex-direction: column;
     justify-content: center;
+    min-width: 0;
     min-height: 48px;
     padding: 0.35rem 0.9rem;
     margin-bottom: -1px;
@@ -39,7 +43,7 @@ const tabs = [
   .search-tabs a:hover { color: var(--fg); }
   .search-tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 4px; }
   .search-tabs a[aria-current='page'] { color: var(--fg); border-bottom-color: var(--fg); }
-  .search-tabs__label { font-size: 0.95rem; font-weight: 600; line-height: 1.2; }
+  .search-tabs__label { font-size: 0.9rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
   .search-tabs__hint { font-size: 0.72rem; color: var(--muted); line-height: 1.2; }
   .search-tabs a[aria-current='page'] .search-tabs__hint { color: var(--muted); }
   @media (max-width: 479px) {

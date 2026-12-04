@@ -174,11 +174,16 @@ impl Shared {
         // Serialize snapshot creation and writes, so a later cancellation/completion cannot be overwritten
         // by an older snapshot. The task-list lock is released before any SQLite operations.
         let _guard = self.persistence.lock().expect("task persistence lock");
-        if self.persistence_failed.load(Ordering::SeqCst) { return; }
+        if self.persistence_failed.load(Ordering::SeqCst) {
+            return;
+        }
         let view = self.with(num, |record| record.view.clone());
         if let Some(view) = view {
             let result = if view.hidden {
-                Connection::open(path).and_then(|db| db.execute("DELETE FROM task_history WHERE id = ?1", [view.num as i64]).map(|_| ()))
+                Connection::open(path).and_then(|db| {
+                    db.execute("DELETE FROM task_history WHERE id = ?1", [view.num as i64])
+                        .map(|_| ())
+                })
             } else {
                 save_view(path, &view)
             };
@@ -924,8 +929,14 @@ mod tests {
             (Stat::Fail, "failed to read", Some("disk full"))
         );
         assert!(tasks[0].started.is_some() && tasks[0].ended.is_some());
-        assert_eq!((tasks[1].num, tasks[1].user.as_str(), tasks[1].stat), (2, "bob", Stat::Fail));
-        assert_eq!(tasks[1].error.as_deref(), Some("Interrupted by backend restart"));
+        assert_eq!(
+            (tasks[1].num, tasks[1].user.as_str(), tasks[1].stat),
+            (2, "bob", Stat::Fail)
+        );
+        assert_eq!(
+            tasks[1].error.as_deref(),
+            Some("Interrupted by backend restart")
+        );
         assert!(tasks[1].ended.is_some());
         assert!(!restarted.cancel(1));
         let next = restarted.track(None, "next");
