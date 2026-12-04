@@ -48,9 +48,8 @@ if (descriptionTruncated) jsonLd.description = descriptionTruncated;
 if (isbn) jsonLd.isbn = isbn;
 if (pubdate) jsonLd.datePublished = pubdate;
 if (book.publisher) jsonLd.publisher = { '@type': 'Organization', name: book.publisher.name };
-if (book.formats.length > 0) {
-  jsonLd.bookFormat = book.formats.includes('epub') ? 'EBook' : 'Book';
-}
+// Every format in the library is a digital file; schema.org's BookFormatType has no plain "Book" (Google rejects it).
+if (book.formats.length > 0) jsonLd.bookFormat = 'EBook';
 if (book.rating && book.rating.count > 0) {
   jsonLd.aggregateRating = {
     '@type': 'AggregateRating',
