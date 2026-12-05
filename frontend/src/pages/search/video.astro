@@ -1,7 +1,7 @@
 ---
-// The video search lives in the one text search page (`?corpus=video`); keep old links working.
+// Video results are part of the one text search now; keep old links working (drop the retired corpus switch).
 const params = Astro.url.searchParams;
-params.set('corpus', 'video');
+params.delete('corpus');
 const search = params.toString();
 return Astro.redirect(`/search/text/${search ? `?${search}` : ''}`, 301);
 ---

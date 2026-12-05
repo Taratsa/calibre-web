@@ -1,6 +1,6 @@
 ---
-// One text search for both corpora: book texts and video titles/subtitles. `corpus=video` switches to the
-// video_chunks index; every other value (or none) searches book text. Old `/search/video/` links 301 here.
+// One search over both corpora: book texts AND video titles/subtitles are queried together and shown on one page.
+// `page` pages the book results, `vpage` the video results; `format=pdf|epub` narrows books only.
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import Cover from '~/components/Cover.astro';
 import SearchTabs from '~/components/SearchTabs.astro';
@@ -29,45 +29,63 @@ import {
   type VideoFulltextResult,
 } from '~/utils/video-fulltext';
 
-type Corpus = 'book' | 'video';
-
 const params = Astro.url.searchParams;
 const q = (params.get('q') ?? '').trim().slice(0, MAX_QUERY_LENGTH);
-const corpus: Corpus = params.get('corpus') === 'video' ? 'video' : 'book';
 const format = parseTextFormat(params.get('format'));
-const requestedPage = clampVideoPage(Number.parseInt(params.get('page') ?? '1', 10) || 1);
+const requestedBookPage = clampVideoPage(Number.parseInt(params.get('page') ?? '1', 10) || 1);
+const requestedVideoPage = clampVideoPage(Number.parseInt(params.get('vpage') ?? '1', 10) || 1);
 
+const bookConfigured = fulltextConfigured();
+const videoConfigured = videoFulltextConfigured();
 let bookResult: FulltextResult | null = null;
 let videoResult: VideoFulltextResult | null = null;
-let unavailable = false;
-if (q && corpus === 'book') {
-  try {
-    bookResult = await searchFulltext(q, requestedPage, format);
-  } catch (error) {
-    if (!(error instanceof FulltextUnavailable)) throw error;
-    console.error(`[fulltext] ${error.message}`);
-    unavailable = true;
+let bookError = false;
+let videoError = false;
+if (q) {
+  const jobs: Promise<void>[] = [];
+  if (bookConfigured) {
+    jobs.push(
+      searchFulltext(q, requestedBookPage, format).then(
+        (found) => {
+          bookResult = found;
+        },
+        (error: unknown) => {
+          if (!(error instanceof FulltextUnavailable)) throw error;
+          console.error(`[fulltext] ${error.message}`);
+          bookError = true;
+        },
+      ),
+    );
   }
-}
-if (q && corpus === 'video' && videoFulltextConfigured()) {
-  try {
-    videoResult = await searchVideoFulltext(q, requestedPage);
-  } catch (error) {
-    if (!(error instanceof VideoFulltextUnavailable)) throw error;
-    console.error(`[video-fulltext] ${error.message}`);
-    unavailable = true;
+  if (videoConfigured) {
+    jobs.push(
+      searchVideoFulltext(q, requestedVideoPage).then(
+        (found) => {
+          videoResult = found;
+        },
+        (error: unknown) => {
+          if (!(error instanceof VideoFulltextUnavailable)) throw error;
+          console.error(`[video-fulltext] ${error.message}`);
+          videoError = true;
+        },
+      ),
+    );
   }
+  await Promise.all(jobs);
 }
-// A search service that is down must never be cached as an answer: 503 is not rewritten by middleware.ts (which
-// gives every 200 HTML page s-maxage=300), so the CDN keeps nothing.
-if (unavailable) {
+// Every configured index failed: the search service is down, and an answer must never be cached (middleware.ts only
+// rewrites 200 HTML, so 503 + no-store keeps the CDN empty).
+const searchDown = Boolean(q) && (bookConfigured || videoConfigured) && (bookConfigured ? bookError : true) && (videoConfigured ? videoError : true) && (bookError || videoError);
+if (searchDown) {
   Astro.response.status = 503;
   Astro.response.headers.set('Cache-Control', 'no-store');
 }
 
-const configured = corpus === 'video' ? videoFulltextConfigured() : fulltextConfigured();
+const bookTotal = bookResult?.total ?? 0;
+const videoTotal = videoResult?.total ?? 0;
+const hasHits = bookTotal + videoTotal > 0;
 // Only the start page shows the size of the book collection; a result page does not need the extra query.
-const searchable = q || corpus === 'video' || !configured ? null : await searchableBooks();
+const searchable = q || !bookConfigured ? null : await searchableBooks();
 
 const booksById = new Map(getAllBooks().map((book) => [book.id, book]));
 // Books removed from the catalog since the last index rebuild are dropped here, not shown as dead links.
@@ -83,20 +101,19 @@ const videoResults = (videoResult?.hits ?? []).flatMap((hit) => {
 });
 
 const count = new Intl.NumberFormat('id-ID');
-const total = corpus === 'video' ? (videoResult?.total ?? 0) : (bookResult?.total ?? 0);
-const hasResult = corpus === 'video' ? videoResult !== null : bookResult !== null;
-const totalPages = hasResult ? Math.min(MAX_PAGES, Math.ceil(total / PAGE_SIZE)) : 0;
-const page = Math.min(requestedPage, Math.max(1, totalPages));
+const bookPages = Math.max(1, Math.min(MAX_PAGES, Math.ceil(bookTotal / PAGE_SIZE)));
+const bookPage = Math.min(requestedBookPage, bookPages);
+const videoPages = Math.max(1, Math.min(MAX_PAGES, Math.ceil(videoTotal / PAGE_SIZE)));
+const videoPage = Math.min(requestedVideoPage, videoPages);
 
-function hrefFor(next: { q?: string; corpus?: Corpus; format?: string | null; page?: number }): string {
+function hrefFor(next: { q?: string; format?: string | null; page?: number; vpage?: number }): string {
   const target = new URLSearchParams();
   const query = next.q ?? q;
   if (query) target.set('q', query);
-  const wantedCorpus = next.corpus ?? corpus;
-  if (wantedCorpus === 'video') target.set('corpus', 'video');
   const wantedFormat = next.format === undefined ? format : next.format;
-  if (wantedCorpus === 'book' && wantedFormat) target.set('format', wantedFormat);
+  if (wantedFormat) target.set('format', wantedFormat);
   if ((next.page ?? 1) > 1) target.set('page', String(next.page));
+  if ((next.vpage ?? 1) > 1) target.set('vpage', String(next.vpage));
   const text = target.toString();
   return `/search/text/${text ? `?${text}` : ''}`;
 }
@@ -109,40 +126,25 @@ function watchAt(video: (typeof videos)[number], seconds: number): string {
 
 const formatLabels = { epub: 'EPUB', pdf: 'PDF' } as const;
 const examples = ['reforma agraria', '"hak asasi manusia"', 'buruh mogok -komunis', 'masyarakat adat'];
-const title = corpus === 'video'
-  ? q ? `Cari video dan subtitel: ${q}` : 'Cari di video dan subtitel'
-  : q ? `Cari di dalam teks: ${q}` : 'Cari di dalam teks buku';
-const description = corpus === 'video'
-  ? 'Cari kata dan frasa di judul video dan subtitel di Pustaka Taratsa.'
-  : 'Cari kata dan frasa di dalam teks buku di Pustaka Taratsa.';
+const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buku dan video';
 ---
 
-<BaseLayout title={title} description={description} noindex>
+<BaseLayout title={title} description="Cari kata dan frasa di dalam teks buku, judul video, dan subtitel di Pustaka Taratsa." noindex>
   <div class="ft-page">
     <h1 class="ft-title">Cari</h1>
     <SearchTabs active="text" q={q} />
 
     <form action="/search/text/" method="GET" role="search" class="ft-form">
       <div class="ft-form__row">
-        <input type="search" name="q" placeholder={corpus === 'video' ? 'Kata atau frasa di video dan subtitel…' : 'Kata atau frasa di dalam buku…'} value={q} maxlength={MAX_QUERY_LENGTH} autofocus={!q} autocomplete="off" spellcheck="false" aria-label={corpus === 'video' ? 'Kata atau frasa di video dan subtitel' : 'Kata atau frasa di dalam buku'} aria-describedby="ft-help" />
+        <input type="search" name="q" placeholder="Kata atau frasa di buku, video, dan subtitel…" value={q} maxlength={MAX_QUERY_LENGTH} autofocus={!q} autocomplete="off" spellcheck="false" aria-label="Kata atau frasa di buku, video, dan subtitel" aria-describedby="ft-help" />
         <button type="submit">Cari</button>
       </div>
-      <div class="ft-form__filters" role="group" aria-label="Sumber">
-        <span class="ft-form__filters-label">Cari di:</span>
-        <label><input type="radio" name="corpus" value="" checked={corpus === 'book'} /> Teks buku</label>
-        <label><input type="radio" name="corpus" value="video" checked={corpus === 'video'} /> Video &amp; subtitle</label>
+      <div class="ft-form__filters" role="group" aria-label="Format buku">
+        <span class="ft-form__filters-label">Format buku:</span>
+        <label><input type="radio" name="format" value="" checked={!format} /> Semua</label>
+        <label><input type="radio" name="format" value="pdf" checked={format === 'pdf'} /> PDF</label>
+        <label><input type="radio" name="format" value="epub" checked={format === 'epub'} /> EPUB</label>
       </div>
-      {corpus === 'book' && (
-        <div class="ft-form__filters" role="group" aria-label="Format buku">
-          <span class="ft-form__filters-label">Format:</span>
-          <label><input type="radio" name="format" value="" checked={!format} /> Semua</label>
-          <label><input type="radio" name="format" value="pdf" checked={format === 'pdf'} /> PDF</label>
-          <label><input type="radio" name="format" value="epub" checked={format === 'epub'} /> EPUB</label>
-        </div>
-      )}
-      {corpus === 'video' && (
-        <p class="ft-form__note">Mencari di judul video dan teks subtitel. Hasil menampilkan bagian terbaik dari tiap video.</p>
-      )}
       <details class="ft-help" id="ft-help" open={!q}>
         <summary>Cara menulis pencarian</summary>
         <ul>
@@ -155,7 +157,7 @@ const description = corpus === 'video'
       </details>
     </form>
 
-    {!q && configured && (
+    {!q && (bookConfigured || videoConfigured) && (
       <section class="ft-start" aria-labelledby="ft-examples">
         <h2 id="ft-examples">Coba</h2>
         <ul class="ft-examples">
@@ -163,111 +165,138 @@ const description = corpus === 'video'
             <li><a href={hrefFor({ q: example, format: null })}>{example}</a></li>
           ))}
         </ul>
-        {corpus === 'book' && searchable !== null && searchable > 0 && (
-          <p class="ft-start__note">Mencari di isi {count.format(searchable)} buku yang teksnya sudah diproses. Buku yang belum diproses (OCR) belum bisa dicari di sini; cari judulnya lewat tab Katalog.</p>
+        {searchable !== null && searchable > 0 && (
+          <p class="ft-start__note">Mencari di isi {count.format(searchable)} buku yang teksnya sudah diproses, sekaligus di judul dan subtitel video. Buku yang belum diproses (OCR) belum bisa dicari di sini; cari judulnya lewat tab Katalog.</p>
         )}
       </section>
     )}
 
-    {!configured && q && (
+    {q && !bookConfigured && <div class="ft-notice" role="status"><p>Pencarian di dalam teks buku belum dihidupkan di server ini.</p></div>}
+    {q && !videoConfigured && <div class="ft-notice" role="status"><p>Pencarian video dan subtitel belum dihidupkan di server ini.</p></div>}
+
+    {searchDown && (
       <div class="ft-notice" role="status">
-        <p>{corpus === 'video' ? 'Pencarian video dan subtitel' : 'Pencarian di dalam teks'} belum dihidupkan di server ini.</p>
+        <p>Pencarian di dalam teks sedang tidak tersedia. Coba lagi beberapa saat lagi, atau pakai <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.</p>
       </div>
     )}
 
-    {unavailable && configured && (
-      <div class="ft-notice" role="status">
-        <p>{corpus === 'video' ? 'Pencarian video dan subtitel' : 'Pencarian di dalam teks'} sedang tidak tersedia. Coba lagi beberapa saat lagi, atau pakai <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.</p>
+    {q && !searchDown && !hasHits && (bookResult !== null || videoResult !== null) && (
+      <div class="ft-empty" id="ft-empty">
+        <p>Tidak ada buku atau video yang memuat kata itu{format ? ` dalam format ${formatLabels[format]}` : ''}.</p>
+        <p class="ft-empty__suggest">
+          {format && <><a href={hrefFor({ format: null })}>Cari di semua format</a>, </>}
+          periksa ejaan, kurangi jumlah kata, atau coba <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.
+        </p>
       </div>
     )}
 
-    {q && !hasResult && !unavailable && configured && (
+    {q && !searchDown && !hasHits && bookResult === null && videoResult === null && (bookConfigured || videoConfigured) && (
       <div class="ft-empty"><p>Tuliskan minimal satu kata yang ingin dicari.</p></div>
     )}
 
-    {corpus === 'book' && format && (
+    {format && (
       <ul class="ft-chips" aria-label="Kriteria aktif">
-        <li><a href={hrefFor({ format: null })} title="Hapus kriteria ini">Format: {formatLabels[format]} <span aria-hidden="true">×</span></a></li>
+        <li><a href={hrefFor({ format: null })} title="Hapus kriteria ini">Format buku: {formatLabels[format]} <span aria-hidden="true">×</span></a></li>
       </ul>
     )}
 
-    {hasResult && total > 0 && (
-      <p class="ft-status" id="ft-status">
-        {count.format(total)} {corpus === 'video' ? 'video' : 'buku'} memuat <strong>{q}</strong>
-        {totalPages > 1 && <> · halaman {page} dari {totalPages}{total > MAX_PAGES * PAGE_SIZE && ` (hanya ${MAX_PAGES * PAGE_SIZE} teratas yang bisa dibuka)`}</>}
-        {(corpus === 'video' ? videoResult?.fuzzy : bookResult?.fuzzy) && <> · tidak ada yang persis sama, ditampilkan kata yang mirip</>}
-      </p>
+    {bookConfigured && bookError && !searchDown && (
+      <div class="ft-notice" role="status"><p>Pencarian di dalam teks buku sedang tidak tersedia; hasil video tetap ditampilkan.</p></div>
     )}
 
-    {corpus === 'book' && results.length > 0 && (
-      <ol class="ft-results" id="ft-results">
-        {results.map(({ hit, book }) => (
-          <li class="ft-result">
-            <a class="ft-result__cover" href={`${bookPath(book)}/`} tabindex="-1" aria-hidden="true">
-              <Cover image={book.cover_url.replace(/\?.*$/, '')} alt="" width={72} height={108} loading="lazy" />
-            </a>
-            <div class="ft-result__body">
-              <h2 class="ft-result__title"><a href={`${bookPath(book)}/`} set:html={book.title.trim()} /></h2>
-              {book.authors.length > 0 && (
-                <p class="ft-result__authors">
-                  {book.authors.map((author, index) => (
-                    <>{index > 0 && ', '}<a href={`${authorPath(author)}/`}>{author.name}</a></>
-                  ))}
-                </p>
-              )}
-              <p class="ft-result__snippet" set:html={highlight(hit.snippet)} />
-              <p class="ft-result__meta">
-                <span>{where(hit.progress)}</span>
-                <span aria-hidden="true">·</span>
-                <a href={`/read/${book.id}/ocr/${hit.format}/`}>Baca teks ({hit.format.toUpperCase()})</a>
-              </p>
-            </div>
-          </li>
-        ))}
-      </ol>
-    )}
-
-    {corpus === 'video' && videoResults.length > 0 && (
-      <ol class="ft-results" id="ft-results">
-        {videoResults.map(({ hit, video }) => (
-          <li class:list={['ft-result', 'ft-result--video', !video.thumbnail && 'ft-result--no-thumb']}>
-            {video.thumbnail && (
-              <a class="ft-result__thumb" href={`/video/${encodeURIComponent(video.id)}/`} tabindex="-1" aria-hidden="true">
-                <img src={video.thumbnail} alt="" width="120" height="68" loading="lazy" />
-              </a>
-            )}
-            <div class="ft-result__body">
-              <h2 class="ft-result__title"><a href={`/video/${encodeURIComponent(video.id)}/`}>{video.providerTitle}</a></h2>
-              <p class="ft-result__snippet" set:html={highlight(hit.snippet)} />
-              <p class="ft-result__meta">
-                {hit.kind === 'title'
-                  ? <span>Judul video cocok</span>
-                  : <><span>Subtitel · <a href={watchAt(video, hit.timestamp)} target="_blank" rel="noopener noreferrer">{formatTimestamp(hit.timestamp)}</a></span></>}
-                <span aria-hidden="true">·</span>
-                <a href={`/video/${encodeURIComponent(video.id)}/`}>Buka video</a>
-              </p>
-            </div>
-          </li>
-        ))}
-      </ol>
-    )}
-
-    {totalPages > 1 && (
-      <nav class="ft-pager" aria-label="Halaman hasil">
-        {page > 1 ? <a href={hrefFor({ page: page - 1 })} rel="prev">← Sebelumnya</a> : <span aria-disabled="true">← Sebelumnya</span>}
-        <span class="ft-pager__where">Halaman {page} / {totalPages}</span>
-        {page < totalPages ? <a href={hrefFor({ page: page + 1 })} rel="next">Selanjutnya →</a> : <span aria-disabled="true">Selanjutnya →</span>}
-      </nav>
-    )}
-
-    {hasResult && total === 0 && (
-      <div class="ft-empty" id="ft-empty">
-        <p>Tidak ada {corpus === 'video' ? 'video' : 'buku'} yang memuat kata itu{corpus === 'book' && format ? ` dalam format ${formatLabels[format]}` : ''}.</p>
-        <p class="ft-empty__suggest">
-          {corpus === 'book' && format && <><a href={hrefFor({ format: null })}>Cari di semua format</a>, </>}
-          periksa ejaan, kurangi jumlah kata, coba <a href={hrefFor({ corpus: corpus === 'video' ? 'book' : 'video' })}>{corpus === 'video' ? 'teks buku' : 'video dan subtitle'}</a>, atau <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.
+    {bookTotal > 0 && (
+      <section class="ft-group" aria-labelledby="ft-books-heading">
+        <h2 class="ft-group__title" id="ft-books-heading">Teks buku <span class="ft-group__count">{count.format(bookTotal)} buku</span></h2>
+        <p class="ft-status" id="ft-books-status">
+          {count.format(bookTotal)} buku memuat <strong>{q}</strong>
+          {bookPages > 1 && <> · halaman {bookPage} dari {bookPages}{bookTotal > MAX_PAGES * PAGE_SIZE && ` (hanya ${MAX_PAGES * PAGE_SIZE} teratas yang bisa dibuka)`}</>}
+          {bookResult?.fuzzy && <> · tidak ada yang persis sama, ditampilkan kata yang mirip</>}
         </p>
-      </div>
+        {results.length > 0 ? (
+          <ol class="ft-results" id="ft-results">
+            {results.map(({ hit, book }) => (
+              <li class="ft-result">
+                <a class="ft-result__cover" href={`${bookPath(book)}/`} tabindex="-1" aria-hidden="true">
+                  <Cover image={book.cover_url.replace(/\?.*$/, '')} alt="" width={72} height={108} loading="lazy" />
+                </a>
+                <div class="ft-result__body">
+                  <h3 class="ft-result__title"><a href={`${bookPath(book)}/`} set:html={book.title.trim()} /></h3>
+                  {book.authors.length > 0 && (
+                    <p class="ft-result__authors">
+                      {book.authors.map((author, index) => (
+                        <>{index > 0 && ', '}<a href={`${authorPath(author)}/`}>{author.name}</a></>
+                      ))}
+                    </p>
+                  )}
+                  <p class="ft-result__snippet" set:html={highlight(hit.snippet)} />
+                  <p class="ft-result__meta">
+                    <span>{where(hit.progress)}</span>
+                    <span aria-hidden="true">·</span>
+                    <a href={`/read/${book.id}/ocr/${hit.format}/`}>Baca teks ({hit.format.toUpperCase()})</a>
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p class="ft-group__none">Tidak ada hasil buku di halaman ini. <a href={hrefFor({ page: 1 })}>Ke halaman 1</a>.</p>
+        )}
+        {bookPages > 1 && (
+          <nav class="ft-pager" aria-label="Halaman hasil buku">
+            {bookPage > 1 ? <a href={hrefFor({ page: bookPage - 1 })} rel="prev">← Sebelumnya</a> : <span aria-disabled="true">← Sebelumnya</span>}
+            <span class="ft-pager__where">Halaman {bookPage} / {bookPages}</span>
+            {bookPage < bookPages ? <a href={hrefFor({ page: bookPage + 1 })} rel="next">Selanjutnya →</a> : <span aria-disabled="true">Selanjutnya →</span>}
+          </nav>
+        )}
+      </section>
+    )}
+
+    {videoConfigured && videoError && !searchDown && (
+      <div class="ft-notice" role="status"><p>Pencarian video dan subtitel sedang tidak tersedia; hasil teks buku tetap ditampilkan.</p></div>
+    )}
+
+    {videoTotal > 0 && (
+      <section class="ft-group" aria-labelledby="ft-videos-heading">
+        <h2 class="ft-group__title" id="ft-videos-heading">Video &amp; subtitle <span class="ft-group__count">{count.format(videoTotal)} video</span></h2>
+        <p class="ft-status" id="ft-videos-status">
+          {count.format(videoTotal)} video memuat <strong>{q}</strong>
+          {videoPages > 1 && <> · halaman {videoPage} dari {videoPages}{videoTotal > MAX_PAGES * PAGE_SIZE && ` (hanya ${MAX_PAGES * PAGE_SIZE} teratas yang bisa dibuka)`}</>}
+          {videoResult?.fuzzy && <> · tidak ada yang persis sama, ditampilkan kata yang mirip</>}
+        </p>
+        {videoResults.length > 0 ? (
+          <ol class="ft-results" id="ft-video-results">
+            {videoResults.map(({ hit, video }) => (
+              <li class:list={['ft-result', 'ft-result--video', !video.thumbnail && 'ft-result--no-thumb']}>
+                {video.thumbnail && (
+                  <a class="ft-result__thumb" href={`/video/${encodeURIComponent(video.id)}/`} tabindex="-1" aria-hidden="true">
+                    <img src={video.thumbnail} alt="" width="120" height="68" loading="lazy" />
+                  </a>
+                )}
+                <div class="ft-result__body">
+                  <h3 class="ft-result__title"><a href={`/video/${encodeURIComponent(video.id)}/`}>{video.providerTitle}</a></h3>
+                  <p class="ft-result__snippet" set:html={highlight(hit.snippet)} />
+                  <p class="ft-result__meta">
+                    {hit.kind === 'title'
+                      ? <span>Judul video cocok</span>
+                      : <><span>Subtitel · <a href={watchAt(video, hit.timestamp)} target="_blank" rel="noopener noreferrer">{formatTimestamp(hit.timestamp)}</a></span></>}
+                    <span aria-hidden="true">·</span>
+                    <a href={`/video/${encodeURIComponent(video.id)}/`}>Buka video</a>
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p class="ft-group__none">Tidak ada hasil video di halaman ini. <a href={hrefFor({ vpage: 1 })}>Ke halaman 1</a>.</p>
+        )}
+        {videoPages > 1 && (
+          <nav class="ft-pager" aria-label="Halaman hasil video">
+            {videoPage > 1 ? <a href={hrefFor({ vpage: videoPage - 1 })} rel="prev">← Sebelumnya</a> : <span aria-disabled="true">← Sebelumnya</span>}
+            <span class="ft-pager__where">Halaman {videoPage} / {videoPages}</span>
+            {videoPage < videoPages ? <a href={hrefFor({ vpage: videoPage + 1 })} rel="next">Selanjutnya →</a> : <span aria-disabled="true">Selanjutnya →</span>}
+          </nav>
+        )}
+      </section>
     )}
   </div>
 </BaseLayout>
@@ -310,7 +339,6 @@ const description = corpus === 'video'
   .ft-form__filters-label { color: var(--muted); }
   .ft-form__filters label { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 36px; cursor: pointer; }
   .ft-form__filters input { width: 1.05rem; height: 1.05rem; accent-color: var(--fg); }
-  .ft-form__note { margin: 0.6rem 0 0; font-size: 0.82rem; color: var(--muted); }
 
   .ft-help { margin-top: 0.4rem; font-size: 0.82rem; color: var(--muted-strong); }
   .ft-help > summary { display: inline-flex; align-items: center; min-height: 36px; cursor: pointer; font-weight: 500; }
@@ -337,6 +365,11 @@ const description = corpus === 'video'
   .ft-examples a:hover, .ft-chips a:hover { background: var(--surface-3); }
   .ft-start__note { margin: 1rem 0 0; font-size: 0.82rem; color: var(--muted); max-width: 42rem; }
   .ft-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+
+  .ft-group + .ft-group { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--border-subtle); }
+  .ft-group__title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; margin: 0 0 0.75rem; font-size: 1.05rem; font-weight: 700; }
+  .ft-group__count { font-size: 0.8rem; font-weight: 500; color: var(--muted); }
+  .ft-group__none { margin: 0; font-size: 0.88rem; color: var(--muted); }
 
   .ft-status {
     margin: 0 0 1rem;
@@ -369,7 +402,7 @@ const description = corpus === 'video'
   .ft-result__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0.5rem; margin: 0.4rem 0 0; font-size: 0.78rem; color: var(--muted); }
   .ft-result__meta a { display: inline-flex; align-items: center; min-height: 32px; color: var(--fg); }
 
-  .ft-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem 1.25rem; margin: 2rem 0 0.5rem; font-size: 0.9rem; }
+  .ft-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem 1.25rem; margin: 1.5rem 0 0.5rem; font-size: 0.9rem; }
   .ft-pager a, .ft-pager span[aria-disabled] {
     display: inline-flex;
     align-items: center;
