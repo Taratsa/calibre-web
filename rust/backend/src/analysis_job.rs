@@ -445,11 +445,11 @@ mod tests {
         );
         assert_eq!(
             text,
-            "{\"version\":12,\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{\"books\":2}}"
+            "{\"version\":13,\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{\"books\":2}}"
         );
         assert_eq!(
             stored("version", "t", "result", Value::Null),
-            "{\"version\":12,\"built_at\":\"t\",\"result\":null}"
+            "{\"version\":13,\"built_at\":\"t\",\"result\":null}"
         );
     }
 }

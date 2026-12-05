@@ -2,7 +2,7 @@
 
 /// Bump whenever a metric, a rule, a token or the stopword list changes: the stored `corpus.json`, `book_text.json` and
 /// `author_text.json` of another version are ignored until the corpus is rebuilt.
-pub const ANALYSIS_VERSION: u32 = 12;
+pub const ANALYSIS_VERSION: u32 = 13;
 
 /// Words of the stopword-free word cloud, and the shortest word it (and the edges of an n-gram) may show.
 pub const CLOUD_WORDS: usize = 100;

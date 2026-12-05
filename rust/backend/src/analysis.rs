@@ -6,7 +6,7 @@
 //! `ANALYSIS_VERSION` and `result` is truthy, and `202 {"state":"pending"}` (`Cache-Control: no-store`) otherwise. This
 //! module does the same; any read, parse, version or result problem is the pending answer.
 //!
-//! The version is `ANALYSIS_VERSION` in `cps/text_analysis.py` (12); bump both together, otherwise this route keeps
+//! The version is `ANALYSIS_VERSION` in `rust/taratsa_text/src/constants.rs` (13); bump it there, otherwise this route keeps
 //! answering pending for a corpus Flask would serve, or the reverse.
 
 use crate::AppState;

@@ -75,7 +75,9 @@ pub fn html_to_blocks(markup: &str) -> Vec<String> {
     for piece in BLOCK_END.split(&dropped) {
         let line = LINE_BREAK.replace_all(piece, " ");
         let stripped = TAG.replace_all(&line, " ");
-        let decoded = html_escape::decode_html_entities(&stripped);
+        // Soft hyphens (U+00AD, also `&shy;`) are invisible hyphenation hints some EPUBs put inside every word; left in,
+        // `Kar\u{ad}tini` is two tokens and one unsearchable word.
+        let decoded = html_escape::decode_html_entities(&stripped).replace('\u{ad}', "");
         let joined = HYPHEN_BREAK.replace_all(&decoded, |caps: &regex::Captures<'_>| {
             let (left, right) = (&caps[1], &caps[2]);
             if left.eq_ignore_ascii_case(right) {
@@ -119,6 +121,14 @@ mod tests {
             ["sekunder - pertanian"]
         );
         assert_eq!(html_to_blocks("<p>1990- an</p>"), ["1990- an"]);
+    }
+
+    #[test]
+    fn soft_hyphens_vanish_so_a_hyphenated_epub_keeps_whole_words() {
+        assert_eq!(
+            html_to_blocks("<p>Kar\u{ad}tini seba&shy;gai Pra\u{ad}mo\u{ad}edya</p>"),
+            ["Kartini sebagai Pramoedya"]
+        );
     }
 
     #[test]
