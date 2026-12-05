@@ -30,8 +30,13 @@ impl RateLimiter {
             .buckets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if buckets.len() > MAX_KEYS {
-            buckets.clear();
+        if buckets.len() > MAX_KEYS
+            && let Some(oldest) = buckets
+                .iter()
+                .min_by_key(|(_, hits)| hits.front().copied())
+                .map(|(key, _)| key.clone())
+        {
+            buckets.remove(&oldest);
         }
         let window_hits = buckets.entry(key.to_owned()).or_default();
         while window_hits
@@ -45,6 +50,26 @@ impl RateLimiter {
         }
         window_hits.push_back(now);
         true
+    }
+
+    /// Whether `key` already has `limit` attempts inside `window`, without recording another one. Failed Basic-auth
+    /// attempts are recorded only when they fail, so a working OPDS client is never throttled by its own successes.
+    pub fn blocked(&self, key: &str, limit: usize, window: Duration) -> bool {
+        let now = Instant::now();
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(hits) = buckets.get_mut(key) else {
+            return false;
+        };
+        while hits
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= window)
+        {
+            hits.pop_front();
+        }
+        hits.len() >= limit
     }
 
     /// Seconds until the oldest attempt of the window falls out, for the message shown to the person waiting.

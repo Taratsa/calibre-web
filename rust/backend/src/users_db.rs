@@ -87,6 +87,15 @@ pub fn find(app_db: &Path, id: i64) -> rusqlite::Result<Option<User>> {
     .optional()
 }
 
+/// The stored werkzeug hash, for the re-authentication a password change requires.
+pub fn password_hash(app_db: &Path, id: i64) -> rusqlite::Result<Option<String>> {
+    let conn = authdb::open(app_db)?;
+    conn.query_row("SELECT password FROM user WHERE id = ?1", [id], |row| {
+        row.get(0)
+    })
+    .optional()
+}
+
 pub fn editor_settings(app_db: &Path) -> rusqlite::Result<EditorSettings> {
     let conn = authdb::open(app_db)?;
     conn.query_row(

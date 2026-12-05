@@ -121,14 +121,20 @@ pub fn record_login(
     random: &str,
     expiry: i64,
 ) -> rusqlite::Result<()> {
-    let conn = open(app_db)?;
-    conn.execute(
+    let mut conn = open(app_db)?;
+    let tx = conn.transaction()?;
+    // Rows the signed cookie can no longer use do not need to authenticate anything: drop them as this user returns.
+    tx.execute(
+        "DELETE FROM user_session WHERE user_id = ?1 AND expiry < CAST(strftime('%s','now') AS INTEGER)",
+        [user_id],
+    )?;
+    tx.execute(
         "INSERT INTO user_session (user_id, session_key, random, expiry)
          SELECT ?1, ?2, ?3, ?4
          WHERE NOT EXISTS (SELECT 1 FROM user_session WHERE user_id = ?1 AND session_key = ?2 AND random = ?3)",
         params![user_id, session_key, random, expiry],
     )?;
-    Ok(())
+    tx.commit()
 }
 /// Delete only the session row identified by the logged-in account and Flask's `_id`, then invalidate Flask's cached
 /// app state. The transaction is committed even when no row matches, like Flask's `delete_user_session`.
@@ -139,6 +145,16 @@ pub fn delete_session(app_db: &Path, user_id: i64, session_key: &str) -> rusqlit
         "DELETE FROM user_session WHERE user_id = ?1 AND session_key = ?2",
         params![user_id, session_key],
     )?;
+    touch_external(&tx)?;
+    tx.commit()
+}
+
+/// Sign the account out everywhere after a credential or second-factor change: every session row is deleted, so a
+/// stolen cookie stops working even though its signature is still valid.
+pub fn delete_sessions(app_db: &Path, user_id: i64) -> rusqlite::Result<()> {
+    let mut conn = open(app_db)?;
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM user_session WHERE user_id = ?1", [user_id])?;
     touch_external(&tx)?;
     tx.commit()
 }

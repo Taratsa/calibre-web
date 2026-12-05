@@ -13,6 +13,9 @@ async fn rebuild_indexes_titles_and_subtitles_of_the_catalogue() {
     assert_eq!(videos, source.len());
     assert!(passages >= videos, "every video has at least its title");
     // A second run replaces, never duplicates.
-    let (_, again) = manticore.rebuild_videos(&source).await.expect("rebuild again");
+    let (_, again) = manticore
+        .rebuild_videos(&source)
+        .await
+        .expect("rebuild again");
     assert_eq!(again, passages);
 }

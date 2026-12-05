@@ -128,7 +128,7 @@ fn a_fresh_database_has_flasks_default_rows() {
         ]
     );
     let admin = text(&conn, "SELECT password FROM user WHERE name = 'admin'");
-    assert!(taratsa_backend::password::verify(&admin, "admin123"));
+    assert!(!taratsa_backend::password::verify(&admin, "admin123"));
     assert_eq!(
         text(&conn, "SELECT password FROM user WHERE name = 'Guest'"),
         ""

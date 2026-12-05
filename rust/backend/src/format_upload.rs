@@ -7,8 +7,9 @@
 //! route is retired with `410` because the supported path is `POST /upload/books` ([`crate::upload_admin`]), which
 //! every upload control on the pages posts to.
 
+use crate::upload_admin::content_matches;
 use crate::webhook_upload::{failure, json_response};
-use crate::{AppState, authdb, authors, bookedit, session, settings, twofa};
+use crate::{AppState, authdb, authors, bookedit, library, session, settings, twofa};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, State};
@@ -255,6 +256,31 @@ async fn upload(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
             "Only PDF and EPUB files are allowed",
         );
     }
+    // The extension is only a claim: the stored bytes must be the format they name (a ZIP bomb or an HTML/XHTML
+    // payload renamed `.epub` would otherwise reach the reader's sanitizer and the OCR extractor).
+    for file in &parsed.files {
+        use std::io::Read;
+        let mut head = vec![0u8; 4096];
+        let read = match std::fs::File::open(&file.temporary)
+            .and_then(|mut source| source.read(&mut head))
+        {
+            Ok(read) => read,
+            Err(error) => {
+                remove_temporaries(&parsed.files);
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    format!("cannot read upload: {error}"),
+                );
+            }
+        };
+        if !content_matches(&file.extension, &head[..read]) {
+            remove_temporaries(&parsed.files);
+            return failure(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "The file content does not match its extension",
+            );
+        }
+    }
     let Some(book_id) = parsed.book_id else {
         remove_temporaries(&parsed.files);
         return failure(StatusCode::BAD_REQUEST, "Book id is required");
@@ -263,15 +289,25 @@ async fn upload(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
         return failure(StatusCode::BAD_REQUEST, "No file provided");
     }
 
-    let (settings, app_db, locale, user, ip) = (
+    let (settings, app_db, locale, user, ip, language, denied, allowed) = (
         (*settings).clone(),
         state.app_db.clone(),
         access.locale.clone(),
         access.id,
         twofa::client_ip(&headers),
+        access.language.clone(),
+        access.denied.clone(),
+        access.allowed.clone(),
     );
     let result = tokio::task::spawn_blocking(move || {
-        let result = add_formats(&settings, &app_db, &locale, book_id, parsed.files);
+        let result = add_formats(
+            &settings,
+            &app_db,
+            &locale,
+            book_id,
+            parsed.files,
+            (&language, &denied, &allowed),
+        );
         if let Ok(()) = result {
             authdb::audit_resource(
                 &app_db,
@@ -291,6 +327,7 @@ async fn upload(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
             StatusCode::OK,
             json!({ "location": format!("/admin/book/{book_id}") }),
         ),
+        Ok(Err(error)) if error == "Book not found" => failure(StatusCode::NOT_FOUND, error),
         Ok(Err(error)) => failure(StatusCode::BAD_REQUEST, error),
         Err(error) => {
             tracing::error!("format upload task failed: {error}");
@@ -329,11 +366,18 @@ fn add_formats(
     locale: &str,
     book_id: i64,
     files: Vec<Uploaded>,
+    visibility: (&str, &str, &str),
 ) -> Result<(), String> {
     let mut written = Vec::<PathBuf>::new();
     let mut created_folder: Option<PathBuf> = None;
     let result = (|| {
         let metadata_db = settings.metadata_db();
+        let (language, denied, allowed) = visibility;
+        if !library::book_visible(&metadata_db, book_id, language, denied, allowed)
+            .map_err(|error| error.to_string())?
+        {
+            return Err("Book not found".to_owned());
+        }
         let mut conn = authors::open_library(&metadata_db, Some(bookedit::title_regex(app_db)))
             .map_err(|error| error.to_string())?;
         let tx = conn.transaction().map_err(|error| error.to_string())?;

@@ -71,6 +71,9 @@ async fn handle(
             }
         },
     };
+    if !signed_in && !settings.anonymous_browse {
+        return plain::basic_challenge();
+    }
     if settings.reverse_proxy_login
         || settings.use_google_drive
         || settings.restricted_column != 0

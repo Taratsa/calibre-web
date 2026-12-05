@@ -3,6 +3,7 @@ import type { BookSummary } from '~/data/types';
 import BaseLayout from './BaseLayout.astro';
 import { languageTag, ogLocale } from '~/data';
 import { bookPath } from '~/utils/book-url';
+import { jsonLdText } from '~/utils/jsonld';
 import { reliablePubdate } from '~/utils/pubdate';
 
 export interface Props {
@@ -68,7 +69,7 @@ if (book.rating && book.rating.count > 0) {
     {pubdate && <meta property="book:release_date" content={pubdate} />}
     {isbn && <meta property="book:isbn" content={isbn} />}
 
-    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+    <script type="application/ld+json" set:html={jsonLdText(jsonLd)} />
   </Fragment>
 
   <slot />

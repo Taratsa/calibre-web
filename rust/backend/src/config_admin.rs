@@ -166,6 +166,9 @@ fn valid_logfile(path: &str) -> bool {
     if Path::new(path).is_dir() {
         return false;
     }
+    if crate::logs_admin::is_secret_like(Path::new(path)) {
+        return false;
+    }
     match Path::new(path).parent() {
         Some(parent) => parent.as_os_str().is_empty() || parent.is_dir(),
         None => true,

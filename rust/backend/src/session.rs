@@ -425,8 +425,9 @@ fn session_row_matches(
                 |row| row.get(0),
             )
             .ok(),
-        // No `_id` and no `_random`: the loader skips the row check entirely and returns the user.
-        (None, None) => return Ok(true),
+        // A user session without `_random` cannot be checked against `user_session`, so logout/password changes could
+        // not revoke it. Such a cookie is treated as anonymous instead of trusting the signed user id.
+        (None, None) => return Ok(false),
         (None, Some(_)) => return Ok(false),
     };
     Ok(found == Some(user_id))

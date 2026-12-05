@@ -2,6 +2,7 @@
 import BaseLayout from '~/layouts/BaseLayout.astro'
 import { getClipping, clippingByNumber, renderBody, formatDate, clippingPath } from '~/data/clippings'
 import { languageTag } from '~/data'
+import { jsonLdText } from '~/utils/jsonld'
 
 const { id } = Astro.params
 const clipping = id ? getClipping(id) : null
@@ -29,13 +30,11 @@ const jsonLd = {
   ...(clipping.tags.length && { keywords: clipping.tags.join(', ') }),
   ...(clipping.source_url && { isBasedOn: clipping.source_url }),
 }
-// "<" is escaped so clipping text can never close the script element.
-const jsonLdText = JSON.stringify(jsonLd).replace(/</g, '\\u003c')
 ---
 
 <BaseLayout title={`${clipping.title} | Kliping`} description={description} canonical={canonical} ogType="article">
   <Fragment slot="head">
-    <script type="application/ld+json" set:html={jsonLdText} />
+    <script type="application/ld+json" set:html={jsonLdText(jsonLd)} />
   </Fragment>
 
   <p class="back"><a href="/kliping/">← Kembali ke Kliping</a></p>

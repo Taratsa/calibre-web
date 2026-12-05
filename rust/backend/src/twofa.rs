@@ -239,6 +239,26 @@ async fn start(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Byt
     let Some((settings, user_id, _name, secret)) = current_user(&state, &headers).await else {
         return login_redirect();
     };
+    // Replacing an active secret would let anyone holding a session bypass the existing factor. Turning 2FA off
+    // requires a current code; only then can a new secret be enrolled.
+    let app_db = state.app_db.clone();
+    let already = tokio::task::spawn_blocking(move || authdb::twofa_enabled(&app_db, user_id))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false);
+    if already {
+        return page(
+            auth_page::notice_page(
+                &settings.title,
+                locale(&headers),
+                "Keamanan akun",
+                "Verifikasi dua langkah sudah aktif. Nonaktifkan dulu dengan kode dari aplikasi autentikator, lalu daftarkan perangkat baru.",
+                Some(("/me/2fa", "Kembali")),
+            ),
+            StatusCode::OK,
+        );
+    }
     let form = parse_form(&String::from_utf8_lossy(&body));
     let at = now();
     if !csrf_ok(&state, &headers, &form, &secret, at).await {
@@ -259,7 +279,7 @@ async fn start(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Byt
         exp: at + ENROL_SECONDS,
     };
     let cookie = format!(
-        "{ENROL_COOKIE}={}; Max-Age={ENROL_SECONDS}; HttpOnly; Path=/me/2fa; SameSite=Lax",
+        "{ENROL_COOKIE}={}; Max-Age={ENROL_SECONDS}; HttpOnly; Path=/me/2fa; SameSite=Lax; Secure",
         sign_enrolment(&secret, &enrolment)
     );
     redirect("/me/2fa", Some(cookie))
@@ -335,12 +355,15 @@ async fn confirm(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
         )
     })
     .await;
+    // The credential changed: every other session for this account must die with it.
+    let app_db = state.app_db.clone();
+    let _ = tokio::task::spawn_blocking(move || authdb::delete_sessions(&app_db, user_id)).await;
     tracing::info!("user {user_id} enabled two-step verification");
     // The codes are in this response only; the cookie that carried the secret is cleared.
     let body = auth_page::recovery_page(&settings.title, locale, &name, &codes);
     let mut response = page(body, StatusCode::OK);
     if let Ok(value) = HeaderValue::from_str(&format!(
-        "{ENROL_COOKIE}=; Max-Age=0; HttpOnly; Path=/me/2fa; SameSite=Lax"
+        "{ENROL_COOKIE}=; Max-Age=0; HttpOnly; Path=/me/2fa; SameSite=Lax; Secure"
     )) {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
@@ -425,6 +448,9 @@ async fn disable(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
         )
     })
     .await;
+    // Disabling is a credential change too: a stolen session must not survive it.
+    let app_db = state.app_db.clone();
+    let _ = tokio::task::spawn_blocking(move || authdb::delete_sessions(&app_db, user_id)).await;
     tracing::info!("user {user_id} disabled two-step verification");
     let body = auth_page::security_page(SecurityPage {
         instance: &settings.title,

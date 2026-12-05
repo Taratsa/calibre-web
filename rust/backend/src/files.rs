@@ -144,6 +144,31 @@ async fn serve_inner(
             .into_response();
     }
 
+    // Anonymous browsing off turns the whole site into a login wall; the capability URL must not be the way around it.
+    if !settings.anonymous_browse {
+        return plain::not_found();
+    }
+
+    // A signed URL is a capability, but it must not keep serving a book that guest filters now hide.
+    let guest_db = settings.metadata_db();
+    let (guest_language, guest_denied, guest_allowed) = (
+        settings.guest_language.clone(),
+        settings.guest_denied_tags.clone(),
+        settings.guest_allowed_tags.clone(),
+    );
+    let visible = tokio::task::spawn_blocking(move || {
+        library::book_visible(
+            &guest_db,
+            book_id,
+            &guest_language,
+            &guest_denied,
+            &guest_allowed,
+        )
+    })
+    .await;
+    if !matches!(visible, Ok(Ok(true))) {
+        return plain::not_found();
+    }
     let metadata_db = settings.metadata_db();
     let lookup_format = book_format.clone();
     let found = tokio::task::spawn_blocking(move || {

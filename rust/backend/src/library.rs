@@ -85,6 +85,26 @@ pub fn visibility_clause(
     (sql, values)
 }
 
+/// Whether this visitor may see the book at all: the same guest language and tag filters the listing queries use.
+/// Archived state is a per-account preference (the callers pass `allow_show_archived=True`), so it is not applied here.
+pub fn book_visible(
+    metadata_db: &Path,
+    book_id: i64,
+    language: &str,
+    denied: &str,
+    allowed: &str,
+) -> rusqlite::Result<bool> {
+    let conn = open_read_only(metadata_db)?;
+    let (filter, extra) = visibility_clause(language, denied, allowed);
+    let sql = format!("SELECT 1 FROM books b WHERE b.id = ?1{filter} LIMIT 1");
+    let mut values: Vec<rusqlite::types::Value> = vec![book_id.into()];
+    values.extend(extra);
+    let found = conn
+        .query_row(&sql, rusqlite::params_from_iter(values), |_| Ok(()))
+        .optional()?;
+    Ok(found.is_some())
+}
+
 /// Like [`find_format`], but only when the anonymous user may see the book.
 pub fn find_visible_format(
     metadata_db: &Path,

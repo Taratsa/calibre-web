@@ -1,4 +1,5 @@
 ---
+import { decodeHTML } from 'entities';
 import type { BookSummary } from '~/data/types';
 import Cover from './Cover.astro';
 import { truncateAuthorsHtml } from '~/utils/authors';
@@ -27,7 +28,7 @@ const href = `${bookPath(book)}/`;
     <Cover image={coverImg} alt="" width={w} height={coverH} loading={priority ? "eager" : "lazy"} fetchpriority={priority ? "high" : "auto"} />
   </a>
   <Heading class="book-card__title">
-    <a href={href} set:html={book.title.trim()} />
+    <a href={href}>{decodeHTML(book.title.trim())}</a>
   </Heading>
   {showAuthors && (
     <p class="book-card__authors" set:html={authorHtml} />

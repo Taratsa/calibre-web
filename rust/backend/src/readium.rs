@@ -33,6 +33,11 @@ const EPUB_PROFILE: &str = "https://readium.org/webpub-manifest/profiles/epub";
 const MANIFEST_CONTEXT: &str = "https://readium.org/webpub-manifest/context.jsonld";
 const POSITION_CHARS: i64 = 1024;
 const MAX_RESOURCE_BYTES: u64 = 64 * 1024 * 1024;
+// A hostile EPUB is a small ZIP that expands into huge or deeply nested XML; cap parsing before it can exhaust memory
+// or the blocking thread's stack.
+const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_XML_DEPTH: usize = 256;
+const MAX_XML_NODES: usize = 500_000;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -141,6 +146,7 @@ async fn serve(state: Arc<AppState>, book_id: String, kind: Kind, headers: Heade
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| etag_matches(value, &etag));
+    let readium_member = matches!(&kind, Kind::Member(_));
     let outcome = tokio::task::spawn_blocking(move || match kind {
         Kind::Manifest => publication(&epub, mtime, size).map(|(manifest, _)| {
             let mut body = manifest.clone();
@@ -200,6 +206,12 @@ async fn serve(state: Arc<AppState>, book_id: String, kind: Kind, headers: Heade
         axum::http::HeaderName::from_static("x-robots-tag"),
         HeaderValue::from_static("noindex"),
     );
+    if readium_member {
+        out.insert(
+            axum::http::HeaderName::from_static(crate::security::READIUM_MEMBER),
+            HeaderValue::from_static("1"),
+        );
+    }
     response
 }
 
@@ -360,6 +372,9 @@ impl Doc {
 
 /// Parse XML with the namespace resolution lxml applies (`_parser` has entity resolution off and no recovery).
 pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
+    if bytes.len() > MAX_XML_BYTES {
+        return None;
+    }
     let mut reader = NsReader::from_reader(bytes);
     reader.config_mut().trim_text(false);
     let mut nodes: Vec<Node> = Vec::new();
@@ -370,6 +385,9 @@ pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
         let opens = matches!(event, Event::Start(_));
         match event {
             Event::Start(start) | Event::Empty(start) => {
+                if stack.len() >= MAX_XML_DEPTH || nodes.len() >= MAX_XML_NODES {
+                    return None;
+                }
                 let ns = match &resolved {
                     quick_xml::name::ResolveResult::Bound(ns) => {
                         Some(String::from_utf8_lossy(ns.as_ref()).into_owned())
@@ -519,7 +537,13 @@ fn append_text(nodes: &mut [Node], stack: &[usize], value: String) {
 fn read_member(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<u8>> {
     let mut file = archive.by_name(name).ok()?;
     let mut data = Vec::new();
-    file.read_to_end(&mut data).ok()?;
+    file.by_ref()
+        .take(MAX_RESOURCE_BYTES + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() as u64 > MAX_RESOURCE_BYTES {
+        return None;
+    }
     Some(data)
 }
 
@@ -1147,7 +1171,7 @@ fn sanitize_markup(data: &[u8], media_type: &str) -> Option<Vec<u8>> {
             cursor = script_close_end(data, end + 1).unwrap_or(data.len());
             continue;
         }
-        if closing || data.get(end.wrapping_sub(1)) == Some(&b'/') {
+        if closing {
             out.extend_from_slice(token);
             cursor = end + 1;
             continue;
@@ -1238,10 +1262,12 @@ fn active_attribute_spans(data: &[u8], mut cursor: usize, end: usize) -> Vec<(us
     let mut spans = Vec::new();
     while cursor < end {
         let whitespace = cursor;
-        while cursor < end && data[cursor].is_ascii_whitespace() {
+        // HTML tokenizes `/` before an attribute name as a self-closing marker it then reconsumes, so
+        // `<img src=x /onerror=...>` carries a real `onerror`. Skip it as a separator and remove it with the attribute.
+        while cursor < end && (data[cursor].is_ascii_whitespace() || data[cursor] == b'/') {
             cursor += 1;
         }
-        if cursor >= end || data[cursor] == b'/' {
+        if cursor >= end {
             break;
         }
         let name_start = cursor;
@@ -1351,7 +1377,7 @@ fn decode_entities(value: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{dirname, href, normpath, quote, resolve, unquote};
+    use super::{dirname, href, normpath, quote, resolve, sanitize_markup, unquote};
 
     #[test]
     fn paths_and_urls_match_posixpath_and_urllib() {
@@ -1369,5 +1395,35 @@ mod tests {
         assert_eq!(href("OPS/a b.xhtml", "ar g"), "OPS/a%20b.xhtml#ar%20g");
         assert_eq!(unquote("a%20b%C3%A9"), "a bé");
         assert_eq!(unquote("100%"), "100%");
+    }
+
+    fn sanitized(input: &str, media_type: &str) -> String {
+        let bytes = sanitize_markup(input.as_bytes(), media_type).expect("well-formed input");
+        String::from_utf8(bytes).expect("utf-8 output")
+    }
+
+    #[test]
+    fn self_closing_tags_do_not_smuggle_event_handlers() {
+        // Regression: the scanner used to copy any token ending in `/` unchanged, so `<img .../>` kept `onerror`.
+        let hostile = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="x" onerror="alert(1)"/><svg onload="alert(2)"/><iframe srcdoc="&lt;script&gt;alert(3)&lt;/script&gt;"/></body></html>"#;
+        let clean = sanitized(hostile, "application/xhtml+xml");
+        assert!(!clean.contains("onerror"), "{clean}");
+        assert!(!clean.contains("onload"), "{clean}");
+        assert!(!clean.contains("srcdoc"), "{clean}");
+        assert!(clean.contains("<img src=\"x\""), "{clean}");
+    }
+
+    #[test]
+    fn html_slash_attribute_separator_is_sanitized() {
+        // HTML parses `<img src=x /onerror=...>` as an `onerror` attribute even though the scanner sees a slash.
+        let clean = sanitized(r#"<p><img src=x /onerror=alert(1)>text</p>"#, "text/html");
+        assert!(!clean.contains("onerror"), "{clean}");
+        assert!(clean.contains("text"), "{clean}");
+    }
+
+    #[test]
+    fn clean_self_closing_markup_keeps_its_exact_bytes() {
+        let clean = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><br/><img src="a.png" /></body></html>"#;
+        assert_eq!(sanitized(clean, "application/xhtml+xml"), clean);
     }
 }

@@ -35,6 +35,17 @@ impl Turnstile {
         &self.site_key
     }
 
+    /// True when exactly one of the two variables is set: the check cannot run, and silently dropping it would make a
+    /// configuration mistake look like a working deployment.
+    pub fn misconfigured() -> bool {
+        let set = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty())
+        };
+        set("TURNSTILE_SITE_KEY") != set("TURNSTILE_SECRET_KEY")
+    }
+
     /// `POST https://challenges.cloudflare.com/turnstile/v0/siteverify`, `success` in the answer.
     pub async fn verify(&self, client: &reqwest::Client, token: &str, remote_ip: &str) -> bool {
         if token.is_empty() || token.len() > MAX_TOKEN {

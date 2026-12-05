@@ -4,6 +4,7 @@ import VideoCard from '../../components/VideoCard.astro'
 import { videos as allVideos } from '../../data/videos'
 import { getTranscript, formatTimestamp } from '../../data/video-transcripts'
 import { videoDescription, videoMetaDescription, videoUploadDate } from '../../utils/video-seo'
+import { jsonLdText } from '../../utils/jsonld'
 const { id } = Astro.params
 const video = id ? allVideos.find((item) => item.id === id) : undefined
 if (!video) return new Response(null, { status: 404 })
@@ -50,7 +51,7 @@ const videoJsonLd = {
 
 <BaseLayout title={`${video.providerTitle} | Video`} description={videoMetaDescription(video)} ogImage={video.thumbnail ?? undefined} ogImageAlt={video.providerTitle} canonical={`/video/${video.id}/`} ogType="article">
   <Fragment slot="head">
-    <script type="application/ld+json" set:html={JSON.stringify(videoJsonLd)} />
+    <script type="application/ld+json" set:html={jsonLdText(videoJsonLd)} />
   </Fragment>
   <p class="back"><a href="/video/">← Kembali ke Video</a></p>
 

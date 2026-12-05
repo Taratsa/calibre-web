@@ -43,7 +43,7 @@ fn t(locale: &str, en: &'static str, id: &'static str) -> &'static str {
 
 /// Flask's `validate_mime_type` asks libmagic whether the content matches an allowed type. There is no libmagic here, so
 /// the content is checked against the signature of the format its extension names; an extension with no entry is refused.
-fn content_matches(extension: &str, head: &[u8]) -> bool {
+pub(crate) fn content_matches(extension: &str, head: &[u8]) -> bool {
     let starts = |prefix: &[u8]| head.starts_with(prefix);
     let at = |offset: usize, tag: &[u8]| head.get(offset..offset + tag.len()) == Some(tag);
     match extension {

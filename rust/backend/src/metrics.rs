@@ -304,7 +304,13 @@ pub fn observe_cover_conversion(resolution: &str, seconds: f64) {
 /// The `after_request` hook: wrap the router with `axum::middleware::from_fn(metrics::track)`.
 pub async fn track(request: Request, next: Next) -> Response {
     let started = Instant::now();
-    let method = request.method().as_str().to_owned();
+    // HTTP method tokens are client-controlled: an arbitrary token would create a new series per request.
+    let method = match request.method().as_str() {
+        known @ ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS") => {
+            known.to_owned()
+        }
+        _ => "other".to_owned(),
+    };
     let endpoint = request
         .extensions()
         .get::<MatchedPath>()

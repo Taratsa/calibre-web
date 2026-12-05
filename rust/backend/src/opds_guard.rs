@@ -9,13 +9,15 @@
 //! reveal which routes exist to a client that cannot use them anyway).
 
 use crate::authdb::{self, LoginUser};
-use crate::{AppState, plain, settings};
+use crate::{AppState, password, plain, settings};
 use axum::Router;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+use tokio::sync::Semaphore;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/opds/{*rest}", any(guard))
@@ -69,27 +71,58 @@ enum Checked {
     Verified(LoginUser),
 }
 
+/// A hash of a password nobody knows, verified for unknown usernames so the response time does not reveal which
+/// accounts exist. Generated once; the cost is one scrypt.
+static DUMMY_HASH: LazyLock<String> =
+    LazyLock::new(|| password::generate("not-a-real-opds-account"));
+/// scrypt is 32 MiB per attempt: bound how many Basic-auth verifications run at once across the process.
+static SCRYPT: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
+
 async fn check_basic(state: &Arc<AppState>, headers: &HeaderMap) -> Checked {
     let Some((name, password)) = basic_credentials(headers) else {
         return Checked::Absent;
     };
-    let app_db = state.app_db.clone();
     let lookup = name.trim().to_lowercase();
+    let ip = crate::twofa::client_ip(headers);
+    let minute = Duration::from_secs(60);
+    let day = Duration::from_secs(86400);
+    let name_key = format!("basic-name:{lookup}");
+    let day_key = format!("basic-name-day:{lookup}");
+    let ip_key = format!("basic-ip:{ip}");
+    // Failed attempts only: a working OPDS client keeps its own counters empty.
+    if state.limits.blocked(&name_key, 3, minute)
+        || state.limits.blocked(&day_key, 40, day)
+        || state.limits.blocked(&ip_key, 10, minute)
+    {
+        return Checked::Invalid;
+    }
+    if password.len() > 256 {
+        return Checked::Invalid;
+    }
+    let app_db = state.app_db.clone();
     let user = tokio::task::spawn_blocking(move || authdb::find_user(&app_db, &lookup))
         .await
         .ok()
         .and_then(Result::ok)
         .flatten();
-    let Some(user) = user else {
-        return Checked::Invalid;
+    let (stored, known) = match &user {
+        Some(user) => (user.password.clone(), true),
+        None => (DUMMY_HASH.clone(), false),
     };
-    let stored = user.password.clone();
-    let verified = tokio::task::spawn_blocking(move || crate::password::verify(&stored, &password))
+    let permit = SCRYPT.acquire().await.ok();
+    let verified = tokio::task::spawn_blocking(move || password::verify(&stored, &password))
         .await
         .unwrap_or(false);
-    if verified {
-        Checked::Verified(user)
+    drop(permit);
+    if verified && known {
+        state.limits.clear(&name_key);
+        state.limits.clear(&day_key);
+        state.limits.clear(&ip_key);
+        Checked::Verified(user.expect("a verified login has a user"))
     } else {
+        state.limits.allow(&name_key, 3, minute);
+        state.limits.allow(&day_key, 40, day);
+        state.limits.allow(&ip_key, 10, minute);
         Checked::Invalid
     }
 }

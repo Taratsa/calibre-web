@@ -5,6 +5,7 @@ import Pagination from '~/components/Pagination.astro';
 import AuthorCloud from '~/components/AuthorCloud.astro';
 import { getAllAuthors, booksByAuthor, paginate, authorText } from '~/data';
 import { authorByPathSegment, authorPath } from '~/utils/author-url';
+import { jsonLdText } from '~/utils/jsonld';
 
 const { id } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
@@ -33,7 +34,7 @@ const jsonLd = {
 
 <BaseLayout title={`Pengarang: ${author.name}`} description={`${author.name} — ${total} buku di Pustaka Taratsa`} canonical={baseUrl} ogType="profile">
   <Fragment slot="head">
-    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+    <script type="application/ld+json" set:html={jsonLdText(jsonLd)} />
   </Fragment>
 
   <p><a href="/author/">‹ Semua pengarang</a></p>

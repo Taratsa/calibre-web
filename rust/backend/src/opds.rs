@@ -698,7 +698,7 @@ pub async fn gate(
         }
     };
     let basic = opds_guard::basic_identity(state, headers).await;
-    let (access, _signed_in) = match basic {
+    let (access, signed_in) = match basic {
         BasicOutcome::User(access) => (access, true),
         BasicOutcome::Invalid => return Err(plain::basic_challenge()),
         BasicOutcome::TwoFactor(refusal) => return Err(refusal),
@@ -717,6 +717,9 @@ pub async fn gate(
             }
         },
     };
+    if !signed_in && !settings.anonymous_browse {
+        return Err(plain::basic_challenge());
+    }
     // Inactive in production: refuse loudly instead of answering with the wrong rules.
     if settings.reverse_proxy_login
         || settings.use_google_drive

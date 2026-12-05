@@ -6,7 +6,7 @@
 use crate::{AppState, authdb, login, session};
 use axum::Router;
 use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde_json::Value;
@@ -65,7 +65,7 @@ fn redirect(location: &str) -> Response {
 }
 
 fn clear_cookie(name: &str, same_site: &str) -> String {
-    format!("{name}=; Max-Age=0; HttpOnly; Path=/; SameSite={same_site}")
+    format!("{name}=; Max-Age=0; HttpOnly; Path=/; SameSite={same_site}; Secure")
 }
 
 fn query_value(uri: &axum::http::Uri, name: &str) -> Option<String> {
@@ -143,13 +143,17 @@ async fn logout(
     let mut response = redirect(&location);
     response.headers_mut().append(
         header::SET_COOKIE,
-        HeaderValue::from_static("session=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax"),
+        HeaderValue::from_static("session=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax; Secure"),
     );
     if cookie_value(&headers, REMEMBER_COOKIE).is_some()
         && let Ok(value) = HeaderValue::from_str(&clear_cookie(REMEMBER_COOKIE, "Strict"))
     {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
+    response.headers_mut().insert(
+        HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
+    );
     response
 }
 
@@ -162,11 +166,11 @@ mod tests {
     fn logout_cookies_match_flask_cookie_policy() {
         assert_eq!(
             clear_cookie("session", "Lax"),
-            "session=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax"
+            "session=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax; Secure"
         );
         assert_eq!(
             clear_cookie("remember_token", "Strict"),
-            "remember_token=; Max-Age=0; HttpOnly; Path=/; SameSite=Strict"
+            "remember_token=; Max-Age=0; HttpOnly; Path=/; SameSite=Strict; Secure"
         );
     }
 

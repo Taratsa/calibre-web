@@ -70,6 +70,25 @@ pub fn read_settings(app_db: &FsPath) -> rusqlite::Result<LogSettings> {
     Ok(row.unwrap_or_default())
 }
 
+/// A configured "log" must not become a way to read the database or the app key. Refuse the file types that carry
+/// credentials or user data, both when the setting is saved and when it is resolved for viewing/download.
+pub fn is_secret_like(path: &FsPath) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with('.') {
+        return true;
+    }
+    let extension = lower
+        .rsplit_once('.')
+        .map_or("", |(_, extension)| extension);
+    matches!(
+        extension,
+        "db" | "sqlite" | "sqlite3" | "key" | "pem" | "p12" | "pfx" | "env" | "toml" | "json"
+    )
+}
+
 /// `logger._absolute_log_file`: `configured` made absolute, or `default` when empty.
 pub fn absolute(configured: &str, config_dir: &FsPath, default: &str) -> PathBuf {
     if configured.is_empty() {
@@ -91,6 +110,9 @@ pub fn absolute(configured: &str, config_dir: &FsPath, default: &str) -> PathBuf
             std::path::Component::CurDir => {}
             other => out.push(other.as_os_str()),
         }
+    }
+    if is_secret_like(&out) {
+        return config_dir.join(default);
     }
     out
 }

@@ -1,4 +1,5 @@
 ---
+import { decodeHTML } from 'entities';
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import SearchTabs from '~/components/SearchTabs.astro';
@@ -245,7 +246,7 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
                 <Cover image={book.cover_url.replace(/\?.*$/, '')} alt="" width={72} height={108} loading="lazy" />
               </a>
               <div>
-                <h3 class="search-passage__title"><a href={`${bookPath(book)}/`} set:html={book.title.trim()} /></h3>
+                <h3 class="search-passage__title"><a href={`${bookPath(book)}/`}>{decodeHTML(book.title.trim())}</a></h3>
                 {book.authors.length > 0 && (
                   <p class="search-passage__authors">
                     {book.authors.map((author, index) => (

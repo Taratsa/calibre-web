@@ -168,13 +168,13 @@ fn csrf_for(headers: &HeaderMap, secret: &[u8], at: u64) -> (String, Option<Stri
 }
 
 fn session_cookie_header(value: &str) -> String {
-    format!("{SESSION_COOKIE}={value}; HttpOnly; Path=/; SameSite=Lax")
+    format!("{SESSION_COOKIE}={value}; HttpOnly; Path=/; SameSite=Lax; Secure")
 }
 
 fn remember_cookie_header(value: &str) -> String {
     let expires =
         httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(REMEMBER_SECONDS));
-    format!("remember_token={value}; Expires={expires}; HttpOnly; Path=/; SameSite=Strict")
+    format!("remember_token={value}; Expires={expires}; HttpOnly; Path=/; SameSite=Strict; Secure")
 }
 
 /// The signed carrier between the password step and the second step: `uid`, `remember`, `next` and an expiry. It holds
@@ -219,11 +219,13 @@ fn read_pending(secret: &[u8], value: &str, at: u64) -> Option<Pending> {
 }
 
 fn pending_cookie_header(value: &str) -> String {
-    format!("{PENDING_COOKIE}={value}; Max-Age={PENDING_SECONDS}; HttpOnly; Path=/; SameSite=Lax")
+    format!(
+        "{PENDING_COOKIE}={value}; Max-Age={PENDING_SECONDS}; HttpOnly; Path=/; SameSite=Lax; Secure"
+    )
 }
 
 fn clear_cookie_header(name: &str) -> String {
-    format!("{name}=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax")
+    format!("{name}=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax; Secure")
 }
 
 async fn show_login(
@@ -399,6 +401,34 @@ async fn submit_login(
     // Re-render with the token the browser sent: it is the signed form of this session's value.
     let csrf = token.to_owned();
 
+    // A partial Turnstile configuration silently disables the bot check; refuse to log in until the operator fixes it.
+    if state.turnstile.is_none() && crate::turnstile::Turnstile::misconfigured() {
+        return rerender(
+            "Login is temporarily unavailable: the Turnstile keys are incomplete.",
+            StatusCode::SERVICE_UNAVAILABLE,
+            &csrf,
+            None,
+        );
+    }
+    // Cheap limit check before the outbound siteverify: a blocked key must not make the server do network work.
+    let pre_ip = format!("login-ip:{}", client_ip(&headers));
+    if state.limits.blocked(
+        &format!("login-name:{username}"),
+        3,
+        Duration::from_secs(60),
+    ) || state.limits.blocked(
+        &format!("login-name-day:{username}"),
+        40,
+        Duration::from_secs(86_400),
+    ) || state.limits.blocked(&pre_ip, 10, Duration::from_secs(60))
+    {
+        return rerender(
+            auth_page::strings(locale).rate_limited,
+            StatusCode::OK,
+            &csrf,
+            None,
+        );
+    }
     // Turnstile before the password: a bot must not spend an account's scrypt budget.
     if let Some(turnstile) = state.turnstile.as_ref() {
         let token = field(&form, "cf-turnstile-response").unwrap_or("");
@@ -417,7 +447,7 @@ async fn submit_login(
 
     // Flask's limits on /login, plus a per-address guard against username spraying.
     let minute = Duration::from_secs(60);
-    let day = Duration::from_secs(24 * 60);
+    let day = Duration::from_secs(24 * 60 * 60);
     let ip_key = format!("login-ip:{}", client_ip(&headers));
     let allowed = state
         .limits
@@ -495,6 +525,10 @@ async fn submit_login(
     }
 
     state.limits.clear(&format!("login-name:{username}"));
+    state.limits.clear(&format!("login-name-day:{username}"));
+    state
+        .limits
+        .clear(&format!("login-ip:{}", client_ip(&headers)));
     if user.has_twofa() {
         let pending = Pending {
             uid: user.id,
@@ -696,7 +730,7 @@ async fn submit_twofa(
             field(&form, "recovery_code").is_some(),
         );
     }
-    let key = format!("2fa:{}", pending.uid);
+    let key = format!("2fa:{}:{}", pending.uid, client_ip(&headers));
     if !state.limits.allow(&key, 5, Duration::from_secs(60)) {
         let strings = auth_page::strings(locale);
         let seconds = state.limits.retry_after(&key, Duration::from_secs(60));

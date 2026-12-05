@@ -13,6 +13,8 @@ use std::sync::Arc;
 pub const READER_PAGE: &str = "x-internal-reader-page";
 /// Set by the login pages, which load Cloudflare Turnstile's script and iframe.
 pub const AUTH_PAGE: &str = "x-internal-auth-page";
+/// Set by `/show/readium/<id>/<member>` responses: publication content gets a policy with no scripts at all.
+pub const READIUM_MEMBER: &str = "x-internal-readium-member";
 
 /// Cloudflare Turnstile serves its widget script and the challenge iframe from this origin.
 pub const TURNSTILE_ORIGIN: &str = "https://challenges.cloudflare.com";
@@ -29,9 +31,17 @@ fn default_sources(trusted_hosts: &str) -> Vec<&str> {
 
 pub fn content_security_policy(trusted_hosts: &str) -> String {
     format!(
-        "default-src {}; font-src 'self' data:; img-src 'self' data:; object-src 'none';",
+        "default-src {}; font-src 'self' data:; img-src 'self' data:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self';",
         default_sources(trusted_hosts).join(" ")
     )
+}
+
+/// A chapter or asset inside an EPUB: scripts cannot run even if a sanitiser bug lets one through. Styles, images,
+/// fonts and media keep working; nothing may be framed, submitted or based elsewhere.
+pub fn readium_member_policy() -> String {
+    "default-src 'none'; img-src * data: blob:; style-src 'unsafe-inline' *; font-src * data:; media-src *; \
+     script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+        .to_owned()
 }
 
 /// `request.endpoint == "web.read_book"` in `add_security_headers`: the viewer renders pages and fonts from `blob:`
@@ -40,7 +50,7 @@ pub fn content_security_policy(trusted_hosts: &str) -> String {
 pub fn reader_content_security_policy(trusted_hosts: &str) -> String {
     let sources = default_sources(trusted_hosts).join(" ");
     format!(
-        "default-src {sources}; font-src 'self' data: blob: ; img-src 'self' data: blob: ; style-src-elem 'self' blob: 'unsafe-inline'; frame-src 'self' blob:; script-src-elem {sources} blob:; object-src 'none';"
+        "default-src {sources}; font-src 'self' data: blob: ; img-src 'self' data: blob: ; style-src-elem 'self' blob: 'unsafe-inline'; frame-src 'self' blob:; script-src-elem {sources} blob:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self';"
     )
 }
 
@@ -52,12 +62,15 @@ pub async fn layer(
     let mut response = next.run(request).await;
     let reader_page = response.headers_mut().remove(READER_PAGE).is_some();
     let auth_page = response.headers_mut().remove(AUTH_PAGE).is_some();
+    let readium_member = response.headers_mut().remove(READIUM_MEMBER).is_some();
     let trusted_hosts = state
         .settings()
         .await
         .map(|s| s.trusted_hosts.clone())
         .unwrap_or_default();
-    let policy = if reader_page {
+    let policy = if readium_member {
+        readium_member_policy()
+    } else if reader_page {
         reader_content_security_policy(&trusted_hosts)
     } else if auth_page {
         content_security_policy(&format!("{trusted_hosts},{TURNSTILE_ORIGIN}"))
@@ -83,7 +96,15 @@ pub async fn layer(
         .or_insert(HeaderValue::from_static("1; mode=block"));
     headers
         .entry(header::STRICT_TRANSPORT_SECURITY)
-        .or_insert(HeaderValue::from_static("max-age=31536000"));
+        .or_insert(HeaderValue::from_static(
+            "max-age=31536000; includeSubDomains",
+        ));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers
+        .entry(HeaderName::from_static("cross-origin-opener-policy"))
+        .or_insert(HeaderValue::from_static("same-origin"));
     if let Some(onion) = state
         .onion_location
         .as_deref()

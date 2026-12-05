@@ -193,7 +193,7 @@ fn profile_page(
             || userrules::has_flag(user.role, ROLE_ADMIN))
     {
         format!(
-            "<label for=\"password\">{} <span class=\"plain-muted\">({})</span></label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\">\n<p><a href=\"/me/2fa\">{}</a></p>\n",
+            "<label for=\"current_password\">Password saat ini</label><input id=\"current_password\" name=\"current_password\" type=\"password\" autocomplete=\"current-password\">\n<label for=\"password\">{} <span class=\"plain-muted\">({})</span></label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\">\n<p><a href=\"/me/2fa\">{}</a></p>\n",
             e(labels.text("Password")),
             e(labels.text("leave blank to keep the current password")),
             e(labels.text("Two-Step Verification (2FA)")),
@@ -450,6 +450,41 @@ async fn save(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Byte
             );
         }
     };
+
+    if edit.new_password.is_some() {
+        let posted = value(&form, "current_password").unwrap_or("");
+        let app_db = state.app_db.clone();
+        let id = user.id;
+        let stored = tokio::task::spawn_blocking(move || users_db::password_hash(&app_db, id))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        let current = posted.to_owned();
+        let verified = match stored {
+            Some(hash) if !current.is_empty() => {
+                tokio::task::spawn_blocking(move || password::verify(&hash, &current))
+                    .await
+                    .unwrap_or(false)
+            }
+            _ => false,
+        };
+        if !verified {
+            return page(
+                profile_page(
+                    &state,
+                    &settings,
+                    &user,
+                    &secret,
+                    &headers,
+                    Some("Password lama salah. Masukkan kata sandi saat ini untuk mengubahnya."),
+                    None,
+                ),
+                StatusCode::OK,
+            );
+        }
+    }
+    let password_changed = edit.new_password.is_some();
     let hash = match edit.new_password.clone() {
         Some(password) => {
             match tokio::task::spawn_blocking(move || password::generate(&password)).await {
@@ -536,6 +571,12 @@ async fn save(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Byte
         )
     })
     .await;
+    if password_changed {
+        // A password change invalidates every session, including a stolen one.
+        let app_db = state.app_db.clone();
+        let _ = tokio::task::spawn_blocking(move || authdb::delete_sessions(&app_db, id)).await;
+        return redirect("/login?next=%2Fme", None);
+    }
     page(
         profile_page(
             &state,

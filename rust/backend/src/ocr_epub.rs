@@ -9,6 +9,7 @@ use ammonia::{Builder, UrlRelative};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
 
@@ -31,6 +32,28 @@ impl std::error::Error for EpubError {}
 pub struct Extracted {
     pub content: String,
     pub page_count: usize,
+}
+
+// A hostile EPUB is tiny compressed and huge expanded: every member read is capped, as is the parsed tree.
+const MAX_CONTAINER_BYTES: usize = 1024 * 1024;
+const MAX_OPF_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SPINE_MEMBER_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_XML_DEPTH: usize = 256;
+const MAX_NODES: usize = 1_000_000;
+
+/// Read at most `limit` bytes; a member that claims or expands to more is refused before it fills memory.
+fn read_capped<R: Read>(reader: R, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut data)?;
+    if data.len() > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "ZIP member exceeds the size limit",
+        ));
+    }
+    Ok(data)
 }
 
 /// The name of a comment node (never a valid element name).
@@ -203,6 +226,9 @@ fn parse_attrs(mut source: &str) -> Vec<(String, String)> {
 
 /// Recovering enough XML for EPUB XHTML. The caller gets `None` only for a wholly empty/broken document.
 fn parse_document(bytes: &[u8]) -> Option<Node> {
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return None;
+    }
     // XML line-end normalisation: CRLF and a lone CR are one LF, before anything else reads the text.
     let source = String::from_utf8_lossy(bytes)
         .replace("\r\n", "\n")
@@ -210,6 +236,7 @@ fn parse_document(bytes: &[u8]) -> Option<Node> {
     let mut root = Node::new("__root".to_owned(), Vec::new());
     let mut stack: Vec<Node> = Vec::new();
     let mut at = 0usize;
+    let mut node_count = 0usize;
     let append_text = |text: &str, stack: &mut Vec<Node>, root: &mut Node| {
         let text = decode_entities(text);
         if text.is_empty() {
@@ -300,6 +327,10 @@ fn parse_document(bytes: &[u8]) -> Option<Node> {
         if name.is_empty() {
             at = end + 1;
             continue;
+        }
+        node_count += 1;
+        if node_count > MAX_NODES || stack.len() >= MAX_XML_DEPTH {
+            return None;
         }
         let mut node = Node::new(name, parse_attrs(&inside[name_end..]));
         node.scope_from(stack.last());
@@ -448,8 +479,7 @@ fn rootfile_and_spine(archive: &mut ZipArchive<File>) -> Result<(String, Vec<Str
     let container = archive
         .by_name("META-INF/container.xml")
         .map_err(|e| EpubError::Unavailable(e.to_string()))?;
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut { container }, &mut bytes)
+    let bytes = read_capped(container, MAX_CONTAINER_BYTES)
         .map_err(|e| EpubError::Unavailable(e.to_string()))?;
     let container = parse_document(&bytes)
         .ok_or_else(|| EpubError::Unavailable("EPUB container has no rootfile".to_owned()))?;
@@ -467,13 +497,11 @@ fn rootfile_and_spine(archive: &mut ZipArchive<File>) -> Result<(String, Vec<Str
             "EPUB OPF file is missing".to_owned(),
         ));
     }
-    let mut opf_file = archive
+    let opf_file = archive
         .by_name(&opf)
         .map_err(|e| EpubError::Unavailable(e.to_string()))?;
-    let mut data = Vec::new();
-    std::io::Read::read_to_end(&mut opf_file, &mut data)
-        .map_err(|e| EpubError::Unavailable(e.to_string()))?;
-    drop(opf_file);
+    let data =
+        read_capped(opf_file, MAX_OPF_BYTES).map_err(|e| EpubError::Unavailable(e.to_string()))?;
     let package = parse_document(&data)
         .ok_or_else(|| EpubError::Unavailable("EPUB OPF file is missing".to_owned()))?;
     let mut manifest: HashMap<String, (String, String)> = HashMap::new();
@@ -667,17 +695,29 @@ pub fn extract_epub(path: &Path) -> Result<Extracted, EpubError> {
     let mut archive = ZipArchive::new(file).map_err(|e| EpubError::Unavailable(e.to_string()))?;
     let (_, paths) = rootfile_and_spine(&mut archive)?;
     let mut fragments = Vec::new();
+    let mut extracted = 0usize;
     for name in paths {
-        let mut file = archive
+        let file = archive
             .by_name(&name)
             .map_err(|e| EpubError::Unavailable(e.to_string()))?;
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut bytes)
-            .map_err(|e| EpubError::Unavailable(e.to_string()))?;
+        let bytes = match read_capped(file, MAX_SPINE_MEMBER_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!("skipping oversized EPUB member {name}: {error}");
+                continue;
+            }
+        };
         let value = fragment(&bytes);
-        if !value.is_empty() {
-            fragments.push(value);
+        if value.is_empty() {
+            continue;
         }
+        extracted += value.len();
+        if extracted > MAX_EXTRACTED_BYTES {
+            return Err(EpubError::Unavailable(
+                "EPUB text exceeds the extraction limit".to_owned(),
+            ));
+        }
+        fragments.push(value);
     }
     if fragments.is_empty() {
         return Err(EpubError::NoText(

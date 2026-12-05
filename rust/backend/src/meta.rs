@@ -117,10 +117,20 @@ fn children_local(doc: &Doc, index: usize, local: &str) -> Vec<usize> {
         .collect()
 }
 
+/// OPF, container, cover: never more than the largest sensible EPUB member. A ZIP bomb must fail here, before it is
+/// read into memory (the parser caps and depth limits live in `readium::parse_xml`).
+const MAX_METADATA_MEMBER_BYTES: u64 = 32 * 1024 * 1024;
+
 fn read_member(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<u8>> {
     let mut file = archive.by_name(name).ok()?;
     let mut data = Vec::new();
-    file.read_to_end(&mut data).ok()?;
+    file.by_ref()
+        .take(MAX_METADATA_MEMBER_BYTES + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() as u64 > MAX_METADATA_MEMBER_BYTES {
+        return None;
+    }
     Some(data)
 }
 

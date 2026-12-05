@@ -1099,6 +1099,63 @@ Two live search systems (plus the legacy advanced-search form):
   login route. `rust/backend/src/main.rs` now defaults the filter to `info` when `RUST_LOG` is unset (that fix ships with
   the next backend image rebuild); `.env` needs no change
 
+### Security hardening (2026-12-05, audit fixes)
+- **Readium sanitizer**: `sanitize_markup` no longer copies self-closing tags unchanged, and the attribute scanner treats
+  `/` before an attribute name as a separator, so `<img .../>`, `<svg onload=.../>` and `<img src=x /onerror=...>` lose
+  their handlers. Member responses (`/show/readium/<id>/<member>`) carry `x-internal-readium-member`; `security.rs`
+  swaps in a policy with `script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`.
+  Tests: three hostile/clean cases in `readium.rs` (clean self-closing bytes stay identical).
+- **ZIP/XML limits**: `read_member` caps (32 MiB metadata, 64 MiB Readium resources) and `parse_xml` caps (16 MiB,
+  depth 256, 500k nodes); `ocr_epub::read_capped` caps container 1 MiB / OPF 8 MiB / spine member 32 MiB / 64 MiB total,
+  and `parse_document` rejects documents over 32 MiB, deeper than 256 or over 1M nodes. Oversized spine members are
+  skipped with a warning.
+- **Uploads**: `POST /upload` now checks the first 4096 bytes against the extension (`upload_admin::content_matches`,
+  shared) and resolves the target through `library::book_visible` with the caller's language/tag filters (404 otherwise).
+- **Signed files**: `/files/*` still verifies the HMAC but now refuses when anonymous browsing is off, and serves 404 for a
+  book the guest filters hide. Old capability URLs can still live in the CDN until purged; delete/purge on restriction
+  changes.
+- **OPDS Basic**: `check_basic` applies failed-attempt limits (3/min + 40/day per username, 10/min per IP), verifies a
+  dummy hash for unknown usernames, caps passwords at 256 bytes and bounds concurrent scrypt with a semaphore (8).
+  Successful requests clear their counters; a working OPDS client is never throttled by its own successes. OPDS feeds and
+  downloads now honour `config_anonbrowse` (401 when off).
+- **Sessions/2FA**: credential cookies (`session`, `remember_token`, 2FA pending/enrolment, clears) carry `Secure`.
+  Password change requires `current_password`; 2FA enrolment is refused while a secret is active (disable first, which
+  needs a code); password, 2FA enable and 2FA disable call `authdb::delete_sessions` (sign out everywhere). A session
+  cookie without `_random` is anonymous (no revocation row to check). Expired `user_session` rows are pruned on the next
+  login for that account.
+- **First boot**: the admin password is `TARATSA_ADMIN_PASSWORD` when set, otherwise random and printed once at `warn`;
+  `admin123` is gone (`tests/appdb_init.rs` asserts it no longer verifies).
+- **Log paths**: `logs_admin::is_secret_like` refuses/ignores `.db`, `.sqlite*`, `.key`, `.pem`, `.p12/.pfx`, `.env`,
+  `.toml`, `.json` and dotfiles, both when saving `config_logfile` and when resolving it for `/admin/logfile`,
+  `/admin/logdownload/*` and `/admin/debug`.
+- **Rate limits**: the map evicts its oldest key instead of clearing all; the login day window is 24 h (was 24 min) and
+  success clears name/day/IP; 2FA limit key includes the client IP; a `blocked` pre-check runs before Turnstile so a
+  blocked key costs no siteverify; Turnstile refuses login (503) when exactly one of its two env vars is set.
+- **Metrics**: the `method` label is normalized to GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS/other (arbitrary method tokens
+  no longer grow series). `/metrics` remains public for the Prometheus scrape.
+- **Frontend XSS**: catalog metadata is no longer put through `set:html`; titles/authors/publishers/tags/identifiers/shelf
+  names are decoded once (`decodeHTML`) and rendered as escaped text or built with `escapeHtml`. JSON-LD goes through
+  `utils/jsonld.ts` (`<`, `>`, `&`, U+2028/9 escaped) on book, author, video and clipping pages. `middleware.ts` adds HSTS
+  (`includeSubDomains`), XCTO, XFO, `Referrer-Policy: strict-origin-when-cross-origin`, Permissions-Policy,
+  `Cross-Origin-Opener-Policy: same-origin` and a framing/base/object CSP subset to every Astro response. The Rust layer
+  now also sends Referrer-Policy + COOP, HSTS `includeSubDomains`, and CSP `frame-ancestors 'self'; base-uri 'self';
+  form-action 'self'`; logout sends `Clear-Site-Data: "cache", "cookies", "storage"`.
+- **Dependencies**: `ammonia` pinned `=4.1.9` (was `=4.1.4`; four sanitizer advisories). Not upgraded here: `quick-xml`
+  0.41 and `zip` 9 (API/behaviour changes need the reader/upload parity suites) and `undici` (Node runtime, upgrade via
+  the Astro lockfile).
+- **Modern Web Guidance check (2026-12-05)**: live Chrome run on `/`: LCP 304 ms (cover image, `fetchpriority=high`),
+  CLS 0, TTFB 71 ms, 11 KB document transfer; first six cards eager/high, rest lazy with width/height; preconnect/
+  dns-prefetch for umami, Cloudflare Insights and Formbricks. Login form uses `autocomplete=username/current-password`.
+  The only console error is Formbricks' own `/js/surveys.umd.cjs` 503 (upstream, handled by the embed). CSP is still not
+  enforced on Astro scripts: pages carry inline `is:inline` theme/progress scripts and three third-party scripts
+  (umami, Formbricks, Cloudflare), so a nonce/hash rollout needs Astro `security.csp` plus hashes/resources and a browser
+  pass. Trusted Types, SRI on mutable third-party tags and passkeys are not implemented (no dangerous DOM sinks found in
+  our scripts; third-party tags cannot be SRI-pinned).
+- **Still open, needs deployment/config action**: the origin is directly reachable (Cloudflare bypass) — use Authenticated
+  Origin Pulls plus a CF-IP firewall allowlist; `/metrics` stays public; signed `/files` URLs still have no expiry (only
+  visibility is checked); log path allowlist is suffix-based; catalog metadata is still stored raw (escaping is at
+  render). Caddy/Cloudflare settings were not changed from this host.
+
 ### Author rename and the Edit button (Rust, LIVE 2026-11-28 ~12:33 UTC; image `calibre-web:ocr-post`, rollback `calibre-web:pre-ocr-post`)
 - **`/admin/authors`** (`rust/backend/src/authors_admin.rs`, core in `authors.rs`): admin-only form -> preview (mode, book
   count, sample of titles) -> confirmed run. Session and CSRF are the same ones `/me/2fa` uses; a non-admin gets 403, a

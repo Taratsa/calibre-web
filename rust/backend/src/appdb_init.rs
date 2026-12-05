@@ -36,8 +36,20 @@ const ADMIN_ROLES: i64 = 479;
 const ADMIN_SIDEBAR: i64 = 262_143;
 /// `constants.ROLE_ANONYMOUS`.
 const GUEST_ROLE: i64 = 32;
-/// `constants.DEFAULT_PASSWORD`. The same well-known first-login password Flask used; change it after the first login.
-const DEFAULT_ADMIN_PASSWORD: &str = "admin123";
+/// The first-boot admin password: `TARATSA_ADMIN_PASSWORD` when the operator set one, otherwise a random password
+/// printed once to the log. The old shared `admin123` made every fresh or restored deployment publicly guessable.
+fn initial_admin_password() -> String {
+    if let Ok(configured) = std::env::var("TARATSA_ADMIN_PASSWORD")
+        && !configured.trim().is_empty()
+    {
+        return configured;
+    }
+    let generated = crate::password::generate_random(16);
+    tracing::warn!(
+        "first boot: created admin with password {generated} (set TARATSA_ADMIN_PASSWORD to choose one); change it after signing in"
+    );
+    generated
+}
 
 /// `constants.EXTENSIONS_UPLOAD`, comma-joined (see the module doc for the order).
 const UPLOAD_FORMATS: &str = "txt,pdf,epub,kepub,mobi,azw,azw3,cbr,cbz,cbt,cb7,djvu,djv,prc,doc,docx,fb2,html,rtf,lit,odt,mp3,mp4,ogg,opus,wav,flac,m4a,m4b";
@@ -460,7 +472,7 @@ fn create_default_users(conn: &Connection) -> rusqlite::Result<()> {
                       denied_tags, allowed_tags, denied_column_value, allowed_column_value, view_settings,
                       kobo_only_shelves_sync)
                   VALUES (?1, ?2, ?3, ?4, '', 'en', ?5, 'all', '', '', '', '', '{}', 0)";
-    let hash = crate::password::generate(DEFAULT_ADMIN_PASSWORD);
+    let hash = crate::password::generate(&initial_admin_password());
     conn.execute(
         insert,
         params![
