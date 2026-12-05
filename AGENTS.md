@@ -95,7 +95,7 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   be retried by the normal `bun run enrich:video-transcripts` script from an unblocked IP if captions are added later
 
 ### Video Catalogue (`/video/`, `/video/<id>/`)
-- Two sources in one list (`frontend/src/data/videos.ts`): the WordPress crawl
+- Three sources in one list (`frontend/src/data/videos.ts`): the WordPress crawl
   (`bun run crawl:videos`, upstream `Taratsa/pustaka-video`) and the videos of the
   Arsip Mei 1998 catalogue (`bun run import:videos-mei98`,
   `scripts/import-mei98-videos.ts`). Collection entries carry `collection: "mei-1998"`
@@ -107,6 +107,22 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   that is not a public movie (e.g. the audio-only `pyk6qfgqs…`) is skipped with a
   warning. `crawl:videos` keeps entries from other collections, so a re-crawl does not
   drop them; `import:videos-mei98` is idempotent and skips videos already present
+- Films of the MasasilaM catalogue (https://masasilam.com/film) come through
+  `bun run import:films-masasilam` (`scripts/import-masasilam-films.ts`, 2026-12-04):
+  42 films as `collection: "masasilam-film"`, `postId: 0`. The video played is the FIRST
+  non-trailer entry of `GET /api/films/<slug>`'s `videoSources` (that API redacts YouTube
+  URLs), so the ID comes from that entry's `thumbnailUrl` (`img.youtube.com/vi/<id>`,
+  `archive.org/services/img/<id>`) or `directUrl` (`/items/<id>/`), and otherwise from the
+  anonymous watch handshake (`POST /api/films/<slug>/watch/authorize` → `msl_wsid` cookie
+  and `watchJti`, then `GET .../watch/config` with `X-Watch-Jti`). That gate allows about
+  three calls per ten seconds and answers 429 past that, so `GATE_GAP_MS` (4 s) paces it and
+  a run takes ~3 min. Channel and thumbnail come from YouTube oEmbed or archive metadata,
+  the description is the catalogue's synopsis, and `date` is the release YEAR
+  (`tahunRilis`, e.g. "1955"): the detail page prints the year alone and `videoUploadDate`
+  yields January 1. `catalogueUrl`/`rightsNote` (the catalogue's `catatan`) render as
+  "Katalog film" and "Catatan hak cipta", and related videos come from the same collection.
+  A video oEmbed no longer answers (removed/private, e.g. `dbFHIKlgevA`) is skipped with a
+  warning, and a film already present from another collection keeps that entry.
 - Whole channels come through `bun run import:channel -- --channel @jakartanicus
   --collection jakartanicus` (`scripts/import-channel-videos.ts`, 2026-11-26): `yt-dlp --flat-playlist`
   on the Videos and Live tabs (that listing is NOT bot-checked here), then each new video's watch page for

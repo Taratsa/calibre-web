@@ -19,6 +19,10 @@ export interface CrawledVideo {
   thumbnailUrl?: string
   /** Set for videos that did not come from the WordPress crawl (e.g. `mei-1998`). */
   collection?: string
+  /** Catalogue page the entry was selected from, when that is not the video's own page. */
+  catalogueUrl?: string
+  /** Rights note published by the catalogue (e.g. public domain, or copyright and embedded by permission). */
+  rightsNote?: string
   /** `false` when the owner disallows embedding: link to YouTube instead of an iframe. */
   embeddable?: boolean
 }

@@ -9,14 +9,24 @@ const video = id ? allVideos.find((item) => item.id === id) : undefined
 if (!video) return new Response(null, { status: 404 })
 
 const description = videoDescription(video)
+// Catalogue entries carry the film's release year, not an upload day.
 const posted = new Date(video.date)
-const dateLabel = Number.isNaN(posted.valueOf())
-  ? video.date.slice(0, 10)
-  : posted.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
+const dateLabel = /^\d{4}$/.test(video.date)
+  ? video.date
+  : Number.isNaN(posted.valueOf())
+    ? video.date.slice(0, 10)
+    : posted.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
 
-const samePost = allVideos.filter((item) => item.postId === video.postId && item.id !== video.id).slice(0, 6)
+// A catalogue entry has no source post; its siblings in the same collection are the related videos.
+const sameCollection = video.collection
+  ? allVideos
+      .filter((item) => item.collection === video.collection && item.id !== video.id)
+      .sort((a, b) => new Date(b.date).valueOf() - new Date(a.date).valueOf() || a.title.localeCompare(b.title, 'id'))
+      .slice(0, 6)
+  : []
+const samePost = allVideos.filter((item) => item.postId === video.postId && item.postId !== 0 && item.id !== video.id).slice(0, 6)
 const fallback = allVideos.filter((item) => item.id !== video.id).slice(0, 6)
-const related = samePost.length ? samePost : fallback
+const related = sameCollection.length ? sameCollection : samePost.length ? samePost : fallback
 const transcript = video.type === 'youtube' ? getTranscript(video.id) : null
 // Indonesian is the page language, so only a different transcript language is named.
 const languageNames: Record<string, string> = { en: 'Inggris', th: 'Thai', ms: 'Melayu', zh: 'Mandarin', nl: 'Belanda' }
@@ -97,6 +107,13 @@ const videoJsonLd = {
       <a href={video.channelUrl} target="_blank" rel="noopener noreferrer">{video.channel}</a>
     </p>
     {description && <p class="video-desc">{description}{description.length >= 400 ? '…' : ''}</p>}
+    {video.catalogueUrl && (
+      <p class="video-source">
+        Katalog film:
+        <a href={video.catalogueUrl} target="_blank" rel="noopener noreferrer">{video.catalogueUrl}</a>
+      </p>
+    )}
+    {video.rightsNote && <p class="video-rights">Catatan hak cipta: {video.rightsNote}</p>}
     {video.postId !== 0 && (
       <p class="video-source">
         Sumber artikel:
@@ -146,6 +163,7 @@ const videoJsonLd = {
   .video-fallback { margin: -1rem 0 1.25rem; font-size: 0.9rem; }
   .video-desc { max-width: 48rem; line-height: 1.65; }
   .video-source { margin-top: 1.25rem; overflow-wrap: anywhere; }
+  .video-rights { margin-top: 0.75rem; max-width: 48rem; color: var(--muted); font-size: 0.875rem; line-height: 1.6; }
   .transcript { max-width: 48rem; margin-top: 1.5rem; border-top: 1px solid var(--border); padding-top: 1rem; }
   .transcript summary { cursor: pointer; font-weight: 600; }
   .transcript__note { margin: 0.75rem 0 0; color: var(--muted); font-size: 0.85rem; line-height: 1.5; }

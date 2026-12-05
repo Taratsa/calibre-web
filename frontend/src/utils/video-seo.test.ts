@@ -49,6 +49,9 @@ describe('videoUploadDate', () => {
   test('returns an ISO 8601 timestamp', () => {
     expect(videoUploadDate(video({ date: '2024-03-13' }))).toBe('2024-03-13T00:00:00.000Z');
   });
+  test('a year-only date (a film release year) becomes January 1', () => {
+    expect(videoUploadDate(video({ date: '1955' }))).toBe('1955-01-01T00:00:00.000Z');
+  });
   test('omits a malformed date instead of throwing', () => {
     expect(videoUploadDate(video({ date: 'not a date' }))).toBeUndefined();
     expect(videoUploadDate(video({ date: '' }))).toBeUndefined();
