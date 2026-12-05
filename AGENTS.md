@@ -317,7 +317,11 @@ Two live search systems (plus the legacy advanced-search form):
 - `/search/text/` (Astro, SSR, `noindex`) searches the OCR/EPUB text itself and shows the best passage per book with
   highlighted matches, where in the book it sits ("sekitar 45% dari buku", chunk number / last chunk of that format,
   `lastChunks()`) and a link to `/read/<id>/ocr/<fmt>/`. Optional `format=pdf|epub` (radio group + removable chip;
-  anything else means both). The catalog search (`/search/`, titles/authors/tags) is separate and unchanged
+  anything else means both). The catalog search (`/search/`, titles/authors/tags) is separate and unchanged. The same
+  form searches video titles and subtitles with `corpus=video` (2026-12-05): one page, one query box, one `page`
+  parameter (both indexes are 20 per page, 25 pages max); the radios pick "Teks buku" (default, no `corpus` in the
+  URL) or "Video & subtitle"; the format radios and the syntax help are shared, the video corpus hides `format`
+  (ignored there) and adds a note that results show the best passage per video
 - **Search UI (shared)**: `components/SearchTabs.astro` ("Katalog" / "Di dalam teks") sits above the form on both pages and
   carries the current `q` to the other mode, so the same words can be re-run. The sidebar box is ONE input with two
   submit buttons ("Katalog" = form action `/search/`, also the Enter default; "Di dalam teks" = `formaction="/search/text/"`)
@@ -379,12 +383,13 @@ Two live search systems (plus the legacy advanced-search form):
   word "buruh" does not match "perburuhan"; use fuzzy or a longer word); snippets are plain chunks, not page-accurate
   anchors (the reader has no passage anchors, so a hit opens the book's text page)
 
-### Video and subtitle search (`/search/video/`, 2026-12-04, written: deploy pending)
-- Third tab "Video & subtitle" in `SearchTabs.astro`; page `pages/search/video.astro` (SSR, `noindex`, 503 + `no-store`
-  when Manticore is down), query code `frontend/src/utils/video-fulltext.ts` (same `matchExpression()` and
-  exact-then-`fuzzy=1, distance=1` rules as the book search). One result per video (`group by video_key within group
-  order by weight() desc, kind asc`), best passage, highlighted snippet; a subtitle hit links to the watch URL at
-  `?t=<seconds>s`, a title hit says so. Counts are `count(distinct video_key)`, 20 per page, 25 pages max
+### Video and subtitle search (`/search/text/?corpus=video`, 2026-12-04; merged into the text form 2026-12-05)
+- Same page and form as the book text search (`pages/search/text.astro`); the `corpus=video` radio switches the query
+  to `frontend/src/utils/video-fulltext.ts` (same `matchExpression()` and exact-then-`fuzzy=1, distance=1` rules as
+  the book search, same 20/25 paging). SSR, `noindex`, 503 + `no-store` when Manticore is down. One result per video
+  (`group by video_key within group order by weight() desc, kind asc`), best passage, highlighted snippet; a subtitle
+  hit links to the watch URL at `?t=<seconds>s`, a title hit says so. Counts are `count(distinct video_key)`.
+  `pages/search/video.astro` is only a 301 to this URL (query and page kept), and `SearchTabs.astro` has two tabs
 - A SEPARATE Manticore table `video_chunks(body, video_id, video_key, kind, ts, seq)` (same `min_infix_len=2,
   index_exact_words=1` options), because `text_chunks`' id scheme, `searchableBooks()` and `lastChunks()` assume every
   row is a book. id = `key*100_000 + kind*50_000 + seq` (`fulltext::video_chunk_id`); `kind` 0 = title, 1 = subtitle
@@ -396,7 +401,8 @@ Two live search systems (plus the legacy advanced-search form):
   indexing less. The index is rebuilt wholesale (`truncate` + bulk insert, ~13 s for 3,702 videos / 90,026 passages
   on a scratch Manticore) by the admin button "Rebuild Full-Text Index Now" (`POST /fulltext/run`, after the books),
   as the same visible "Full-text Index" task. It does NOT follow a reseed by itself: run the button after new
-  transcripts or videos. Until the first run the table does not exist and `/search/video/` answers 503
+  transcripts or videos. Until the first run the table does not exist and `/search/text/?corpus=video` answers 503.
+  `/search/video/` is a 301 to that URL (query and page kept), so old links still work
 - Checked 2026-12-04 on a scratch Manticore 32.1.3 (`cargo test --release --test video_index_live -- --ignored` with
   `MANTICORE_URL`/`VIDEO_DATA_DIR`) and a throwaway Astro image: 302 videos for "reformasi", 20 results per page, no
   horizontal overflow at 390 and 1365 px. NOT checked on production

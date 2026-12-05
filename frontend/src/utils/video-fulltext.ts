@@ -2,15 +2,14 @@
  * Read-only full-text search for video titles and transcripts. Manticore is accessed only by the server;
  * the Rust indexer owns the video_chunks schema and keeps at most one result per video on this API.
  */
-import { matchExpression } from './fulltext';
+import { MAX_PAGES, PAGE_SIZE, matchExpression } from './fulltext';
 
 const MANTICORE_URL = (process.env.MANTICORE_URL || '').replace(/\/$/, '');
 const TABLE = 'video_chunks';
 const TIMEOUT_MS = 6000;
 
-export const PAGE_SIZE = 20;
-export const MAX_PAGES = 25;
-export { matchExpression };
+// Both indexes use the same 20-per-page, 25-page window; the page parameter is shared by the one search form.
+export { MAX_PAGES, PAGE_SIZE, matchExpression };
 
 export class VideoFulltextUnavailable extends Error {}
 
@@ -37,16 +36,6 @@ interface SqlAnswer {
 
 export function videoFulltextConfigured(): boolean {
   return MANTICORE_URL !== '';
-}
-
-/** Build a bounded, query-preserving URL for this search mode and its result pager. */
-export function videoFulltextHref(query: string, page = 1): string {
-  const params = new URLSearchParams();
-  if (query) params.set('q', query);
-  const currentPage = clampVideoPage(page);
-  if (currentPage > 1) params.set('page', String(currentPage));
-  const search = params.toString();
-  return `/search/video/${search ? `?${search}` : ''}`;
 }
 
 /** Keep offset calculations and page parameters within the result window Manticore can return. */

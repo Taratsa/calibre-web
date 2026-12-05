@@ -1,8 +1,8 @@
 ---
 // The search modes sit side by side. Each tab carries the current query, so switching mode re-runs the same words
-// in the other index.
+// in the other index. Book text and video subtitles are one search (`/search/text/?corpus=video`), not a third tab.
 export interface Props {
-  active: 'catalog' | 'text' | 'video';
+  active: 'catalog' | 'text';
   q?: string;
 }
 
@@ -10,8 +10,7 @@ const { active, q = '' } = Astro.props;
 const query = q ? `?q=${encodeURIComponent(q)}` : '';
 const tabs = [
   { key: 'catalog', label: 'Katalog', hint: 'judul, penulis, kategori', href: `/search/${query}` },
-  { key: 'text', label: 'Di dalam teks', hint: 'isi buku', href: `/search/text/${query}` },
-  { key: 'video', label: 'Video & subtitle', hint: 'video dan subtitel', href: `/search/video/${query}` },
+  { key: 'text', label: 'Di dalam teks', hint: 'isi buku & subtitel video', href: `/search/text/${query}` },
 ] as const;
 
 ---
