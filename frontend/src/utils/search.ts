@@ -168,14 +168,10 @@ export function hasAdvancedCriteria(request: SearchRequest): boolean {
 
 function containsPhrase(book: SearchableBook, phrase: string): boolean {
   const needle = ` ${phrase} `;
-  const fields = [
-    normalizeText(book.title),
-    normalizeText((book.authors || []).map(a => a.name).join(' ')),
-    ...(book.tags || []).map(normalizeText),
-    normalizeText(book.series ? book.series.name : ''),
-    normalizeText(book.publisher ? book.publisher.name : ''),
-  ];
-  return fields.some(text => ` ${text} `.includes(needle));
+  const matches = (value: string) => ` ${normalizeText(value)} `.includes(needle);
+  if (matches(book.title) || matches((book.authors || []).map(a => a.name).join(' '))) return true;
+  for (const tag of book.tags || []) if (matches(tag)) return true;
+  return matches(book.series ? book.series.name : '') || matches(book.publisher ? book.publisher.name : '');
 }
 
 /**
@@ -226,9 +222,8 @@ export function searchCatalog(request: SearchRequest): SearchOutcome {
   const wantedLang = (request.lang ?? '').trim();
   const wantedFormat = (request.format ?? '').trim().toLowerCase();
   const yearFilterApplied = request.yearFrom != null || request.yearTo != null;
-
   let matches: SearchableBook[] = [];
-  for (const [id, score] of candidates) {
+  for (const [id] of candidates) {
     const book = map.get(id);
     if (!book) continue;
     if (wantedLang && !book.languages.includes(wantedLang)) continue;
@@ -241,7 +236,6 @@ export function searchCatalog(request: SearchRequest): SearchOutcome {
     if (parsed.phrases.some(phrase => !containsPhrase(book, phrase))) continue;
     if (parsed.notPhrases.some(phrase => containsPhrase(book, phrase))) continue;
     matches.push(book);
-    candidates.set(id, score);
   }
 
   const hasText = parsed.words.length > 0 || Object.keys(FIELD_KEYS).some(k => (request[k as FieldRequestKey] ?? '').trim());

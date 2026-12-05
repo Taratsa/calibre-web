@@ -2,15 +2,15 @@
   "name": "calibre-web-readium-reader",
   "private": true,
   "type": "module",
-  "description": "Bundles the Readium ts-toolkit EPUB navigator into cps/static/js/libs/readium.js (global `Readium`).",
+  "description": "Bundles the Readium ts-toolkit EPUB navigator into rust/backend/assets/static/js/libs/readium.js (global `Readium`).",
   "scripts": {
     "build": "vite build"
   },
   "dependencies": {
-    "@readium/navigator": "2.16.1",
-    "@readium/shared": "2.9.0"
+    "@readium/navigator": "2.18.0",
+    "@readium/shared": "2.10.0"
   },
   "devDependencies": {
-    "vite": "^8.3.8"
+    "vite": "^8.4.1"
   }
 }

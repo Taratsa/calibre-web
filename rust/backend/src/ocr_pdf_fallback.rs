@@ -169,8 +169,8 @@ fn write_pdf(pages: &[EncodedPage], target: &Path) -> Result<(), String> {
             Object::Array(vec![
                 Object::Integer(0),
                 Object::Integer(0),
-                Object::Real(points_wide),
-                Object::Real(points_high),
+                Object::Real(f64::from(points_wide)),
+                Object::Real(f64::from(points_high)),
             ]),
         );
         page_dict.set("Resources", Object::Dictionary(resources));

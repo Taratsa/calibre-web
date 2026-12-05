@@ -749,7 +749,7 @@ async fn atom_feeds_meet_the_opds_12_rules_clients_depend_on() {
                 .unwrap_or_else(|e| panic!("{path}: not well-formed: {e}"))
             {
                 Event::Start(tag) | Event::Empty(tag) => {
-                    let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
+                    let name = tag.name().as_ref().to_owned();
                     let is_empty = false;
                     let _ = is_empty;
                     assert_ne!(
@@ -769,8 +769,8 @@ async fn atom_feeds_meet_the_opds_12_rules_clients_depend_on() {
                         let attr = |key: &str| {
                             tag.attributes()
                                 .flatten()
-                                .find(|a| a.key.as_ref() == key.as_bytes())
-                                .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                                .find(|a| a.key.as_ref() == key)
+                                .map(|a| a.value.into_owned())
                                 .unwrap_or_default()
                         };
                         let (rel, kind) = (attr("rel"), attr("type"));
@@ -799,9 +799,9 @@ async fn atom_feeds_meet_the_opds_12_rules_clients_depend_on() {
                     }
                     text.clear();
                 }
-                Event::Text(t) => text.push_str(&String::from_utf8_lossy(t.as_ref())),
+                Event::Text(t) => text.push_str(&t),
                 Event::End(tag) => {
-                    let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
+                    let name = tag.name().as_ref().to_owned();
                     let parent = stack.iter().rev().nth(1).map(String::as_str);
                     let direct_entry_child = in_entry && parent == Some("entry");
                     if name != "link" && name != "category" {

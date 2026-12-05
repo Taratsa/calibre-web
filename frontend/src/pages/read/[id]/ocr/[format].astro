@@ -151,6 +151,12 @@ const ocrDescription = document && plainText
     <nav class="ocr-reader__toolbar" aria-label="Alat pembaca">
       <a href={bookUrl}>← Kembali ke buku</a>
       <a href={originalUrl} target="_blank" rel="noopener noreferrer">Buka dokumen asli</a>
+      {!pending && (
+        <div id="unduh-teks" class="ocr-reader__segmented" role="group" aria-label="Unduh teks" data-download data-title={book.title} data-authors={authorNames} data-format={requestedFormat} data-ocr={String(isOcr)}>
+          <button type="button" data-download-format="txt" title="Unduh sebagai teks biasa (.txt)">Unduh .txt</button>
+          <button type="button" data-download-format="md" title="Unduh sebagai Markdown (.md)">Unduh .md</button>
+        </div>
+      )}
     </nav>
     <header class="ocr-reader__header">
       <h1 id="ocr-top">{readHeading}: {book.title}</h1>
@@ -228,13 +234,6 @@ const ocrDescription = document && plainText
               <button type="button" data-align-value="justify" aria-label="Rata kiri-kanan" title="Rata kiri-kanan" aria-pressed="false">
                 <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 9h14M3 13h14M3 17h14" /></svg>
               </button>
-            </div>
-          </div>
-          <div class="ocr-reader__appearance-group">
-            <span>Unduh teks</span>
-            <div class="ocr-reader__segmented" role="group" aria-label="Unduh teks" data-download data-title={book.title} data-authors={authorNames} data-format={requestedFormat} data-ocr={String(isOcr)}>
-              <button type="button" data-download-format="txt" title="Unduh sebagai teks biasa (.txt)">Unduh .txt</button>
-              <button type="button" data-download-format="md" title="Unduh sebagai Markdown (.md)">Unduh .md</button>
             </div>
           </div>
         </aside>

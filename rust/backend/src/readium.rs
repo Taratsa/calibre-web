@@ -389,15 +389,13 @@ pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
                     return None;
                 }
                 let ns = match &resolved {
-                    quick_xml::name::ResolveResult::Bound(ns) => {
-                        Some(String::from_utf8_lossy(ns.as_ref()).into_owned())
-                    }
+                    quick_xml::name::ResolveResult::Bound(ns) => Some(ns.as_ref().to_owned()),
                     _ => None,
                 };
-                let local = String::from_utf8_lossy(start.local_name().as_ref()).into_owned();
+                let local = start.local_name().as_ref().to_owned();
                 let mut attrs = Vec::new();
                 for attr in start.attributes().with_checks(false).flatten() {
-                    let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
+                    let key = attr.key.as_ref().to_owned();
                     // `xmlns` declarations are namespace mechanics, not attributes of the document.
                     if key == "xmlns" || key.starts_with("xmlns:") {
                         continue;
@@ -409,17 +407,15 @@ pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
                     };
                     // An unprefixed attribute has no namespace, so this returns Unbound for it.
                     let uri = if prefixed {
-                        match reader.resolve_attribute(attr.key).0 {
-                            quick_xml::name::ResolveResult::Bound(ns) => {
-                                Some(String::from_utf8_lossy(ns.as_ref()).into_owned())
-                            }
+                        match reader.resolver().resolve_attribute(attr.key).0 {
+                            quick_xml::name::ResolveResult::Bound(ns) => Some(ns.as_ref().to_owned()),
                             _ => None,
                         }
                     } else {
                         None
                     };
                     // XML attribute-value normalisation: every tab/newline becomes a space (lxml applies it too).
-                    let value = String::from_utf8_lossy(&attr.value)
+                    let value = attr.value
                         .chars()
                         .map(|ch| {
                             if matches!(ch, '\t' | '\n' | '\r') {
@@ -454,11 +450,11 @@ pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
                 stack.pop();
             }
             Event::Text(text) => {
-                let value = normalize_line_endings(&text.decode().ok()?);
+                let value = normalize_line_endings(&text);
                 append_text(&mut nodes, &stack, value);
             }
             Event::CData(data) => {
-                let value = normalize_line_endings(&String::from_utf8_lossy(&data));
+                let value = normalize_line_endings(&data);
                 append_text(&mut nodes, &stack, value);
             }
             Event::GeneralRef(reference) => {
@@ -471,7 +467,7 @@ pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
             }
             Event::Comment(comment) => {
                 // lxml keeps comments as nodes whose text is the comment body; they take part in itertext().
-                let value = String::from_utf8_lossy(&comment).into_owned();
+                let value = comment.to_string();
                 let index = nodes.len();
                 nodes.push(Node {
                     ns: None,
@@ -494,8 +490,7 @@ pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
     root.map(|root| Doc { nodes, root })
 }
 /// The text of an XML entity reference: the five predefined names and numeric character references.
-fn entity_text(reference: &[u8]) -> Option<String> {
-    let name = std::str::from_utf8(reference).ok()?;
+fn entity_text(name: &str) -> Option<String> {
     match name {
         "amp" => return Some("&".to_owned()),
         "lt" => return Some("<".to_owned()),
@@ -1377,7 +1372,23 @@ fn decode_entities(value: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{dirname, href, normpath, quote, resolve, sanitize_markup, unquote};
+    use super::{dirname, href, normpath, parse_xml, quote, resolve, sanitize_markup, unquote};
+
+    #[test]
+    fn xml_preserves_namespaces_text_and_unexpanded_entities() {
+        let xml = b"<root xmlns=\"urn:root\" xmlns:p=\"urn:attr\" p:key=\"a&#38;b\"><child>caf&#233; &amp; <![CDATA[x\r\ny]]><!--comment-->&unknown;</child></root>";
+        let doc = parse_xml(xml).expect("valid XML");
+        assert_eq!(doc.nodes[doc.root].ns.as_deref(), Some("urn:root"));
+        assert_eq!(doc.attr_ns(doc.root, "urn:attr", "key"), Some("a&#38;b"));
+        let child = doc.child(doc.root, "urn:root", "child").expect("child");
+        assert_eq!(doc.collapsed_text(Some(child)), "café & x ycomment");
+    }
+
+    #[test]
+    fn xml_rejects_invalid_utf8_and_mismatched_tags() {
+        assert!(parse_xml(b"<root>\xff</root>").is_none());
+        assert!(parse_xml(b"<root><child></root>").is_none());
+    }
 
     #[test]
     fn paths_and_urls_match_posixpath_and_urllib() {

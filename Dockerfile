@@ -6,13 +6,13 @@ ARG PYTHON_VERSION=3.15
 ARG MODELS_PYTHON_VERSION=3.12
 
 FROM ghcr.io/linuxserver/unrar:latest AS unrar
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.100.1-bookworm AS builder
 
 ARG BUILD_DATE
 ARG VERSION
 ARG CALIBREWEB_RELEASE
 ARG KEPUBIFY_RELEASE=v5.0.0
-ARG CALIBRE_RELEASE=9.19.0
+ARG CALIBRE_RELEASE=9.20.0
 LABEL maintainer="notdriz"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -73,13 +73,13 @@ RUN set -e; /export/bin/python /export_emotion_onnx.py /raw/emotion_id /models/e
 # ONNX Runtime, taken from the wheel that matches the `ort` crate's expectations (the crate loads it at run time).
 RUN mkdir -p /ort && cp "$(/export/bin/python -c 'import onnxruntime,os;d=os.path.join(os.path.dirname(onnxruntime.__file__),"capi");print([os.path.join(d,f) for f in os.listdir(d) if f.startswith("libonnxruntime.so.")][0])')" /ort/libonnxruntime.so
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 ARG BUILD_DATE
 ARG VERSION
 ARG CALIBREWEB_RELEASE
 ARG KEPUBIFY_RELEASE=v5.0.0
-ARG CALIBRE_RELEASE=9.19.0
+ARG CALIBRE_RELEASE=9.20.0
 LABEL build_version="Linuxserver.io version:- ${VERSION} Build-date:- ${BUILD_DATE}"
 LABEL maintainer="notdriz"
 
@@ -92,13 +92,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     libstdc++6 \
     xz-utils \
-    libldap-2.5-0 \
-    libmagic1 \
+    libldap2 \
+    libmagic1t64 \
     libsasl2-2 \
     libxi6 \
     libxslt1.1 \
     libxml2 \
-    libmagickwand-6.q16-6 \
+    libmagickwand-7.q16-10 \
     imagemagick \
     ghostscript \
     libgl1 \
@@ -112,7 +112,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxkbfile1 \
     libxrandr2 \
     libxtst6 \
-    libasound2 \
+    libasound2t64 \
     libxfixes3 \
     sqlite3 \
     && rm -rf /var/lib/apt/lists/*

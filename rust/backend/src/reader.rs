@@ -155,6 +155,7 @@ async fn pdf_reader(
         .replace("{{_('PDF Reader')}}", &escape_html(label))
         .replace("{{title}}", &escape_html(&book.title))
         .replace("{{ pdf_url }}", &pdf_url)
+        .replace("{{ book_id }}", &book_id.to_string())
         .replace(UMAMI_BLOCK, &umami_script(book_id, &book.title));
     page = replace_static_urls(page);
     page = if guest_role & ROLE_DOWNLOAD != 0 {

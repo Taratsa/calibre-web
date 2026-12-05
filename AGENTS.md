@@ -1140,9 +1140,9 @@ Two live search systems (plus the legacy advanced-search form):
   `Cross-Origin-Opener-Policy: same-origin` and a framing/base/object CSP subset to every Astro response. The Rust layer
   now also sends Referrer-Policy + COOP, HSTS `includeSubDomains`, and CSP `frame-ancestors 'self'; base-uri 'self';
   form-action 'self'`; logout sends `Clear-Site-Data: "cache", "cookies", "storage"`.
-- **Dependencies**: `ammonia` pinned `=4.1.9` (was `=4.1.4`; four sanitizer advisories). Not upgraded here: `quick-xml`
-  0.41 and `zip` 9 (API/behaviour changes need the reader/upload parity suites) and `undici` (Node runtime, upgrade via
-  the Astro lockfile).
+- **Dependencies**: `ammonia` is 4.2.6, `zip` 9.9.0 and `quick-xml` 0.42. The XML upgrade rejects invalid UTF-8
+  and documents with more than 128 in-scope namespace bindings; real EPUB parity has not been checked. The runtime
+  moves to Debian Trixie for Calibre 9.20; package installation, conversion and ImageMagick 7 remain unverified.
 - **Modern Web Guidance check (2026-12-05)**: live Chrome run on `/`: LCP 304 ms (cover image, `fetchpriority=high`),
   CLS 0, TTFB 71 ms, 11 KB document transfer; first six cards eager/high, rest lazy with width/height; preconnect/
   dns-prefetch for umami, Cloudflare Insights and Formbricks. Login form uses `autocomplete=username/current-password`.
