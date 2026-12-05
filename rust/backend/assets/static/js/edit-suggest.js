@@ -1,12 +1,12 @@
 /* Suggestions for the book editor (plain_book_edit.html): click or tab into Author, Tags, Series, Publisher or Language and
  * the values that already exist are offered, most used first; typing narrows them. The list comes from the Rust backend
  * (GET /api/suggest, editors only) and is a WAI-ARIA combobox: Arrow keys move, Enter or a click chooses, Escape closes.
- * The form works without it. Multi-value fields (authors "&", tags and languages ",") complete the part being typed. */
+ * The form works without it. Multi-value fields complete the part being typed. */
 (function () {
   if (!window.fetch) return;
   var FIELDS = {
     authors: { separator: ' & ', split: /\s*&\s*/ },
-    tags: { separator: ', ', split: /\s*,\s*/ },
+    tags: { separator: ', ', split: /\s*[,;]\s*/ },
     languages: { separator: ', ', split: /\s*,\s*/ },
     series: null,
     publisher: null
@@ -31,8 +31,9 @@
     function bounds() {
       var value = input.value;
       if (!multi) return { head: '', term: value };
-      // Authors are separated by "&" (a comma belongs to a name: "Doe, John"); tags and languages by a comma.
+      // Authors use "&"; tags use comma or semicolon; languages use comma.
       var cut = value.lastIndexOf(name === 'authors' ? '&' : ',');
+      if (name === 'tags') cut = Math.max(cut, value.lastIndexOf(';'));
       return { head: value.slice(0, cut + 1), term: value.slice(cut + 1) };
     }
     function chosen() {

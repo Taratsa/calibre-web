@@ -15,6 +15,7 @@
       .readerLink { display: flex; align-items: center; gap: 6px; flex: none; height: 100%; padding: 0 7px; color: var(--main-color); font: message-box; text-decoration: none; white-space: nowrap; border-radius: 4px; }
       .readerLink:hover { background-color: var(--button-hover-color); }
       .readerLink:focus-visible { outline: 2px solid var(--progressBar-color); outline-offset: -2px; }
+      button.readerLink { border: 0; background: transparent; cursor: pointer; }
       @media (max-width: 700px) {
         .readerLink .linkText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
       }
@@ -64,8 +65,10 @@
                 <a id="backToBook" class="readerLink" href="/book/{{ book_id }}/" lang="id" title="Halaman buku"><span aria-hidden="true">&larr;</span><span class="linkText">Halaman buku</span></a>
                 <span id="ocrLinks" class="toolbarHorizontalGroup" hidden lang="id">
                   <a class="readerLink" href="/read/{{ book_id }}/ocr/pdf/" title="Baca teks OCR"><span aria-hidden="true">T</span><span class="linkText">Baca teks OCR</span></a>
-                  <a class="readerLink" href="/read/{{ book_id }}/ocr/pdf/#unduh-teks" title="Unduh teks"><span aria-hidden="true">&darr;</span><span class="linkText">Unduh teks</span></a>
                 </span>
+                {% if current_user.role_download() %}
+                <button id="downloadPdfLink" class="readerLink" type="button" lang="id" title="Unduh PDF" onclick="document.getElementById('downloadButton').click()"><span aria-hidden="true">&darr;</span><span class="linkText">Unduh PDF</span></button>
+                {% endif %}
                 <button id="viewsManagerToggleButton" class="toolbarButton" type="button" tabindex="0" data-l10n-id="pdfjs-toggle-views-manager-button1" aria-expanded="false" aria-haspopup="true" aria-controls="viewsManager">
                   <span data-l10n-id="pdfjs-toggle-views-manager-button1-label"></span>
                 </button>

@@ -9,6 +9,7 @@ use crate::download::escape_html as e;
 use crate::settings::Access;
 use crate::twofa::{locale, redirect};
 use crate::{AppState, authdb, session};
+use askama::Template;
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -159,20 +160,20 @@ async fn view(
         Some("csrf") => "The rebuild request was refused: the form expired. Try again.",
         _ => "",
     };
-    let mut body = dashboard_body(&admin.settings, &users, &csrf);
-    if !notice.is_empty() {
-        body.insert_str(0, &format!("<p role=\"status\">{}</p>\n", e(notice)));
-    }
+    let mut body = dashboard_body(&users, &csrf, notice);
+    body.push_str(&auth_page::upload_panel(admin.locale, &csrf));
+    let upload = auth_page::upload_control(admin.locale, &admin.settings.upload_formats);
+    let shell = auth_page::layout_htmx(
+        &admin.settings.title,
+        admin.locale,
+        "Administration",
+        &body,
+        &admin.name,
+        &csrf,
+        true,
+    );
     page(
-        auth_page::layout_htmx(
-            &admin.settings.title,
-            admin.locale,
-            "Administration",
-            &body,
-            &admin.name,
-            &csrf,
-            true,
-        ),
+        shell.replacen("<nav class=\"plain-nav\" aria-label=\"Main navigation\">", &format!("<nav class=\"plain-nav\" aria-label=\"Main navigation\">{upload}"), 1),
         StatusCode::OK,
     )
 }
@@ -214,40 +215,74 @@ fn load_users(app_db: &std::path::Path) -> rusqlite::Result<Vec<UserRow>> {
         .collect()
 }
 
-fn dashboard_body(_settings: &crate::settings::Settings, users: &[UserRow], csrf: &str) -> String {
-    let mut user_rows = String::new();
-    for user in users {
-        user_rows.push_str(&format!(
-            "<tr><td><a href=\"/admin/user/{}\">{}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            user.id,
-            e(&user.name),
-            e(&user.email),
-            user.downloads,
-            if user.role & ROLE_ADMIN != 0 { "On" } else { "Off" },
-            if user.role & (1 << 2) != 0 { "On" } else { "Off" },
-        ));
+struct Job {
+    path: &'static str,
+    label: &'static str,
+}
+
+const JOBS: [Job; 6] = [
+    Job { path: "/ocr/scan", label: "Precompute OCR cache" },
+    Job { path: "/analysis/run", label: "Compute text analysis" },
+    Job { path: "/sentiment/run", label: "Compute sentence tone" },
+    Job { path: "/fulltext/run", label: "Rebuild full-text index" },
+    Job { path: "/ajax/updateThumbnails", label: "Refresh thumbnail cache" },
+    Job { path: "/metadata_backup", label: "Back up metadata" },
+];
+
+impl UserRow {
+    fn admin_label(&self) -> &'static str {
+        if self.role & ROLE_ADMIN != 0 { "On" } else { "Off" }
     }
-    let jobs = [
-        ("/ocr/scan", "Precompute OCR cache"),
-        ("/analysis/run", "Compute text analysis"),
-        ("/sentiment/run", "Compute sentence tone"),
-        ("/fulltext/run", "Rebuild full-text index"),
-        ("/ajax/updateThumbnails", "Refresh thumbnail cache"),
-        ("/metadata_backup", "Back up metadata"),
-    ]
-    .into_iter()
-    .map(|(path, label)| {
-        format!(
-            "<span class=\"job\"><button type=\"button\" hx-post=\"{path}\" hx-target=\"next .job-result\" hx-swap=\"innerHTML\" hx-confirm=\"{}?\">{}</button><output class=\"job-result\" aria-live=\"polite\"></output></span> ",
-            e(label),
-            e(label)
-        )
-    })
-    .collect::<String>();
-    format!(
-        "<h1 class=\"plain-title\">Administration</h1><p class=\"plain-subtitle\">Manage users, library settings, and background work.</p>\n<section class=\"plain-section\"><h2>Users</h2><div class=\"plain-table-wrap\"><table><thead><tr><th>Username</th><th>Email</th><th>Downloads</th><th>Admin</th><th>Upload</th></tr></thead><tbody>{user_rows}</tbody></table></div><p><a class=\"button\" href=\"/admin/user/new\">Add New User</a></p></section>\n<section class=\"plain-section\"><h2>Configuration</h2><p class=\"plain-links\"><a class=\"button\" href=\"/admin/config\">Basic Configuration</a><a class=\"button\" href=\"/admin/dbconfig\">Database Configuration</a><a class=\"button\" href=\"/admin/viewconfig\">UI Configuration</a><a class=\"button\" href=\"/admin/mailsettings\">Email Settings</a><a class=\"button\" href=\"/admin/scheduledtasks\">Scheduled Tasks</a></p></section>\n<section class=\"plain-section\"><h2>Library jobs</h2><p class=\"plain-links\">{jobs}</p><p><a class=\"button\" href=\"/tasks\">View Tasks</a></p><form method=\"post\" action=\"/admin/rebuild\"><input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\"><button type=\"submit\">Reseed and Rebuild Frontend</button></form><p></p></section>\n<section class=\"plain-section\"><h2>Administration</h2><p class=\"plain-links\"><a class=\"button\" href=\"/admin/books\">Manage Books</a><a class=\"button\" href=\"/duplicates\">Duplicates</a><a class=\"button\" href=\"/admin/authors\">Authors</a><a class=\"button\" href=\"/admin/clippings\">Clippings</a><a class=\"button\" href=\"/admin/audit_log\">Audit Log</a><a class=\"button\" href=\"/admin/logfile\">Logs</a></p></section>\n<script>document.querySelectorAll('[data-action]').forEach(b=>b.addEventListener('click',async()=>{{b.disabled=true;try{{const r=await fetch(b.dataset.action,{{method:'POST',headers:{{'X-CSRFToken':b.dataset.csrf,'Content-Type':'application/json'}},body:'{{}}'}});if(!r.ok)throw new Error('Request failed ('+r.status+')');}}finally{{b.disabled=false;}}}}));</script>",
-        jobs = jobs,
-        user_rows = user_rows,
-        csrf = e(csrf),
-    )
+
+    fn upload_label(&self) -> &'static str {
+        if self.role & (1 << 2) != 0 { "On" } else { "Off" }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "admin_dashboard.html")]
+struct DashboardTemplate<'a> {
+    users: &'a [UserRow],
+    jobs: &'a [Job],
+    csrf: &'a str,
+    notice: &'a str,
+}
+
+fn dashboard_body(users: &[UserRow], csrf: &str, notice: &str) -> String {
+    DashboardTemplate { users, jobs: &JOBS, csrf, notice }
+        .render()
+        .expect("rendering dashboard into a string cannot fail")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_escapes_user_data_and_csrf_and_renders_roles() {
+        let users = [
+            UserRow { id: 42, name: "<script>alert('x')</script>".into(), email: "\" onmouseover=\"evil&@example.test".into(), role: ROLE_ADMIN, downloads: 3 },
+            UserRow { id: 7, name: "Uploader".into(), email: "u@example.test".into(), role: 1 << 2, downloads: 0 },
+        ];
+        let html = dashboard_body(&users, "\"/><script>evil&</script>", "<notice>");
+        assert!(!html.contains("<script>alert('x')</script>"));
+        assert!(html.contains("&#60;script&#62;alert(&#39;x&#39;)&#60;/script&#62;"));
+        assert!(html.contains("&#34; onmouseover=&#34;evil&#38;@example.test"));
+        assert!(html.contains("value=\"&#34;/&#62;&#60;script&#62;evil&#38;&#60;/script&#62;\""));
+        assert!(html.contains("<p role=\"status\">&#60;notice&#62;</p>"));
+        assert!(html.contains("/admin/user/42"));
+        assert!(html.contains("<td>3</td><td>On</td><td>Off</td>"));
+        assert!(html.contains("<td>0</td><td>Off</td><td>On</td>"));
+    }
+
+    #[test]
+    fn dashboard_job_controls_post_to_their_routes() {
+        let html = dashboard_body(&[], "token", "");
+        for job in &JOBS {
+            assert!(html.contains(&format!("hx-post=\"{}\" hx-target=\"next .job-result\" hx-swap=\"innerHTML\" hx-confirm=\"{}?\">{}</button><output class=\"job-result\" aria-live=\"polite\"></output>", job.path, job.label, job.label)));
+        }
+        assert_eq!(html.matches("hx-post=").count(), JOBS.len());
+        assert!(html.contains("<form method=\"post\" action=\"/admin/rebuild\"><input type=\"hidden\" name=\"csrf_token\" value=\"token\">"));
+        assert!(!html.contains("role=\"status\""));
+    }
 }

@@ -744,7 +744,9 @@ fn apply_field(
             Ok(changed)
         }
         Field::Tags => {
-            let inputs = uniq(value.split(',').map(|tag| strip(tag).to_owned()).collect());
+            let inputs = uniq(
+                value.split([',', ';']).map(|tag| strip(tag).to_owned()).collect(),
+            );
             Ok(set_linked(tx, TAGS, book_id, &inputs)?)
         }
         Field::Series => {
@@ -927,7 +929,9 @@ fn apply_full(
     }
 
     if let Some(value) = &edit.tags {
-        let inputs = uniq(value.split(',').map(|tag| strip(tag).to_owned()).collect());
+        let inputs = uniq(
+            value.split([',', ';']).map(|tag| strip(tag).to_owned()).collect(),
+        );
         changed |= set_linked(tx, TAGS, book_id, &inputs)?;
     }
     if let Some(value) = &edit.series {
@@ -1326,7 +1330,7 @@ mod tests {
     #[test]
     fn tags_series_and_publishers_link_reuse_and_clean_up() {
         let mut lab = Lab::new();
-        lab.save(Field::Tags, "zine, Zine, baru").unwrap();
+        lab.save(Field::Tags, "zine; Zine, baru").unwrap();
         assert_eq!(lab.one("SELECT group_concat(name, ',') FROM (SELECT t.name FROM tags t JOIN books_tags_link l ON l.tag = t.id ORDER BY l.id)"), "zine,baru");
         lab.save(Field::Tags, "ZINE").unwrap();
         assert_eq!(
@@ -1352,6 +1356,23 @@ mod tests {
             lab.one("SELECT group_concat(name) FROM publishers"),
             "Penerbit Lain"
         );
+    }
+
+    #[test]
+    fn full_editor_splits_tags_on_commas_and_semicolons() {
+        let mut lab = Lab::new();
+        let library = lab.dir.path().to_path_buf();
+        let env = Env {
+            library: &library,
+            unicode: false,
+            locale: "en",
+        };
+        let edit = FullEdit {
+            tags: Some(" alpha ; beta, Alpha ; gamma ".to_owned()),
+            ..FullEdit::default()
+        };
+        save_full(&mut lab.conn, &env, 7, &edit).unwrap();
+        assert_eq!(lab.one("SELECT group_concat(name, ',') FROM (SELECT t.name FROM tags t JOIN books_tags_link l ON l.tag = t.id ORDER BY l.id)"), "alpha,beta,gamma");
     }
 
     #[test]
