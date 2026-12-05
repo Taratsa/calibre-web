@@ -222,8 +222,9 @@ async fn run(
     let data = crate::video_index::data_directory();
     tokio::spawn(async move {
         let result = async {
-            rebuild(state, manticore.clone(), progress.clone()).await?;
-            let (videos, passages) = rebuild_videos(manticore, data, progress.clone()).await?;
+            rebuild(state, manticore.clone(), progress.clone(), &task).await?;
+            let (videos, passages) =
+                rebuild_videos(manticore, data, progress.clone(), &task).await?;
             Ok::<_, String>((videos, passages))
         }
         .await;
@@ -265,11 +266,12 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
 }
 
 /// Index every cached format, then drop the books that have left the library.
-#[tracing::instrument(level = "debug", skip(state, manticore, progress))]
+#[tracing::instrument(level = "debug", skip(state, manticore, progress, task))]
 async fn rebuild(
     state: Arc<AppState>,
     manticore: Arc<Manticore>,
     progress: Arc<Progress>,
+    task: &crate::jobs::Tracker,
 ) -> Result<(), String> {
     let settings = match state.settings().await {
         Ok(settings) => (*settings).clone(),
@@ -294,6 +296,7 @@ async fn rebuild(
         }
     };
     progress.total.store(rows.len(), Ordering::Relaxed);
+    let total = rows.len().max(1) as f64;
     if let Err(error) = manticore.ensure_table().await {
         tracing::error!("full-text rebuild: {error}");
         progress.set_message(format!("Manticore unavailable: {error}"));
@@ -330,7 +333,15 @@ async fn rebuild(
                 Ok(()) => progress.indexed.fetch_add(1, Ordering::Relaxed),
                 Err(_) => progress.skipped.fetch_add(1, Ordering::Relaxed),
             };
-            progress.done.fetch_add(1, Ordering::Relaxed);
+            let done = progress.done.fetch_add(1, Ordering::Relaxed) + 1;
+            // The books take ~95% of the run; the video pass is the rest.
+            if done.is_multiple_of(100) {
+                task.progress(done as f64 / total * 0.95);
+                task.message(format!(
+                    "Indexing books: {done} of {}",
+                    progress.total.load(Ordering::Relaxed)
+                ));
+            }
         }
     }))
     .buffer_unordered(WRITERS)
@@ -357,7 +368,9 @@ async fn rebuild(
         progress.removed.load(Ordering::Relaxed)
     );
     tracing::info!("{message}");
-    progress.set_message(message);
+    progress.set_message(message.clone());
+    task.message(message);
+    task.progress(0.95);
     Ok(())
 }
 
@@ -365,6 +378,7 @@ async fn rebuild_videos(
     manticore: Arc<Manticore>,
     data_directory: std::path::PathBuf,
     progress: Arc<Progress>,
+    task: &crate::jobs::Tracker,
 ) -> Result<(usize, usize), String> {
     let source = tokio::task::spawn_blocking(move || crate::video_index::load(&data_directory))
         .await
@@ -375,6 +389,10 @@ async fn rebuild_videos(
     ));
     progress.total.store(source.len(), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
+    task.message(format!(
+        "Indexing {} video titles and subtitles",
+        source.len()
+    ));
     let (videos, passages) = manticore
         .rebuild_videos(&source)
         .await
