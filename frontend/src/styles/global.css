@@ -278,6 +278,10 @@ img { max-width: 100%; height: auto; display: block; }
 }
 .side-label a { color: inherit; text-decoration: none; min-height: 0; min-width: 0; }
 .side-label a:hover { color: var(--fg); }
+.side-section summary.side-label { cursor: pointer; min-height: 36px; display: flex; align-items: center; gap: 0.4rem; }
+.side-section summary.side-label::before { content: '▸'; font-size: 0.8rem; }
+.side-section details[open] > summary.side-label::before { content: '▾'; }
+.side-section summary.side-label::-webkit-details-marker { display: none; }
 
 .side-link {
   display: flex;

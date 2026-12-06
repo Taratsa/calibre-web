@@ -43,6 +43,36 @@ export function truncateAuthorsHtml(
   return links + more;
 }
 
+/** Calibre's placeholders for "no author known" (the library holds 'Tidak diketahui' and 'Unknown'). */
+const UNKNOWN_AUTHORS: Record<string, true> = { 'tidak diketahui': true, unknown: true };
+
+export function isUnknownAuthor(name: string): boolean {
+  return UNKNOWN_AUTHORS[name.trim().replace(/\.$/, '').toLowerCase()] === true;
+}
+
+/** "[s.n.]", "s.n]", "[sn.]" ...: sine nomine, bibliographic for "publisher unknown" (144 unknown-author books). */
+export function isUnknownPublisher(name: string): boolean {
+  return /^[[\s]*s\.?\s?n\.?[\]\s]*$/i.test(name.trim()) || isUnknownAuthor(name);
+}
+
+/**
+ * The byline of a book card: its authors, or the publisher when every author is a placeholder. A book with a real
+ * author keeps its authors untouched (no book in the catalogue mixes a placeholder with a real author). With no
+ * usable publisher to show instead, the placeholder stays.
+ */
+export function bylineHtml(
+  authors: AuthorRef[],
+  publisher: { id: number; name: string } | null,
+  max: number = 60,
+): string {
+  const hasRealAuthor = authors.some((a) => !isUnknownAuthor(a.name));
+  const publisherName = publisher?.name.trim();
+  if (hasRealAuthor || authors.length === 0 || !publisher || !publisherName || isUnknownPublisher(publisherName)) {
+    return truncateAuthorsHtml(authors, max);
+  }
+  return `<a href="/publisher/${publisher.id}/">${escapeHtml(decodeHTML(publisherName))}</a>`;
+}
+
 export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')

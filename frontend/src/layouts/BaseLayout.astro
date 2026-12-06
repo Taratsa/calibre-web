@@ -281,13 +281,16 @@ const moreNav: NavLink[] = [
         </nav>
         {shelfNav.length > 0 && (
           <nav class="side-section" aria-labelledby="side-rak">
-            <p class="side-label" id="side-rak"><a href="/shelf/">Rak</a></p>
-            {shelfNav.map((link) => (
-              <a class="side-link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
-                <span class="side-link__text">{link.label}</span>
-                <span class="side-link__count">{formatCount.format(link.count ?? 0)}</span>
-              </a>
-            ))}
+            <details open>
+              <summary class="side-label" id="side-rak">Rak</summary>
+              <a class="side-link" href="/shelf/">Semua rak</a>
+              {shelfNav.map((link) => (
+                <a class="side-link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
+                  <span class="side-link__text">{link.label}</span>
+                  <span class="side-link__count">{formatCount.format(link.count ?? 0)}</span>
+                </a>
+              ))}
+            </details>
           </nav>
         )}
         <nav class="side-section" aria-labelledby="side-lainnya">
@@ -339,6 +342,7 @@ const moreNav: NavLink[] = [
             mengenai hak atas karya, hubungi kami di <a href="mailto:redaksi@taratsa.id">redaksi@taratsa.id</a>
           </p>
           <p><a href="/aksesibilitas/" class="footer-link">Pernyataan aksesibilitas</a></p>
+          <p><a href="/opds" class="footer-link">OPDS</a> · <a href="/rss.xml" class="footer-link">RSS</a></p>
         </footer>
       </div>
     </div>

@@ -32,7 +32,9 @@ export const onRequest = defineMiddleware(async (context, next) => {
   if (context.url.pathname.startsWith('/read/')) {
     response.headers.set('Cache-Control', 'private, no-store');
   } else if (context.request.method === 'GET' && response.status === 200 && contentType.includes('text/html')) {
-    response.headers.set('Cache-Control', HTML_CACHE_CONTROL);
+    response.headers.set('Cache-Control', context.url.pathname === '/'
+      ? 'public, max-age=0, s-maxage=300'
+      : HTML_CACHE_CONTROL);
   }
   if (context.url.pathname === '/' && context.request.method === 'GET' && response.status === 200) {
     response.headers.set('Link', HOME_LINK_HEADER);

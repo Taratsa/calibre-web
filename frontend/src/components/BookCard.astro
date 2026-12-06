@@ -2,7 +2,7 @@
 import { decodeHTML } from 'entities';
 import type { BookSummary } from '~/data/types';
 import Cover from './Cover.astro';
-import { truncateAuthorsHtml } from '~/utils/authors';
+import { bylineHtml } from '~/utils/authors';
 import { bookPath } from '~/utils/book-url';
 export interface Props {
   book: BookSummary;
@@ -16,7 +16,7 @@ const { book, size = 'md', priority = false, level = 2 } = Astro.props;
 const Heading = `h${level}` as 'h2' | 'h3' | 'h4';
 const widths = { sm: 120, md: 200, lg: 320 };
 const w = widths[size];
-const authorHtml = truncateAuthorsHtml(book.authors ?? [], 60);
+const authorHtml = bylineHtml(book.authors ?? [], book.publisher ?? null, 60);
 const showAuthors = (book.authors ?? []).length > 0;
 const coverImg = book.cover_url.replace(/\?.*$/, '');
 const coverH = Math.round(w * 1.5);

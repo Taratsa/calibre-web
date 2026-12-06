@@ -12,6 +12,7 @@ import { escapeHtml } from '~/utils/authors';
 import { bookByPathSegment, bookPath } from '~/utils/book-url';
 import { descriptionToPlain } from '~/utils/description';
 import { reliablePubdate } from '~/utils/pubdate';
+import { bookCitations } from '~/utils/citation';
 
 const { id } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
@@ -28,6 +29,8 @@ try {
 } catch {}
 
 const baseUrl = `${bookPath(book)}/`;
+const citations = bookCitations(book, `https://pustaka.taratsa.id/book/${book.id}/`);
+const citationStyles = ['apa', 'mla', 'chicago', 'harvard', 'bibtex', 'ris'] as const;
 
 const cleanComment = descriptionToPlain(detail?.comment || '');
 const sizes = new Map<string, number>();
@@ -271,9 +274,14 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
         </>
       )}
 
+      <div class="book-tabs" data-tabs>
+        <div class="book-tabs__buttons" role="tablist" aria-label="Informasi buku" hidden>
+          {text && <button type="button" role="tab" id="text-tab" aria-controls="text-panel">Tentang teks</button>}
+          <button type="button" role="tab" id="citation-tab" aria-controls="citation-panel">Sitasi</button>
+        </div>
       {text && (
-        <section class="book-text">
-          <h2 class="shelves-heading">Tentang teks</h2>
+        <section class="book-text" id="text-panel" aria-labelledby="text-heading">
+          <h2 class="shelves-heading" id="text-heading">Tentang teks</h2>
           {textFacts && <p class="book-text__facts">{textFacts}</p>}
           {measure && (
             <details class="book-text__measure">
@@ -365,6 +373,22 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
           )}
         </section>
       )}
+      <section id="citation-panel" aria-labelledby="citation-heading">
+        <h2 class="shelves-heading" id="citation-heading">Sitasi</h2>
+        <div class="book-tabs" data-tabs>
+          <div class="book-tabs__buttons" role="tablist" aria-label="Format sitasi" hidden>
+            {citationStyles.map(style => <button type="button" role="tab" id={`citation-${style}-tab`} aria-controls={`citation-${style}`}>{style === 'bibtex' ? 'BibTeX' : style === 'ris' ? 'RIS' : style === 'apa' || style === 'mla' ? style.toUpperCase() : style[0].toUpperCase() + style.slice(1)}</button>)}
+          </div>
+          {citationStyles.map(style => (
+            <section id={`citation-${style}`} class="citation-format">
+              <h3>{style === 'bibtex' ? 'BibTeX' : style === 'ris' ? 'RIS' : style === 'apa' || style === 'mla' ? style.toUpperCase() : style[0].toUpperCase() + style.slice(1)}</h3>
+              <pre>{citations[style]}</pre>
+              <button type="button" class="citation-copy" hidden>Salin sitasi</button>
+            </section>
+          ))}
+        </div>
+      </section>
+      </div>
     </div>
   </article>
 
@@ -376,6 +400,48 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
     </section>
   )}
 </BookLayout>
+
+<script>
+  for (const group of document.querySelectorAll<HTMLElement>('[data-tabs]')) {
+    const bar = group.querySelector<HTMLElement>(':scope > [role="tablist"]');
+    if (!bar) continue;
+    const tabs = Array.from(bar.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls') || ''));
+    if (panels.some(panel => !panel)) continue;
+    const activate = (index: number, focus = false) => {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute('aria-selected', String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        panels[i]!.hidden = i !== index;
+        panels[i]!.setAttribute('role', 'tabpanel');
+        panels[i]!.setAttribute('aria-labelledby', tab.id);
+      });
+      if (focus) tabs[index].focus();
+    };
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => activate(index));
+      tab.addEventListener('keydown', event => {
+        const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
+          : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+          : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
+        if (next >= 0) { event.preventDefault(); activate(next, true); }
+      });
+    });
+    activate(0);
+    bar.hidden = false;
+  }
+  if (navigator.clipboard) {
+    for (const button of document.querySelectorAll<HTMLButtonElement>('.citation-copy')) {
+      button.hidden = false;
+      button.addEventListener('click', async () => {
+        const value = button.parentElement?.querySelector('pre')?.textContent;
+        if (!value) return;
+        try { await navigator.clipboard.writeText(value); button.textContent = 'Tersalin'; }
+        catch { button.textContent = 'Gagal menyalin'; }
+      });
+    }
+  }
+</script>
 
 <style is:global>
   @import '../../../styles/book.css';

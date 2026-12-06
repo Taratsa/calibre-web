@@ -130,6 +130,14 @@
   color: var(--muted-strong);
 }
 
+.book-tabs__buttons { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 1.5rem; border-bottom: 1px solid var(--border); }
+.book-tabs__buttons[hidden] { display: none; }
+.book-tabs__buttons button, .citation-copy { min-height: 36px; padding: 0.4rem 0.7rem; color: var(--muted-strong); background: transparent; border: 0; cursor: pointer; font: inherit; }
+.book-tabs__buttons button[aria-selected="true"] { color: var(--fg); border-bottom: 2px solid var(--fg); font-weight: 600; }
+.book-tabs__buttons button:focus-visible, .citation-copy:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.citation-format pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.citation-copy { border: 1px solid var(--border); border-radius: 4px; }
+
 .similar-books { margin-top: 2.5rem; }
 .similar-books .shelves-heading {
   margin: 0 0 0.25rem;

@@ -129,7 +129,11 @@ struct CachedPdf {
     pages: i64,
     ocr_pages: i64,
     server_ms: i64,
+    /// Size of the PDF file sent to the OCR server.
+    bytes: i64,
     day: String,
+    /// When the result was written (Unix milliseconds): the end of the request that produced it.
+    finished_ms: i64,
 }
 
 /// One line of the log.
@@ -192,11 +196,17 @@ fn read_cache(cache_dir: &Path) -> Vec<CachedPdf> {
         ) else {
             continue;
         };
-        let Some(day) = entry
+        let Some((day, finished_ms)) = entry
             .metadata()
             .and_then(|meta| meta.modified())
             .ok()
-            .and_then(day_of)
+            .and_then(|time| {
+                let millis = time
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_millis();
+                Some((day_of(time)?, i64::try_from(millis).ok()?))
+            })
         else {
             continue;
         };
@@ -204,7 +214,10 @@ fn read_cache(cache_dir: &Path) -> Vec<CachedPdf> {
             pages,
             ocr_pages,
             server_ms,
+            // The request records the size of the PDF that was sent: the bytes the OCR server received.
+            bytes: value["request"]["size"].as_i64().unwrap_or(0).max(0),
             day,
+            finished_ms,
         });
     }
     found
@@ -270,6 +283,162 @@ fn day_series(days: &BTreeMap<String, (i64, i64)>, last: usize) -> Value {
             })
             .collect(),
     )
+}
+
+/// Estimate request intervals from cache modification times and recorded processing durations.
+/// Cache writes need not coincide exactly with server completion, and restored or rewritten files invalidate the estimate.
+/// Overlapping estimated intervals are merged to avoid double-counting elapsed time.
+fn merge_busy(pdfs: &[&CachedPdf]) -> (BTreeMap<String, f64>, f64, i64) {
+    const DAY_MS: i64 = 86_400_000;
+    let mut spans: Vec<(i64, i64)> = pdfs
+        .iter()
+        .map(|pdf| (pdf.finished_ms - pdf.server_ms, pdf.finished_ms))
+        .collect();
+    spans.sort_unstable();
+
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in spans.iter().copied() {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+
+    let mut by_day: BTreeMap<String, f64> = BTreeMap::new();
+    let mut total = 0.0;
+    for (start, end) in merged {
+        total += (end - start) as f64 / 3_600_000.0;
+        let mut at = start;
+        while at < end {
+            let day_start = at.div_euclid(DAY_MS) * DAY_MS;
+            let stop = end.min(day_start + DAY_MS);
+            if let Some(stamp) = chrono::DateTime::from_timestamp(day_start / 1000, 0) {
+                *by_day.entry(stamp.format("%Y-%m-%d").to_string()).or_default() +=
+                    (stop - at) as f64 / 3_600_000.0;
+            }
+            at = stop;
+        }
+    }
+
+    // Sweep: a start adds one, an end removes one, and at the same instant the end goes first (back to back is not
+    // overlap).
+    let mut events: Vec<(i64, i64)> = spans
+        .iter()
+        .flat_map(|(start, end)| [(*start, 1), (*end, -1)])
+        .collect();
+    events.sort_unstable();
+    let (mut running, mut peak) = (0_i64, 0_i64);
+    for (_, change) in events {
+        running += change;
+        peak = peak.max(running);
+    }
+    (by_day, total, peak)
+}
+
+/// Resource estimates for retained OCR cache entries, not a complete history or GPU utilisation.
+/// File sizes describe source PDFs, not measured network traffic. Interval estimates use cache modification times;
+/// cache rewrites, missing results, failed requests and other server clients are not represented.
+fn resources(ocr_pdfs: &[&CachedPdf], pdfs: &[CachedPdf]) -> Value {
+    let bytes: i64 = ocr_pdfs.iter().map(|pdf| pdf.bytes).sum();
+    let ocr_pages: i64 = ocr_pdfs.iter().map(|pdf| pdf.ocr_pages).sum();
+    let request_hours: f64 = ocr_pdfs
+        .iter()
+        .map(|pdf| pdf.server_ms as f64 / 3_600_000.0)
+        .sum();
+    let (hours_by_day, busy_hours, parallel_peak) = merge_busy(ocr_pdfs);
+    let busy_seconds = busy_hours * 3600.0;
+
+    let first = pdfs.iter().map(|pdf| pdf.day.as_str()).min();
+    let last = pdfs.iter().map(|pdf| pdf.day.as_str()).max();
+    let span_days = match (first, last) {
+        (Some(first), Some(last)) => chrono::NaiveDate::parse_from_str(first, "%Y-%m-%d")
+            .ok()
+            .zip(chrono::NaiveDate::parse_from_str(last, "%Y-%m-%d").ok())
+            .map_or(0, |(a, b)| (b - a).num_days() + 1),
+        _ => 0,
+    };
+
+    let mut map = Map::new();
+    map.set("bytes_sent", bytes);
+    map.set(
+        "mb_per_second",
+        round(
+            if busy_seconds > 0.0 {
+                bytes as f64 / 1_000_000.0 / busy_seconds
+            } else {
+                0.0
+            },
+            2,
+        ),
+    );
+    map.set(
+        "mb_per_100_pages",
+        round(
+            if ocr_pages > 0 {
+                bytes as f64 / 1_000_000.0 / ocr_pages as f64 * 100.0
+            } else {
+                0.0
+            },
+            1,
+        ),
+    );
+    map.set("busy_hours", round(busy_hours, 1));
+    map.set("request_hours", round(request_hours, 1));
+    map.set("parallel_peak", parallel_peak);
+    map.set("first_day", first);
+    map.set("last_day", last);
+    map.set("span_days", span_days);
+    map.set(
+        "utilisation",
+        round(
+            if span_days > 0 {
+                busy_hours / (span_days as f64 * 24.0)
+            } else {
+                0.0
+            },
+            3,
+        ),
+    );
+    map.set(
+        "busy_hours_per_day_average",
+        round(
+            if span_days > 0 {
+                busy_hours / span_days as f64
+            } else {
+                0.0
+            },
+            2,
+        ),
+    );
+    let mut busiest: Vec<(&String, &f64)> = hours_by_day.iter().collect();
+    busiest.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
+    map.set(
+        "busiest",
+        Value::List(
+            busiest
+                .into_iter()
+                .take(5)
+                .map(|(day, hours)| {
+                    list([Value::from(day.as_str()), Value::from(round(*hours, 1))])
+                })
+                .collect(),
+        ),
+    );
+    map.set(
+        "hours_per_day",
+        Value::List(
+            hours_by_day
+                .iter()
+                .rev()
+                .take(30)
+                .rev()
+                .map(|(day, hours)| {
+                    list([Value::from(day.as_str()), Value::from(round(*hours, 2))])
+                })
+                .collect(),
+        ),
+    );
+    Value::Map(map)
 }
 
 /// The `ocr` object of `corpus.json`, or `Value::Null` when there is no OCR work to describe (no PDF in the cache and no
@@ -363,6 +532,8 @@ pub fn summarize(cache_dir: &Path) -> Value {
     }
     result.set("per_day", day_series(&by_day, 30));
 
+    result.set("resources", resources(&ocr_pdfs, &pdfs));
+
     let mut attempts = Map::new();
     let since = logged.iter().map(|entry| entry.day.as_str()).min();
     attempts.set("since", since);
@@ -453,6 +624,13 @@ mod tests {
     fn pdf_json(pages: i64, ocr: i64, ms: i64) -> String {
         format!(
             "{{\"request\":{{\"format\":\"PDF\"}},\"result\":{{\"status\":\"ready\",\"markdown_html\":\"x\",\"page_count\":{pages},\"pages_routed_to_ocr\":{ocr},\"processing_time_ms\":{ms}}}}}"
+        )
+    }
+
+    /// A cache entry that also records the size of the PDF that was sent.
+    fn sized_pdf_json(pages: i64, ocr: i64, ms: i64, size: i64) -> String {
+        format!(
+            "{{\"request\":{{\"format\":\"PDF\",\"size\":{size}}},\"result\":{{\"status\":\"ready\",\"markdown_html\":\"x\",\"page_count\":{pages},\"pages_routed_to_ocr\":{ocr},\"processing_time_ms\":{ms}}}}}"
         )
     }
 
@@ -594,6 +772,75 @@ mod tests {
         // Pooled: 40 pages in 10 s of real OCR = 4 pages/s (the text-layer PDF's 40 ms is not OCR time).
         assert_eq!(get(&speed, "pages_per_second_overall"), Value::Float(4.0));
         assert_eq!(get(&speed, "seconds_per_100_pages"), Value::Float(25.0));
+    }
+
+    #[test]
+    fn resources_count_the_bytes_sent_and_the_busy_time_of_real_ocr_only() {
+        let (_dir, cache) = setup();
+        // Two cached OCR results and one PDF without OCR pages.
+        std::fs::write(
+            cache.join(fixture_name(1, "PDF")),
+            sized_pdf_json(40, 40, 10_000, 20_000_000),
+        )
+        .unwrap();
+        std::fs::write(
+            cache.join(fixture_name(2, "PDF")),
+            sized_pdf_json(20, 20, 10_000, 10_000_000),
+        )
+        .unwrap();
+        // Exclude the text-layer PDF from the OCR-only source-size estimate.
+        std::fs::write(
+            cache.join(fixture_name(3, "PDF")),
+            sized_pdf_json(8, 0, 30, 500_000_000),
+        )
+        .unwrap();
+
+        let Value::Map(result) = summarize(&cache) else {
+            panic!("expected a summary");
+        };
+        let get = |map: &Map, key: &str| {
+            map.0
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
+        let Value::Map(resources) = get(&result, "resources") else {
+            panic!("resources missing");
+        };
+        assert_eq!(get(&resources, "bytes_sent"), Value::Int(30_000_000));
+        // 30 MB over 60 OCR pages = 0.5 MB per page = 50 MB per 100 pages.
+        assert_eq!(get(&resources, "mb_per_100_pages"), Value::Float(50.0));
+        // Cache writes can overlap and occur around midnight; intervals are only estimates.
+        assert!(matches!(get(&resources, "hours_per_day"), Value::List(_)));
+    }
+
+    #[test]
+    fn a_cache_with_no_real_ocr_has_zero_rates_not_a_division_by_zero() {
+        let (_dir, cache) = setup();
+        std::fs::write(
+            cache.join(fixture_name(1, "PDF")),
+            sized_pdf_json(8, 0, 30, 1_000_000),
+        )
+        .unwrap();
+        let Value::Map(result) = summarize(&cache) else {
+            panic!("expected a summary");
+        };
+        let Some((_, Value::Map(resources))) = result.0.iter().find(|(k, _)| k == "resources")
+        else {
+            panic!("resources missing");
+        };
+        let get = |key: &str| {
+            resources
+                .0
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
+        assert_eq!(get("bytes_sent"), Value::Int(0));
+        assert_eq!(get("mb_per_second"), Value::Float(0.0));
+        assert_eq!(get("mb_per_100_pages"), Value::Float(0.0));
     }
 
     #[test]

@@ -1,4 +1,32 @@
 ---
+/** Decimal units (1 MB = 1 000 000 bytes), matching the backend's mb_per_second and mb_per_100_pages. */
+const formatDecimalBytes = (bytes: number): string => {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit++;
+  }
+  return `${value.toFixed(value >= 100 || unit === 0 ? 0 : 1)} ${units[unit]}`;
+};
+
+/** Estimates from the retained OCR cache; absent from a corpus built before they existed. */
+interface OcrResources {
+  bytes_sent: number;
+  mb_per_second: number;
+  mb_per_100_pages: number;
+  busy_hours: number;
+  request_hours: number;
+  parallel_peak: number;
+  first_day: string | null;
+  last_day: string | null;
+  span_days: number;
+  utilisation: number;
+  busy_hours_per_day_average: number;
+  busiest: [string, number][];
+  hours_per_day: [string, number][];
+}
 interface OcrStats {
   totals: { documents: number; pages: number; ocr_pages: number; text_layer_pages: number; ocr_documents: number; server_hours: number };
   speed: {
@@ -11,6 +39,7 @@ interface OcrStats {
     seconds_per_100_pages: number;
   };
   per_day: [string, number, number][];
+  resources?: OcrResources;
   attempts: {
     since: string | null;
     total: number;
@@ -57,6 +86,8 @@ const ocr = corpus.ocr;
 const maxOcrDay = Math.max(...(ocr?.per_day ?? []).map(d => d[2]), 1);
 const attemptsDone = ocr ? ocr.attempts.ready + ocr.attempts.unavailable + ocr.attempts.no_text + ocr.attempts.not_found : 0;
 const failedShare = ocr && attemptsDone > 0 ? (attemptsDone - ocr.attempts.ready) / attemptsDone : 0;
+const resources = ocr?.resources;
+const maxBusyDay = Math.max(...(resources?.hours_per_day ?? []).map(d => d[1]), 1);
 const hours = (value: number) => (value >= 100 ? n(Math.round(value)) : dec.format(value));
 // Word cloud: alphabetical, size on a log scale so a few very common words do not shrink the rest to nothing.
 const cloudCounts = corpus.cloud.map(w => Math.log(w[1]));
@@ -279,6 +310,62 @@ const lexicals: [string, string][] = [
           <li>Waktu server adalah waktu mesin OCR saja. Waktu di daftar percobaan mencakup unggah dan antrean, jadi lebih panjang.</li>
           <li>Tanggal berasal dari saat hasil terakhir ditulis, jadi buku yang diproses ulang pindah ke hari yang lebih baru.</li>
           <li>Percobaan yang gagal tidak meninggalkan berkas, sehingga baru tercatat sejak catatan ini mulai dibuat{ocr.attempts.since ? ` (${ocr.attempts.since})` : ''}. Angka kegagalan sebelum itu tidak diketahui.</li>
+        </ul>
+      </div>
+    </details>
+  )}
+  {ocr && (
+    <details class="ta-panel">
+      <summary><h3>Sumber daya OCR</h3></summary>
+      <div class="ta-body">
+        {resources && (
+          <>
+            <h4>Perkiraan dari hasil OCR yang tersimpan{resources.first_day && resources.last_day ? ` (${resources.first_day} sampai ${resources.last_day})` : ''}</h4>
+            <dl class="ta-grid">
+              <div><dt>Jam server sibuk (perkiraan, tumpang tindih digabung)</dt><dd>{hours(resources.busy_hours)} jam</dd></div>
+              <div><dt>Jumlah waktu semua permintaan</dt><dd>{hours(resources.request_hours)} jam</dd></div>
+              <div><dt>Permintaan bersamaan, terbanyak</dt><dd>{n(resources.parallel_peak)}</dd></div>
+              <div><dt>Jam sibuk per hari (rata-rata)</dt><dd>{dec.format(resources.busy_hours_per_day_average)}</dd></div>
+              <div><dt>Bagian waktu kalender ada permintaan berjalan</dt><dd>{resources.span_days > 0 ? `${dec.format(resources.utilisation * 100)}%` : '-'}</dd></div>
+              <div><dt>Ukuran berkas PDF sumber yang di-OCR</dt><dd>{resources.bytes_sent > 0 ? formatDecimalBytes(resources.bytes_sent) : '-'}</dd></div>
+              <div><dt>MB berkas sumber per detik sibuk</dt><dd>{resources.bytes_sent > 0 ? dec.format(resources.mb_per_second) : '-'}</dd></div>
+              <div><dt>MB berkas sumber per 100 halaman OCR</dt><dd>{resources.bytes_sent > 0 ? dec.format(resources.mb_per_100_pages) : '-'}</dd></div>
+            </dl>
+
+            {resources.hours_per_day.length > 1 && (
+              <>
+                <h4>Jam sibuk per hari (30 hari terakhir yang ada hasilnya, perkiraan)</h4>
+                <ol class="ta-rank" aria-label="Perkiraan jam server OCR sibuk per hari">
+                  {resources.hours_per_day.map(([day, value]) => (
+                    <li><span>{day}</span><span class="ta-rank__bar" aria-hidden="true"><i style={`width:${(value / maxBusyDay) * 100}%`}></i></span><b>{dec.format(value)}</b></li>
+                  ))}
+                </ol>
+              </>
+            )}
+            {resources.busiest.length > 0 && (
+              <>
+                <h4>Hari tersibuk (perkiraan)</h4>
+                <ol class="ta-rank" aria-label="Hari dengan jam OCR terbanyak">
+                  {resources.busiest.map(([day, value]) => (
+                    <li><span>{day}</span><span class="ta-rank__bar" aria-hidden="true"><i style={`width:${(value / (resources.busiest[0]?.[1] || 1)) * 100}%`}></i></span><b>{dec.format(value)}</b></li>
+                  ))}
+                </ol>
+              </>
+            )}
+          </>
+        )}
+
+        <h4>Perlu diperhatikan</h4>
+        <ul class="ta-limits">
+          {resources ? (
+            <>
+              <li>Ini perkiraan dari berkas hasil OCR yang masih tersimpan, bukan pemakaian GPU yang diukur. Hasil yang ditulis ulang, permintaan gagal, hasil yang sudah dihapus, dan pemakaian pihak lain pada server yang sama tidak terwakili.</li>
+              <li>Jam sibuk dihitung dari waktu berkas ditulis dikurangi lama pemrosesannya, lalu rentang yang tumpang tindih digabung. Bagian waktu kalender menunjukkan seberapa lama ada permintaan berjalan, bukan seberapa penuh kapasitas GPU terpakai.</li>
+              <li>Ukuran berkas adalah ukuran PDF sumber saat diproses, bukan lalu lintas jaringan yang diukur. Berkas yang diganti sesudahnya tetap dihitung dengan ukuran lamanya, dan hasil lama tanpa catatan ukuran dihitung nol.</li>
+            </>
+          ) : (
+            <li>Perkiraan dari hasil OCR tersimpan belum tersedia: korpus ini dibangun sebelum angka itu dicatat. Jalankan analisis teks lagi untuk memunculkannya.</li>
+          )}
         </ul>
       </div>
     </details>
