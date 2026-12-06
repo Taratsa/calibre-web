@@ -89,11 +89,9 @@ async function chunks(candidate: Candidate, day: string, signal: AbortSignal): P
   }
 }
 
-/** A deterministic Jakarta-day selection, or null when no suitable indexed passage is available.
- * Render `text` as ordinary Astro text, never with `set:html`.
- */
-export async function dailyPassage(now: Date = new Date()): Promise<DailyPassage | null> {
-  if (!MANTICORE_URL || candidates.length === 0) return null;
+/** Up to three deterministic Jakarta-day passages from distinct books. */
+export async function dailyPassage(now: Date = new Date()): Promise<DailyPassage[]> {
+  if (!MANTICORE_URL || candidates.length === 0) return [];
   const day = jakartaDate(now);
   // A partial Fisher–Yates shuffle samples candidates without replacement, in stable order.
   const pool = candidates.slice();
@@ -107,11 +105,19 @@ export async function dailyPassage(now: Date = new Date()): Promise<DailyPassage
   }
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const results = await Promise.all(selected.map((candidate) => chunks(candidate, day, signal)));
-  for (let i = 0; i < selected.length; i++) {
+  const passages: DailyPassage[] = [];
+  const seen = new Set<number>();
+  for (let i = 0; i < selected.length && passages.length < 3; i++) {
+    const candidate = selected[i];
+    if (seen.has(candidate.book.id)) continue;
     for (const body of results[i]) {
       const text = readablePassage(body);
-      if (text) return { text, book: selected[i].book, format: selected[i].format };
+      if (text) {
+        passages.push({ text, book: candidate.book, format: candidate.format });
+        seen.add(candidate.book.id);
+        break;
+      }
     }
   }
-  return null;
+  return passages;
 }

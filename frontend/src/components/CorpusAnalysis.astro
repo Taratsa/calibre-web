@@ -323,7 +323,7 @@ const lexicals: [string, string][] = [
             <h4>Perkiraan dari hasil OCR yang tersimpan{resources.first_day && resources.last_day ? ` (${resources.first_day} sampai ${resources.last_day})` : ''}</h4>
             <dl class="ta-grid">
               <div><dt>Jam server sibuk (perkiraan, tumpang tindih digabung)</dt><dd>{hours(resources.busy_hours)} jam</dd></div>
-              <div><dt>Jumlah waktu semua permintaan</dt><dd>{hours(resources.request_hours)} jam</dd></div>
+              <div><dt>Perkiraan total waktu pemrosesan OCR</dt><dd>{hours(resources.request_hours)} jam</dd></div>
               <div><dt>Permintaan bersamaan, terbanyak</dt><dd>{n(resources.parallel_peak)}</dd></div>
               <div><dt>Jam sibuk per hari (rata-rata)</dt><dd>{dec.format(resources.busy_hours_per_day_average)}</dd></div>
               <div><dt>Bagian waktu kalender ada permintaan berjalan</dt><dd>{resources.span_days > 0 ? `${dec.format(resources.utilisation * 100)}%` : '-'}</dd></div>
@@ -360,6 +360,7 @@ const lexicals: [string, string][] = [
           {resources ? (
             <>
               <li>Ini perkiraan dari berkas hasil OCR yang masih tersimpan, bukan pemakaian GPU yang diukur. Hasil yang ditulis ulang, permintaan gagal, hasil yang sudah dihapus, dan pemakaian pihak lain pada server yang sama tidak terwakili.</li>
+              <li>Total waktu pemrosesan menjumlahkan durasi yang dilaporkan untuk setiap PDF tersimpan; waktu yang tumpang tindih dihitung untuk masing-masing PDF, bukan sebagai waktu GPU terukur.</li>
               <li>Jam sibuk dihitung dari waktu berkas ditulis dikurangi lama pemrosesannya, lalu rentang yang tumpang tindih digabung. Bagian waktu kalender menunjukkan seberapa lama ada permintaan berjalan, bukan seberapa penuh kapasitas GPU terpakai.</li>
               <li>Ukuran berkas adalah ukuran PDF sumber saat diproses, bukan lalu lintas jaringan yang diukur. Berkas yang diganti sesudahnya tetap dihitung dengan ukuran lamanya, dan hasil lama tanpa catatan ukuran dihitung nol.</li>
             </>
