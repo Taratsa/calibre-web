@@ -151,6 +151,14 @@ pub(crate) fn text(locale: &str, key: &str) -> &'static str {
         ("results_for", false) => "Hasil untuk:",
         ("select_all", true) => "Select all on this page",
         ("select_all", false) => "Pilih semua di halaman ini",
+        ("size", true) => "Size",
+        ("size", false) => "Ukuran",
+        ("sort_size", true) => {
+            "Total size of all formats; click to sort largest first, smallest first, then newest first"
+        }
+        ("sort_size", false) => {
+            "Ukuran total semua format; klik untuk mengurutkan terbesar, terkecil, lalu terbaru"
+        }
         ("select", true) => "Select",
         ("select", false) => "Pilih",
         ("unpublished", true) => {
@@ -314,6 +322,77 @@ pub(crate) fn register_lower(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// How the manager orders its rows. The size is the sum of every format of the book (`data.uncompressed_size`); a book
+/// with no recorded size counts as 0 and sorts last in descending order. Ties keep the newest-first order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Sort {
+    #[default]
+    Newest,
+    SizeDesc,
+    SizeAsc,
+}
+
+impl Sort {
+    pub(crate) fn parse(value: &str) -> Sort {
+        match value {
+            "size_desc" => Sort::SizeDesc,
+            "size_asc" => Sort::SizeAsc,
+            _ => Sort::Newest,
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Sort::Newest => "newest",
+            Sort::SizeDesc => "size_desc",
+            Sort::SizeAsc => "size_asc",
+        }
+    }
+
+    /// The `ORDER BY` of the listing over `books b`; the size is the sum over the book's formats.
+    fn order_by(self) -> &'static str {
+        match self {
+            Sort::Newest => "b.timestamp DESC, b.id DESC",
+            Sort::SizeDesc => {
+                "(SELECT COALESCE(SUM(d.uncompressed_size), 0) FROM data d WHERE d.book = b.id) DESC, b.timestamp DESC, b.id DESC"
+            }
+            Sort::SizeAsc => {
+                "(SELECT COALESCE(SUM(d.uncompressed_size), 0) FROM data d WHERE d.book = b.id) ASC, b.timestamp DESC, b.id DESC"
+            }
+        }
+    }
+
+    /// What the header link switches to: the first click sorts largest first, the next smallest first, the next back.
+    pub(crate) fn next(self) -> Sort {
+        match self {
+            Sort::Newest => Sort::SizeDesc,
+            Sort::SizeDesc => Sort::SizeAsc,
+            Sort::SizeAsc => Sort::Newest,
+        }
+    }
+}
+
+/// A byte count the way the public site shows it (1 KB = 1024 B), or "—" when the book has no recorded size.
+pub(crate) fn size_text(bytes: i64) -> String {
+    if bytes <= 0 {
+        return "—".to_owned();
+    }
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else if value >= 10.0 {
+        format!("{value:.0} {}", units[unit])
+    } else {
+        format!("{value:.1} {}", units[unit])
+    }
+}
+
 pub(crate) struct Listing {
     pub ids: Vec<i64>,
     pub page: i64,
@@ -321,13 +400,15 @@ pub(crate) struct Listing {
     pub total: Option<i64>,
 }
 
-/// `_manage_listing`: newest first (`timestamp`), `per_page` rows, with or without a search term.
+/// `_manage_listing`: `per_page` rows, newest first (`timestamp`) unless a size order is asked for, with or without a
+/// search term.
 pub(crate) fn listing(
     conn: &Connection,
     access: &settings::Access,
     query: &str,
     page: i64,
     limit: i64,
+    sort: Sort,
 ) -> rusqlite::Result<Listing> {
     let offset = (page - 1) * limit;
     let (visible, mut args) = visibility(access);
@@ -357,7 +438,8 @@ pub(crate) fn listing(
         args.push(limit.to_string());
         args.push(offset.to_string());
         let mut statement = conn.prepare(&format!(
-            "SELECT b.id FROM books b WHERE {visible} ORDER BY b.timestamp DESC, b.id DESC LIMIT CAST(? AS INTEGER) OFFSET CAST(? AS INTEGER)"
+            "SELECT b.id FROM books b WHERE {visible} ORDER BY {order} LIMIT CAST(? AS INTEGER) OFFSET CAST(? AS INTEGER)",
+            order = sort.order_by()
         ))?;
         let ids = statement
             .query_map(params_from_iter(args.iter()), |row| row.get(0))?
@@ -395,7 +477,8 @@ pub(crate) fn listing(
     all.push(like);
     all.push((offset + limit + 1).to_string());
     let mut statement = conn.prepare(&format!(
-        "SELECT b.id FROM books b WHERE {visible} AND {search} ORDER BY b.timestamp DESC, b.id DESC LIMIT CAST(? AS INTEGER)"
+        "SELECT b.id FROM books b WHERE {visible} AND {search} ORDER BY {order} LIMIT CAST(? AS INTEGER)",
+        order = sort.order_by()
     ))?;
     let found = statement
         .query_map(params_from_iter(all.iter()), |row| row.get(0))?
@@ -422,6 +505,8 @@ pub(crate) fn listing(
 pub(crate) struct Row {
     pub id: i64,
     pub cells: Vec<(Field, String)>,
+    /// The sum of `data.uncompressed_size` over every format of the book; 0 when none is recorded.
+    pub bytes: i64,
     /// The public page `/book/<id>/` exists (the id is in the slug map); a book added since the last reseed has none yet.
     pub public: bool,
 }
@@ -562,7 +647,7 @@ pub(crate) fn cell_edit_html(
     )
 }
 
-fn pager(locale: &str, query: &str, listing: &Listing) -> String {
+fn pager(locale: &str, query: &str, listing: &Listing, sort: Sort) -> String {
     if listing.page <= 1 && !listing.has_next {
         return String::new();
     }
@@ -574,9 +659,10 @@ fn pager(locale: &str, query: &str, listing: &Listing) -> String {
             form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
         )
     };
+    let sort = sort.key();
     let button = |page: i64, label: &str| {
         format!(
-            "<button type=\"button\" hx-get=\"/admin/books/rows?page={page}{q}\" hx-include=\"this\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{}</button>",
+            "<button type=\"button\" hx-get=\"/admin/books/rows?page={page}&sort={sort}{q}\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{}</button>",
             e(label)
         )
     };
@@ -598,7 +684,13 @@ fn pager(locale: &str, query: &str, listing: &Listing) -> String {
 }
 
 /// `plain_books_rows.html`: the result table and pager that the search box and the pager swap into `#booklist`.
-pub(crate) fn rows_html(locale: &str, query: &str, listing: &Listing, rows: &[Row]) -> String {
+pub(crate) fn rows_html(
+    locale: &str,
+    query: &str,
+    listing: &Listing,
+    rows: &[Row],
+    sort: Sort,
+) -> String {
     let count = match listing.total {
         Some(total) => {
             if locale.starts_with("en") {
@@ -618,10 +710,30 @@ pub(crate) fn rows_html(locale: &str, query: &str, listing: &Listing, rows: &[Ro
         .iter()
         .map(|field| format!("<th>{}</th>", e(field_label(locale, *field))))
         .collect();
+    let q_param: String = if query.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "&q={}",
+            form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
+        )
+    };
+    let (aria_sort, arrow) = match sort {
+        Sort::Newest => ("none", ""),
+        Sort::SizeDesc => ("descending", " ▼"),
+        Sort::SizeAsc => ("ascending", " ▲"),
+    };
+    let size_head = format!(
+        "<th aria-sort=\"{aria_sort}\"><button type=\"button\" class=\"cell-edit\" title=\"{title}\" \
+         hx-get=\"/admin/books/rows?sort={next}{q_param}\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{label}{arrow}</button></th>",
+        title = e(text(locale, "sort_size")),
+        next = sort.next().key(),
+        label = e(text(locale, "size")),
+    );
     let body: String = if rows.is_empty() {
         format!(
             "<tr><td colspan=\"{}\">{}</td></tr>",
-            Field::ALL.len() + 3,
+            Field::ALL.len() + 4,
             e(text(locale, "none"))
         )
     } else {
@@ -634,7 +746,9 @@ pub(crate) fn rows_html(locale: &str, query: &str, listing: &Listing, rows: &[Ro
                     .collect();
                 format!(
                     "<tr id=\"book-{id}\"><td><input type=\"checkbox\" name=\"ids\" value=\"{id}\" aria-label=\"{select} #{id}\"></td>\
-                     <td>{shown}</td>{cells}<td><a href=\"/admin/book/{id}\">{full}</a></td></tr>\n",
+                     <td>{shown}</td>{cells}<td data-bytes=\"{bytes}\">{size}</td><td><a href=\"/admin/book/{id}\">{full}</a></td></tr>\n",
+                    bytes = row.bytes,
+                    size = e(&size_text(row.bytes)),
                     id = row.id,
                     shown = if row.public {
                         format!("<a href=\"/book/{}/\">{}</a>", row.id, row.id)
@@ -652,12 +766,22 @@ pub(crate) fn rows_html(locale: &str, query: &str, listing: &Listing, rows: &[Ro
             .collect()
     };
     format!(
-        "<input type=\"hidden\" name=\"page\" value=\"{page}\">\n\
+        "<input type=\"hidden\" name=\"page\" value=\"{page}\">\n<input type=\"hidden\" name=\"sort\" value=\"{sort}\">\n\
          <p class=\"plain-muted\" role=\"status\" aria-live=\"polite\">{count}{results}</p>\n\
-         <div class=\"plain-table-wrap\">\n  <table>\n    <thead><tr><th><input type=\"checkbox\" id=\"select-all\" aria-label=\"{all}\"></th><th>#</th>{head}<th></th></tr></thead>\n    <tbody>\n{body}    </tbody>\n  </table>\n</div>\n{pager}",
+         <div class=\"plain-table-wrap\">\n  <table>\n    <thead><tr><th><input type=\"checkbox\" id=\"select-all\" aria-label=\"{all}\"></th><th>#</th>{head}{size_head}<th></th></tr></thead>\n    <tbody>\n{body}    </tbody>\n  </table>\n</div>\n{pager}",
         page = listing.page,
+        sort = sort.key(),
         all = e(text(locale, "select_all")),
-        pager = pager(locale, query, listing),
+        pager = pager(locale, query, listing, sort),
+    )
+}
+
+/// The rows' size: the sum of every format's recorded `uncompressed_size`.
+fn book_bytes(conn: &Connection, id: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(uncompressed_size), 0) FROM data WHERE book = ?1",
+        [id],
+        |row| row.get(0),
     )
 }
 
@@ -670,6 +794,7 @@ fn load_rows(conn: &Connection, locale: &str, ids: &[i64]) -> rusqlite::Result<V
                     .iter()
                     .map(|field| Ok((*field, cell_text(conn, locale, *id, *field)?)))
                     .collect::<rusqlite::Result<Vec<_>>>()?,
+                bytes: book_bytes(conn, *id)?,
                 public: false,
             })
         })
@@ -691,6 +816,10 @@ fn query_text(query: &HashMap<String, String>) -> String {
 
 fn page_number(query: &HashMap<String, String>) -> i64 {
     query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1)
+}
+
+fn sort_of(query: &HashMap<String, String>) -> Sort {
+    Sort::parse(query.get("sort").map_or("", String::as_str))
 }
 
 pub(crate) fn csrf_value(editor: &Editor, headers: &HeaderMap) -> String {
@@ -773,7 +902,7 @@ async fn manage(
         Ok(editor) => editor,
         Err(response) => return *response,
     };
-    let (q, number) = (query_text(&query), page_number(&query));
+    let (q, number, sort) = (query_text(&query), page_number(&query), sort_of(&query));
     let (access, locale, user_locale) = (
         editor.access.clone(),
         editor.locale,
@@ -784,7 +913,7 @@ async fn manage(
     let q2 = q.clone();
     let result = read(&state, &editor, move |conn, _| {
         let limit = per_page(&app_db);
-        let found = listing(conn, &access, &q2, number, limit)?;
+        let found = listing(conn, &access, &q2, number, limit, sort)?;
         let mut rows = load_rows(conn, &user_locale, &found.ids)?;
         for row in &mut rows {
             row.public = state2.book_slug(row.id).is_some();
@@ -797,7 +926,7 @@ async fn manage(
         Err(failure) => return failure.response(),
     };
     let csrf = csrf_value(&editor, &headers);
-    let table = rows_html(locale, &q, &found, &rows);
+    let table = rows_html(locale, &q, &found, &rows, sort);
     // The header Upload button lives on the page, not in `layout_htmx`: an htmx row swap must not bring a second panel.
     let page = format!(
         "<div class=\"plain-actions\">{}</div>\n{}{}",
@@ -826,7 +955,7 @@ async fn rows(
         Ok(editor) => editor,
         Err(response) => return *response,
     };
-    let (q, number) = (query_text(&query), page_number(&query));
+    let (q, number, sort) = (query_text(&query), page_number(&query), sort_of(&query));
     let (access, locale, user_locale) = (
         editor.access.clone(),
         editor.locale,
@@ -836,7 +965,7 @@ async fn rows(
     let state2 = Arc::clone(&state);
     let q2 = q.clone();
     let result = read(&state, &editor, move |conn, _| {
-        let found = listing(conn, &access, &q2, number, per_page(&app_db))?;
+        let found = listing(conn, &access, &q2, number, per_page(&app_db), sort)?;
         let mut rows = load_rows(conn, &user_locale, &found.ids)?;
         for row in &mut rows {
             row.public = state2.book_slug(row.id).is_some();
@@ -845,7 +974,7 @@ async fn rows(
     })
     .await;
     match result {
-        Ok((found, rows)) => html(rows_html(locale, &q, &found, &rows), StatusCode::OK),
+        Ok((found, rows)) => html(rows_html(locale, &q, &found, &rows, sort), StatusCode::OK),
         Err(failure) => failure.response(),
     }
 }
@@ -1075,10 +1204,10 @@ fn manage_page(editor: &Editor, query: &str, table: &str) -> String {
         "<h1 class=\"plain-title\">{title}</h1>\n<p class=\"plain-subtitle\">{subtitle}</p>\n\
          <div class=\"plain-actions\">\n  <label class=\"sr-only\" for=\"manage-q\">{search}</label>\n  \
          <input id=\"manage-q\" type=\"search\" name=\"q\" value=\"{q}\" placeholder=\"{search}\" autocomplete=\"off\" autofocus \
-         hx-get=\"/admin/books/rows\" hx-trigger=\"input changed delay:300ms, search\" hx-target=\"#booklist\" hx-swap=\"innerHTML\" hx-sync=\"this:replace\">\n</div>\n\
+         hx-get=\"/admin/books/rows\" hx-include=\"#booklist input[name=sort]\" hx-trigger=\"input changed delay:300ms, search\" hx-target=\"#booklist\" hx-swap=\"innerHTML\" hx-sync=\"this:replace\">\n</div>\n\
          {bulk}{rename}<div id=\"bulk-result\" aria-live=\"polite\"></div>\n\
          <div id=\"booklist\" aria-busy=\"false\" hx-get=\"/admin/books/rows\" hx-trigger=\"books-changed from:body\" \
-         hx-include=\"#manage-q, #booklist input[name=page]\" hx-target=\"this\" hx-swap=\"innerHTML\">{table}</div>\n{script}",
+         hx-include=\"#manage-q, #booklist input[name=page], #booklist input[name=sort]\" hx-target=\"this\" hx-swap=\"innerHTML\">{table}</div>\n{script}",
         title = e(text(l, "title")),
         subtitle = e(text(l, "subtitle")),
         search = e(text(l, "search")),
@@ -1091,3 +1220,34 @@ fn manage_page(editor: &Editor, query: &str, table: &str) -> String {
 
 /// Select-all and the counter of ticked rows; the rest of the page is htmx.
 const SELECTION_SCRIPT: &str = "<script>\n(() => {\n  const count = () => { document.getElementById('bulk-count').textContent = document.querySelectorAll('#booklist input[name=ids]:checked').length; };\n  document.addEventListener('change', e => {\n    if (e.target.id === 'select-all') document.querySelectorAll('#booklist input[name=ids]').forEach(c => { c.checked = e.target.checked; });\n    if (e.target.id === 'select-all' || e.target.name === 'ids') count();\n  });\n  document.body.addEventListener('htmx:afterSwap', e => { if (e.target.id === 'booklist') count(); });\n})();\n</script>\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_like_the_public_site_and_a_missing_size_is_a_dash() {
+        assert_eq!(size_text(0), "—");
+        assert_eq!(size_text(-5), "—");
+        assert_eq!(size_text(512), "512 B");
+        assert_eq!(size_text(1024), "1.0 KB");
+        assert_eq!(size_text(1536), "1.5 KB");
+        assert_eq!(size_text(10 * 1024), "10 KB");
+        assert_eq!(size_text(5 * 1024 * 1024 + 300_000), "5.3 MB");
+        assert_eq!(size_text(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn the_sort_parameter_defaults_to_newest_and_cycles_big_small_newest() {
+        assert_eq!(Sort::parse(""), Sort::Newest);
+        assert_eq!(Sort::parse("garbage"), Sort::Newest);
+        assert_eq!(Sort::parse("size_desc"), Sort::SizeDesc);
+        assert_eq!(Sort::parse("size_asc"), Sort::SizeAsc);
+        assert_eq!(Sort::Newest.next(), Sort::SizeDesc);
+        assert_eq!(Sort::SizeDesc.next(), Sort::SizeAsc);
+        assert_eq!(Sort::SizeAsc.next(), Sort::Newest);
+        for sort in [Sort::Newest, Sort::SizeDesc, Sort::SizeAsc] {
+            assert_eq!(Sort::parse(sort.key()), sort, "the key round-trips");
+        }
+    }
+}

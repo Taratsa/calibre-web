@@ -1452,8 +1452,15 @@ async fn bulk_remove_categories_previews_confirms_and_touches_only_selected_book
     .await;
     assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
     assert!(preview.body.contains("“Sejarah”"), "{}", preview.body);
-    assert!(preview.body.contains("dari 2 dari 3 buku"), "{}", preview.body);
-    assert!(preview.body.contains("“Tidak Ada”"), "the unknown name is listed as ignored");
+    assert!(
+        preview.body.contains("dari 2 dari 3 buku"),
+        "{}",
+        preview.body
+    );
+    assert!(
+        preview.body.contains("“Tidak Ada”"),
+        "the unknown name is listed as ignored"
+    );
     assert!(preview.body.contains("name=\"confirm\" value=\"yes\""));
     let conn = Connection::open(&f.metadata).unwrap();
     let links = |conn: &Connection| -> i64 {
@@ -1488,15 +1495,26 @@ async fn bulk_remove_categories_previews_confirms_and_touches_only_selected_book
     )
     .await;
     assert_eq!(run.status, StatusCode::OK, "{}", run.body);
-    assert!(run.body.contains("2 tautan kategori dihapus dari 2 buku"), "{}", run.body);
+    assert!(
+        run.body.contains("2 tautan kategori dihapus dari 2 buku"),
+        "{}",
+        run.body
+    );
     assert_eq!(run.headers["hx-trigger"], "books-changed");
     let conn = Connection::open(&f.metadata).unwrap();
     assert_eq!(links(&conn), 1);
     let names: Vec<String> = {
         let mut s = conn.prepare("SELECT name FROM tags ORDER BY name").unwrap();
-        s.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        s.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     };
-    assert_eq!(names, vec!["Sastra"], "Sejarah is deleted once nobody uses it");
+    assert_eq!(
+        names,
+        vec!["Sastra"],
+        "Sejarah is deleted once nobody uses it"
+    );
     let stamped: i64 = conn
         .query_row(
             "SELECT count(*) FROM books WHERE id IN (10, 11) AND last_modified <> '2020-01-01 00:00:00'",
@@ -1506,7 +1524,9 @@ async fn bulk_remove_categories_previews_confirms_and_touches_only_selected_book
         .unwrap();
     assert_eq!(stamped, 2);
     let untouched: String = conn
-        .query_row("SELECT last_modified FROM books WHERE id = 12", [], |r| r.get(0))
+        .query_row("SELECT last_modified FROM books WHERE id = 12", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(untouched, "2020-01-01 00:00:00");
     let audits: i64 = Connection::open(&f.app_db)
@@ -1529,4 +1549,150 @@ async fn bulk_remove_categories_previews_confirms_and_touches_only_selected_book
     )
     .await;
     assert!(empty.body.contains("Ketik kategori"), "{}", empty.body);
+}
+
+#[tokio::test]
+async fn the_manager_shows_the_total_size_of_all_formats_and_sorts_by_it() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    // Book 10: PDF 3 + EPUB 5_000_000 = 5_000_003 (two formats must be SUMMED); book 11: 2_000; book 12: 40_000_000.
+    {
+        let conn = Connection::open(&f.metadata).unwrap();
+        conn.execute_batch(
+            "UPDATE data SET uncompressed_size = 40000000 WHERE book = 12;
+             UPDATE data SET uncompressed_size = 2000 WHERE book = 11;
+             UPDATE data SET uncompressed_size = 3 WHERE book = 10;
+             INSERT INTO data (book, format, uncompressed_size, name) VALUES (10, 'EPUB', 5000000, 'Solo');",
+        )
+        .unwrap();
+    }
+    let order = |body: &str| -> Vec<i64> {
+        let mut found: Vec<(usize, i64)> = [10, 11, 12]
+            .iter()
+            .map(|id| (body.find(&format!("id=\"book-{id}\"")).unwrap(), *id))
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, id)| id).collect()
+    };
+
+    let newest = call(&f, "GET", "/admin/books/rows", Some(&admin), None).await;
+    assert_eq!(
+        order(&newest.body),
+        vec![10, 11, 12],
+        "the default stays newest first"
+    );
+    assert!(
+        newest.body.contains("aria-sort=\"none\""),
+        "{}",
+        newest.body
+    );
+    assert!(
+        newest.body.contains("data-bytes=\"5000003\">4.8 MB"),
+        "the two formats of book 10 are added: {}",
+        newest.body
+    );
+    assert!(newest.body.contains("data-bytes=\"40000000\">38 MB"));
+    assert!(newest.body.contains("data-bytes=\"2000\">2.0 KB"));
+    assert!(
+        newest.body.contains("sort=size_desc"),
+        "the header offers largest-first as the first click"
+    );
+
+    let biggest = call(
+        &f,
+        "GET",
+        "/admin/books/rows?sort=size_desc",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(order(&biggest.body), vec![12, 10, 11]);
+    assert!(biggest.body.contains("aria-sort=\"descending\""));
+    assert!(
+        biggest.body.contains("name=\"sort\" value=\"size_desc\""),
+        "the order is remembered for the next swap"
+    );
+    assert!(
+        biggest.body.contains("sort=size_asc"),
+        "the next click goes smallest first"
+    );
+
+    let smallest = call(
+        &f,
+        "GET",
+        "/admin/books/rows?sort=size_asc",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(order(&smallest.body), vec![11, 10, 12]);
+    assert!(smallest.body.contains("aria-sort=\"ascending\""));
+    assert!(
+        smallest.body.contains("sort=newest"),
+        "the third click returns to newest first"
+    );
+
+    // The order also applies to a search: "Solo" matches book 10's title only, so one row, still sized.
+    let searched = call(
+        &f,
+        "GET",
+        "/admin/books/rows?q=Second&sort=size_desc",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert!(
+        searched.body.contains("id=\"book-11\""),
+        "{}",
+        searched.body
+    );
+    assert!(
+        !searched.body.contains("id=\"book-12\""),
+        "the search still filters"
+    );
+    assert!(searched.body.contains("name=\"sort\" value=\"size_desc\""));
+    let bogus = call(
+        &f,
+        "GET",
+        "/admin/books/rows?sort=%27%3B+DROP+TABLE+books",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(bogus.status, StatusCode::OK);
+    assert_eq!(
+        order(&bogus.body),
+        vec![10, 11, 12],
+        "an unknown value never reaches the SQL"
+    );
+
+    // A book with nothing recorded shows a dash and, largest first, sorts after every sized book.
+    {
+        let conn = Connection::open(&f.metadata).unwrap();
+        conn.execute("DELETE FROM data WHERE book = 11", [])
+            .unwrap();
+    }
+    let none = call(
+        &f,
+        "GET",
+        "/admin/books/rows?sort=size_desc",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(order(&none.body), vec![12, 10, 11]);
+    assert!(none.body.contains("data-bytes=\"0\">—"), "{}", none.body);
+    let none_asc = call(
+        &f,
+        "GET",
+        "/admin/books/rows?sort=size_asc",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(
+        order(&none_asc.body),
+        vec![11, 10, 12],
+        "and first when smallest first"
+    );
 }
