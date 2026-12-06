@@ -159,6 +159,39 @@ const moreNav: NavLink[] = [
       !function () {
         var appUrl = "https://feedback.taratsa.id";
         var workspaceId = "cmuxi018b000101pfmpnjlaav";
+        // Only this survey may show. The SDK has no public filter and asks the environment endpoint for every survey
+        // of the workspace (two are live; both are the same questions, one is the older copy). Filtering that response
+        // rather than the DOM keeps one copy of the questions and needs no change on the Formbricks side.
+        var onlySurveyId = "jw26qo0p4mc7sskvktok4zkg";
+        var environmentPath = "/api/v1/client/" + workspaceId + "/environment";
+        var originalFetch = window.fetch;
+        window.fetch = function (input, init) {
+          var url = typeof input === "string" ? input : (input && input.url) || "";
+          var request = originalFetch.apply(this, arguments);
+          if (url.indexOf(environmentPath) === -1) return request;
+          return request.then(function (response) {
+            if (!response.ok) return response;
+            return response
+              .clone()
+              .json()
+              .then(function (body) {
+                // The payload nests as data.data.surveys (data = {data, expiresAt, serverTime}); accept either shape.
+                var holder = body && body.data && body.data.data ? body.data.data : body && body.data;
+                if (!holder || !Array.isArray(holder.surveys)) return response;
+                holder.surveys = holder.surveys.filter(function (survey) {
+                  return survey && survey.id === onlySurveyId;
+                });
+                return new Response(JSON.stringify(body), {
+                  status: response.status,
+                  statusText: response.statusText,
+                  headers: response.headers,
+                });
+              })
+              .catch(function () {
+                return response;
+              });
+          });
+        };
         var t = document.createElement("script");
         t.type = "text/javascript";
         t.async = true;
@@ -186,7 +219,7 @@ const moreNav: NavLink[] = [
           // was not called?" as an unhandled rejection from inside the SDK, where we cannot catch it. So only call
           // setup() once the request the SDK makes first (same URL and header, so the same CORS preflight) works.
           if (typeof fetch !== "function") return;
-          fetch(appUrl + "/api/v1/client/" + workspaceId + "/environment", {
+          fetch(appUrl + environmentPath, {
             headers: { "Content-Type": "application/json" },
           })
             .then(function (response) {
@@ -267,7 +300,23 @@ const moreNav: NavLink[] = [
           ))}
         </nav>
         <div class="side-foot">
-          <a href="/admin" class="side-foot__admin">Masuk admin</a>
+          <a href="/admin" class="side-foot__admin" rel="nofollow" hidden>Masuk admin</a>
+          <script is:inline>
+            // The page is cached for everyone and its HTML is the same for all visitors, so the link starts hidden and
+            // is revealed here. `pustaka_staff` is a readable marker set at login and proves nothing; `/api/whoami`
+            // checks the real session, and only then does the link appear. Anonymous readers make no extra request.
+            if (/(?:^|; )pustaka_staff=1/.test(document.cookie)) {
+              fetch('/api/whoami', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (who) {
+                  if (who && (who.admin || who.edit)) {
+                    var link = document.querySelector('.side-foot__admin');
+                    if (link) link.hidden = false;
+                  }
+                })
+                .catch(function () {});
+            }
+          </script>
           <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Ganti mode terang/gelap" title="Ganti mode terang/gelap">
             <svg class="icon-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
             <svg class="icon-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/></svg>
