@@ -70,12 +70,15 @@ pub fn bar(locale: &str, can_delete: bool) -> String {
          <label class=\"sr-only\" for=\"bulk-value\">{value}</label>\n    \
          <input id=\"bulk-value\" type=\"text\" name=\"value\" placeholder=\"{placeholder}\" autocomplete=\"off\">\n    \
          <button type=\"button\" hx-post=\"/admin/books/bulk/preview\" hx-vals='{{\"action\": \"set\"}}' hx-include=\"{sel}, #bulk-field, #bulk-value\" \
-         hx-target=\"#bulk-result\" hx-swap=\"innerHTML\">{set}</button>{dangerous}\n  </div>\n</fieldset>\n",
+         hx-target=\"#bulk-result\" hx-swap=\"innerHTML\">{set}</button>\n    \
+         <button type=\"button\" hx-post=\"/admin/books/bulk/preview\" hx-vals='{{\"action\": \"remove_tags\"}}' hx-include=\"{sel}, #bulk-value\" \
+         hx-target=\"#bulk-result\" hx-swap=\"innerHTML\">{remove_tags}</button>{dangerous}\n  </div>\n</fieldset>\n",
         selected = e(text(locale, "selected")),
         field = e(text(locale, "field")),
         value = e(text(locale, "new_value")),
         placeholder = e(text(locale, "new_value_ph")),
         set = e(text(locale, "set")),
+        remove_tags = e(remove_tags_label(locale)),
     )
 }
 
@@ -169,7 +172,7 @@ pub async fn preview(
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
     let action = value_of(&form, "action").to_owned();
-    if !matches!(action.as_str(), "set" | "merge" | "delete") {
+    if !matches!(action.as_str(), "set" | "merge" | "delete" | "remove_tags") {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let l = editor.locale;
@@ -182,6 +185,31 @@ pub async fn preview(
     }
     if matches!(action.as_str(), "merge" | "delete") && !editor.can_delete() {
         return message(l, "error", missing_delete_permission(l));
+    }
+    if action == "remove_tags" {
+        let names = crate::tags_remove::names_of(value_of(&form, "value"));
+        if names.is_empty() {
+            return message(l, "error", remove_tags_empty(l));
+        }
+        let (settings, ids) = (
+            editor.settings.clone(),
+            books.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        );
+        let asked = names.clone();
+        let preview = tokio::task::spawn_blocking(move || {
+            let conn = read_connection(&settings).ok()?;
+            crate::tags_remove::preview(&conn, &ids, &asked).ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(preview) = preview else {
+            return message(l, "error", "Error");
+        };
+        return page(
+            remove_tags_confirm_html(&editor, &books, skipped, &names, &preview),
+            StatusCode::OK,
+        );
     }
     if action == "delete" {
         return page(
@@ -209,6 +237,139 @@ pub async fn preview(
     )
 }
 
+fn remove_tags_label(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "Remove categories…"
+    } else {
+        "Hapus kategori…"
+    }
+}
+
+fn remove_tags_empty(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "Type the categories to remove in the value box, separated by commas or semicolons."
+    } else {
+        "Ketik kategori yang akan dihapus pada kolom nilai, dipisah koma atau titik koma."
+    }
+}
+
+/// The confirm panel: which categories exist, how many books actually lose one, and what is deleted outright.
+fn remove_tags_confirm_html(
+    editor: &Editor,
+    books: &[(i64, String)],
+    skipped: usize,
+    names: &[String],
+    preview: &crate::tags_remove::Removed,
+) -> String {
+    let l = editor.locale;
+    let english = l.starts_with("en");
+    let ids: String = books
+        .iter()
+        .map(|(id, _)| format!("<input type=\"hidden\" name=\"ids\" value=\"{id}\">"))
+        .collect();
+    let typed: String = names
+        .iter()
+        .map(|name| {
+            format!(
+                "<input type=\"hidden\" name=\"names\" value=\"{}\">",
+                e(name)
+            )
+        })
+        .collect();
+    let missing: Vec<&String> = names
+        .iter()
+        .filter(|name| {
+            !preview
+                .found
+                .iter()
+                .any(|found| found.to_lowercase() == name.to_lowercase())
+        })
+        .collect();
+    let list = |items: &[String]| {
+        items
+            .iter()
+            .map(|n| format!("“{n}”"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let nothing = preview.links == 0;
+    let question = if nothing {
+        if english {
+            "None of the selected books has these categories, so nothing would change.".to_owned()
+        } else {
+            "Tidak ada buku terpilih yang memiliki kategori ini, sehingga tidak ada yang berubah."
+                .to_owned()
+        }
+    } else if english {
+        format!(
+            "Remove {} from {} of {} selected books?",
+            list(&preview.found),
+            preview.books.len(),
+            books.len()
+        )
+    } else {
+        format!(
+            "Hapus {} dari {} dari {} buku terpilih?",
+            list(&preview.found),
+            preview.books.len(),
+            books.len()
+        )
+    };
+    let effects = if nothing {
+        String::new()
+    } else if english {
+        format!(
+            "<p>{} category links will be removed; {} categories nobody else uses will be deleted. Other categories of these books stay.</p>",
+            preview.links, preview.deleted
+        )
+    } else {
+        format!(
+            "<p>{} tautan kategori akan dihapus; {} kategori yang tidak dipakai buku lain akan dihapus. Kategori lain pada buku ini tetap ada.</p>",
+            preview.links, preview.deleted
+        )
+    };
+    let unknown = if missing.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = missing.iter().map(|n| (*n).clone()).collect();
+        format!(
+            "<p class=\"plain-muted\">{}</p>",
+            e(&if english {
+                format!("Not found in the library, ignored: {}.", list(&names))
+            } else {
+                format!("Tidak ada di perpustakaan, diabaikan: {}.", list(&names))
+            })
+        )
+    };
+    let skipped = if skipped > 0 {
+        format!(
+            "<p class=\"plain-muted\">{}</p>",
+            e(&if english {
+                format!("{skipped} selected books are not available and were left out.")
+            } else {
+                format!("{skipped} buku terpilih tidak tersedia dan dilewati.")
+            })
+        )
+    } else {
+        String::new()
+    };
+    let submit = if nothing {
+        String::new()
+    } else {
+        format!(
+            "<button type=\"submit\" class=\"plain-danger\">{}</button>\n    ",
+            if english { "Remove" } else { "Hapus" }
+        )
+    };
+    format!(
+        "<form class=\"flash flash-warning\" hx-post=\"/admin/books/bulk/run\" hx-target=\"#bulk-result\" hx-swap=\"innerHTML\" hx-disabled-elt=\"find button\">\n  \
+         <input type=\"hidden\" name=\"action\" value=\"remove_tags\">\n  <input type=\"hidden\" name=\"confirm\" value=\"yes\">\n  {ids}{typed}\n  \
+         <p><strong>{question}</strong></p>\n  {effects}\n  {unknown}{skipped}\n  \
+         <div class=\"plain-actions\">\n    {submit}<button type=\"button\" onclick=\"this.closest('form').remove()\">{cancel}</button>\n  </div>\n</form>",
+        question = e(&question),
+        cancel = e(text(l, "cancel")),
+    )
+}
 fn select_one(locale: &str) -> &'static str {
     if locale.starts_with("en") {
         "Select at least one book."
@@ -473,7 +634,7 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
     let action = value_of(&form, "action").to_owned();
     if !matches!(
         action.as_str(),
-        "archive" | "unarchive" | "set" | "delete" | "merge"
+        "archive" | "unarchive" | "set" | "delete" | "merge" | "remove_tags"
     ) {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -491,7 +652,8 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
         return (StatusCode::BAD_REQUEST, text(l, "csrf")).into_response();
     }
     let english = l.starts_with("en");
-    if matches!(action.as_str(), "set" | "delete" | "merge") && value_of(&form, "confirm") != "yes"
+    if matches!(action.as_str(), "set" | "delete" | "merge" | "remove_tags")
+        && value_of(&form, "confirm") != "yes"
     {
         return message(
             l,
@@ -643,6 +805,57 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
             }
             Err(error) => {
                 tracing::error!("bulk delete task failed: {error}");
+                lines.push(("error", "Error".to_owned()));
+            }
+        }
+    } else if action == "remove_tags" {
+        let names = crate::tags_remove::names_of(
+            &form
+                .iter()
+                .filter(|(k, _)| k == "names")
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+                .join(";"),
+        );
+        if names.is_empty() {
+            return message(l, "error", remove_tags_empty(l));
+        }
+        let (settings, app_db) = (editor.settings.clone(), state.app_db.clone());
+        let (todo, asked) = (ids.clone(), names.clone());
+        let outcome = tokio::task::spawn_blocking(move || {
+            let mut conn = crate::authors::open_library(
+                &settings.metadata_db(),
+                Some(crate::bookedit::title_regex(&app_db)),
+            )?;
+            crate::tags_remove::remove(&mut conn, &todo, &asked)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(done)) => {
+                if !done.books.is_empty() {
+                    audit_edit(&state, &editor, &headers, Field::Tags, &done.books).await;
+                }
+                lines.push((
+                    "success",
+                    if english {
+                        format!(
+                            "Removed {} category links from {} books; {} unused categories deleted.",
+                            done.links, done.books.len(), done.deleted
+                        )
+                    } else {
+                        format!(
+                            "{} tautan kategori dihapus dari {} buku; {} kategori yang tidak terpakai dihapus.",
+                            done.links, done.books.len(), done.deleted
+                        )
+                    },
+                ));
+            }
+            Ok(Err(error)) => {
+                tracing::error!("bulk category removal failed: {error}");
+                lines.push(("error", error.to_string()));
+            }
+            Err(error) => {
+                tracing::error!("bulk category removal task failed: {error}");
                 lines.push(("error", "Error".to_owned()));
             }
         }

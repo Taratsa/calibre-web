@@ -43,6 +43,38 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend split-tags [--apply]`: split existing categories that hold a `;` (see `tags_split`). Without
+    // `--apply` it only prints what it would do.
+    if subcommand.as_deref() == Some("split-tags") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let apply = args.next().as_deref() == Some("--apply");
+        match taratsa_backend::tags_split::run(&app_db, apply) {
+            Ok(report) => {
+                for line in &report.samples {
+                    println!("  {line}");
+                }
+                println!(
+                    "{}: {} categories split across {} books; {} created, {} reused, {} removed",
+                    if apply {
+                        "applied"
+                    } else {
+                        "preview (nothing written)"
+                    },
+                    report.split_tags,
+                    report.books,
+                    report.created,
+                    report.reused,
+                    report.deleted
+                );
+            }
+            Err(error) => {
+                eprintln!("split-tags failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend init-db`: create or upgrade `app.db` and exit (what the entrypoint ran Flask for).
     if subcommand.as_deref() == Some("init-db") {
         let app_db =

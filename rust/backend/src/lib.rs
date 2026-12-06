@@ -91,6 +91,8 @@ pub mod signing;
 pub mod static_files;
 pub mod stats;
 pub mod suggest;
+pub mod tags_remove;
+pub mod tags_split;
 pub mod tasks_admin;
 pub mod thumbnail_admin;
 pub mod thumbnail_job;

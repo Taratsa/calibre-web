@@ -1423,3 +1423,110 @@ async fn a_library_with_custom_columns_is_not_supported() {
         assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store", "{uri}");
     }
 }
+
+#[tokio::test]
+async fn bulk_remove_categories_previews_confirms_and_touches_only_selected_books() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
+    let token = page
+        .body
+        .split("X-CSRFToken")
+        .nth(1)
+        .unwrap()
+        .split(['"', '\\'])
+        .find(|s| s.len() > 20)
+        .unwrap()
+        .to_owned();
+    // The bar offers the action.
+    assert!(page.body.contains("remove_tags"), "{}", page.body);
+
+    // Preview: books 10 and 11 have Sejarah, 12 does not; an unknown name is reported, not an error.
+    let preview = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/preview",
+        Some(&admin),
+        Some("action=remove_tags&value=Sejarah%3B+Tidak+Ada&ids=10&ids=11&ids=12".into()),
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert!(preview.body.contains("“Sejarah”"), "{}", preview.body);
+    assert!(preview.body.contains("dari 2 dari 3 buku"), "{}", preview.body);
+    assert!(preview.body.contains("“Tidak Ada”"), "the unknown name is listed as ignored");
+    assert!(preview.body.contains("name=\"confirm\" value=\"yes\""));
+    let conn = Connection::open(&f.metadata).unwrap();
+    let links = |conn: &Connection| -> i64 {
+        conn.query_row("SELECT count(*) FROM books_tags_link", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(links(&conn), 3, "a preview writes nothing");
+
+    // A bare run is refused until confirmed.
+    let bare = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!(
+            "action=remove_tags&names=Sejarah&ids=10&ids=11&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert!(bare.body.contains("dikonfirmasi"), "{}", bare.body);
+    assert_eq!(links(&conn), 3);
+
+    // Confirmed: only the selected books lose it; Sastra on book 12 stays.
+    let run = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!(
+            "action=remove_tags&confirm=yes&names=Sejarah&ids=10&ids=11&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert_eq!(run.status, StatusCode::OK, "{}", run.body);
+    assert!(run.body.contains("2 tautan kategori dihapus dari 2 buku"), "{}", run.body);
+    assert_eq!(run.headers["hx-trigger"], "books-changed");
+    let conn = Connection::open(&f.metadata).unwrap();
+    assert_eq!(links(&conn), 1);
+    let names: Vec<String> = {
+        let mut s = conn.prepare("SELECT name FROM tags ORDER BY name").unwrap();
+        s.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    assert_eq!(names, vec!["Sastra"], "Sejarah is deleted once nobody uses it");
+    let stamped: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM books WHERE id IN (10, 11) AND last_modified <> '2020-01-01 00:00:00'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stamped, 2);
+    let untouched: String = conn
+        .query_row("SELECT last_modified FROM books WHERE id = 12", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(untouched, "2020-01-01 00:00:00");
+    let audits: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE action = 'edit' AND details LIKE '%tags%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 2, "one audit row per changed book");
+
+    // Without the value, the preview asks for it instead of guessing.
+    let empty = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/preview",
+        Some(&admin),
+        Some("action=remove_tags&value=&ids=10".into()),
+    )
+    .await;
+    assert!(empty.body.contains("Ketik kategori"), "{}", empty.body);
+}
