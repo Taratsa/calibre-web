@@ -62,6 +62,7 @@ pub mod ocr_extract;
 pub mod ocr_job;
 pub mod ocr_layout;
 pub mod ocr_pdf_fallback;
+pub mod ocr_stats;
 pub mod ocr_status;
 pub mod opds;
 pub mod opds_download;

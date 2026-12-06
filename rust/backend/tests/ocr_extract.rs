@@ -11,7 +11,7 @@ use axum::response::Response;
 use axum::routing::post;
 use std::path::{Path, PathBuf};
 use taratsa_backend::ocr_extract::{self, Book, Config, OcrError};
-use taratsa_backend::ocr_job;
+use taratsa_backend::{ocr_job, ocr_stats};
 use tempfile::TempDir;
 
 fn page_event(index: i64, text: &str, mode: &str) -> String {
@@ -165,6 +165,21 @@ async fn pdf_flow_against_a_fake_turboocr_server() {
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed["result"]["page_count"], 2);
     assert_eq!(ocr_extract::ready_ocr_entries(&config.cache_dir).len(), 1);
+    // The successful extraction was logged once, with the page counts of the document and no failure reason. The
+    // NotReady refusal and the cache hits above were not extractions and wrote nothing.
+    let log = ocr_stats::log_path(&config.cache_dir).unwrap();
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["outcome"], "ready");
+    assert_eq!(lines[0]["book"], 1);
+    assert_eq!(lines[0]["format"], "PDF");
+    assert_eq!(lines[0]["pages"], 2);
+    assert_eq!(lines[0]["ocr_pages"], 1);
+    assert!(lines[0].get("reason").is_none());
 
     // An incomplete stream is Unavailable and writes nothing.
     server.abort();
@@ -189,6 +204,19 @@ async fn pdf_flow_against_a_fake_turboocr_server() {
             "TurboOCR result incomplete: 1/3 pages, 0 failed, ended=True".to_owned()
         )
     );
+    let incomplete = ocr_stats::log_path(&dir2.path().join("cache")).unwrap();
+    let logged: Vec<serde_json::Value> = std::fs::read_to_string(&incomplete)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0]["outcome"], "unavailable");
+    assert!(
+        logged[0].get("pages").is_none(),
+        "a failed attempt has no page counts"
+    );
+    assert!(logged[0]["reason"].as_str().unwrap().contains("incomplete"));
     server.abort();
 
     // Not a PDF at all: a permanent NoText, never sent to the server.
@@ -214,6 +242,13 @@ async fn pdf_flow_against_a_fake_turboocr_server() {
     assert_eq!(
         junk_result,
         Err(OcrError::NoText("File is not a PDF".to_owned()))
+    );
+    let log = std::fs::read_to_string(&incomplete).unwrap();
+    assert_eq!(
+        log.lines().count(),
+        1,
+        "`book_ocr_available` refuses a non-PDF before any extraction, so it is not an attempt (the queued job would \
+         reach `extract_pdf` and log a `no_text` attempt)"
     );
     reader_queue_caps_pending_jobs_at_five().await;
 }

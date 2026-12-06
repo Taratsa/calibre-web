@@ -250,6 +250,14 @@ pub(crate) fn build_corpus(
     let built_at = timestamp_now();
     let directory = analysis_directory(cache_directory)?;
     let similar = builder.similar_books();
+    // `ocr` is not text analysis: the pure `Builder` knows nothing about it, so the backend adds it beside the text
+    // statistics, from the same cache directory the text came from (see `ocr_stats`). `Null` leaves the key out.
+    let result = builder.result().map(|mut map| {
+        if let Value::Map(ocr) = crate::ocr_stats::summarize(cache_directory) {
+            map.set("ocr", ocr);
+        }
+        map
+    });
     let files = [
         (
             "corpus.json",
@@ -257,7 +265,7 @@ pub(crate) fn build_corpus(
                 "version",
                 &built_at,
                 "result",
-                builder.result().map_or(Value::Null, Value::Map),
+                result.map_or(Value::Null, Value::Map),
             ),
         ),
         (

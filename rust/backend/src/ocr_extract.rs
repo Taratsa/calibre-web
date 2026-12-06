@@ -565,6 +565,9 @@ pub fn book_ocr_available(config: &Config, book: &Book, format: &str) -> Result<
 
 /// `extract_book_ocr`: the cached document, extracting it on a miss. With `allow_extract == false` a PDF miss is
 /// `NotReady`, so request handlers never run a multi-minute TurboOCR extraction; an EPUB is always extracted inline.
+///
+/// Every real extraction (not a cache hit, not a refused `NotReady`) is logged for the `/data` statistics, whatever its
+/// outcome: see [`crate::ocr_stats`].
 #[tracing::instrument(
     level = "debug",
     skip(config, book, on_progress),
@@ -591,8 +594,63 @@ pub fn extract_book_ocr(
             book.id
         )));
     }
+    let started = Instant::now();
+    let outcome = extract_uncached(config, book, format, &file, &key, on_progress);
+    log_attempt(config, book, format, started, &outcome);
+    outcome
+}
+
+/// Record one finished extraction. EPUBs are logged too (their wall time is local parsing, kept apart from OCR figures
+/// by the `format` field).
+fn log_attempt(
+    config: &Config,
+    book: &Book,
+    format: &str,
+    started: Instant,
+    outcome: &Result<Document, OcrError>,
+) {
+    use crate::ocr_stats::{Attempt, Outcome};
+    let wall_ms = started.elapsed().as_millis() as i64;
+    let (kind, pdf, reason) = match outcome {
+        Ok(document) => (
+            Outcome::Ready,
+            (format == "PDF").then_some((
+                document.page_count,
+                document.pages_routed_to_ocr,
+                document.processing_time_ms,
+            )),
+            None,
+        ),
+        Err(OcrError::Unavailable(message)) => (Outcome::Unavailable, None, Some(message.as_str())),
+        Err(OcrError::NoText(message)) => (Outcome::NoText, None, Some(message.as_str())),
+        Err(OcrError::NotFound(message)) => (Outcome::NotFound, None, Some(message.as_str())),
+        // Refused before any work; nothing to record.
+        Err(OcrError::NotReady(_)) => return,
+    };
+    crate::ocr_stats::record(
+        &config.cache_dir,
+        &Attempt {
+            book: book.id,
+            format,
+            outcome: kind,
+            pdf,
+            wall_ms,
+            reason,
+        },
+    );
+}
+
+/// The work behind a cache miss: extract, sanitise, write the cache file, schedule the full-text push.
+fn extract_uncached(
+    config: &Config,
+    book: &Book,
+    format: &str,
+    file: &Path,
+    key: &OwnedKey,
+    on_progress: Option<Progress<'_>>,
+) -> Result<Document, OcrError> {
     let (content, page_count, routed, processing_time_ms) = if format == "PDF" {
-        let streamed = extract_pdf(&file, on_progress)?;
+        let streamed = extract_pdf(file, on_progress)?;
         (
             streamed.content,
             streamed.page_count,
@@ -601,7 +659,7 @@ pub fn extract_book_ocr(
         )
     } else {
         let started = Instant::now();
-        let extracted = ocr_epub::extract_epub(&file).map_err(epub_error)?;
+        let extracted = ocr_epub::extract_epub(file).map_err(epub_error)?;
         (
             extracted.content,
             extracted.page_count as i64,

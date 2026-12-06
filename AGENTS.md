@@ -316,12 +316,12 @@ Two live search systems (plus the legacy advanced-search form):
 ### Full-text search (inside the book text, Manticore)
 - `/search/text/` (Astro, SSR, `noindex`) searches the OCR/EPUB text itself and shows the best passage per book with
   highlighted matches, where in the book it sits ("sekitar 45% dari buku", chunk number / last chunk of that format,
-  `lastChunks()`) and a link to `/read/<id>/ocr/<fmt>/`. Optional `format=pdf|epub` (radio group + removable chip;
-  anything else means both). The catalog search (`/search/`, titles/authors/tags) is separate and unchanged. The same
+  `lastChunks()`) and a link to `/read/<id>/ocr/<fmt>/`. There is no format filter (removed 2026-12-05: it narrowed
+  books only and the page now also shows videos; a stray `?format=` is ignored). The catalog search (`/search/`, titles/authors/tags) is separate and unchanged. The same
   query also searches video titles and subtitles (2026-12-05): one page, one query box, no corpus switch. Book and
   video results render on the same result page in two groups ("Teks buku", then "Video & subtitle"), each with its
   own count line, hits and pager (`page` pages books, `vpage` pages videos; both indexes are 20 per page, 25 pages
-  max). `format=` narrows books only and its chip says so; the syntax help is shared. Ranking is not merged across the
+  max). The syntax help is shared. Ranking is not merged across the
   two indexes because `weight()` scores are index-local and not comparable
 - **Search UI (shared)**: `components/SearchTabs.astro` ("Katalog" / "Di dalam teks") sits above the form on both pages and
   carries the current `q` to the other mode, so the same words can be re-run. The sidebar box is ONE input with two
@@ -375,9 +375,11 @@ Two live search systems (plus the legacy advanced-search form):
   (EPUB 11.4k files 149 MB; PDF 9.4k files 1.14 GB, median file 10 KB, p90 176 KB, largest 4 MB), HTML markup only 7%
 - Query syntax (`matchExpression()` in `frontend/src/utils/fulltext.ts`, the only copy): all words must be in ONE passage,
   `"exact phrase"`, `-word`, `-"phrase"`; 7+ plain words need 60% of them (a pasted sentence); every Manticore
-  operator is stripped; max 200 characters, 12 words. When the exact words match nothing the query is retried with
-  `fuzzy=1, distance=1` (typo tolerance; distance 2 made "zzzxqj" match a real book). Counts are exact
-  (`count(distinct book)`) but only the top 500 books can be paged
+  operator is stripped; max 200 characters, 12 words. When a SHORT query's exact words match nothing (6 terms or
+  fewer; a phrase counts as its words) it is retried with `fuzzy=1, distance=1` (typo tolerance; distance 2 made
+  "zzzxqj" match a real book). Longer queries skip the retry: their quorum already tolerates missing words, and
+  expanding every term made a 12-word sentence take 3.2 s. Counts are exact (`count(distinct book)`) but only the top
+  500 books can be paged
 - Failure: `/search/text/` answers 503 + `Cache-Control: no-store` when Manticore is down (middleware.ts only rewrites
   200 HTML), and the rest of the site keeps working. Do not add `/search/text/` to the sitemap; it is `noindex`
 - Limits: OCR damage in the text ("provinsinusa", "diff erance") is found only when typed that way; no stemming (the
@@ -765,6 +767,31 @@ Two live search systems (plus the legacy advanced-search form):
 - Storage: `<OCR_CACHE_DIR>/../analysis/corpus.json` (`/config/ocr-cache/analysis`), rebuilt as a whole, never
   patched. Bump `ANALYSIS_VERSION` whenever a metric or its definition changes (an older file is then ignored until
   the next rebuild)
+- **OCR statistics on `/data`** ("Kecepatan OCR" panel, `CorpusAnalysis.astro`, written 2026-12-06, deploy pending): the
+  corpus rebuild adds an `ocr` object to `corpus.json`'s `result` (`rust/backend/src/ocr_stats.rs`, attached in
+  `analysis_job::build_corpus`, NOT by the pure `taratsa_text::Builder`). It is public and part of the same file, so it
+  refreshes only with "Compute Text Analysis Now". It does not change `ANALYSIS_VERSION`: a corpus file without `ocr`
+  simply shows no panel.
+  - **From the cache** (PDF only; an EPUB's "processing time" is a local parse and says nothing about OCR): every
+    `ready` PDF's `processing_time_ms`, `page_count` and `pages_routed_to_ocr` give documents, pages, OCR vs text-layer
+    pages, server hours, pages/s (p10 / median / p90 per document, and a pooled "overall" rate that weights thick files
+    more) and seconds per document. A PDF that only had a text layer has no OCR pages and is left out of the speed
+    figures. The per-day series uses the cache file's mtime, which a re-OCR overwrites, so it means "texts last written
+    that day", not an exact history; a day with no new text is simply absent
+  - **From the attempt log** `<OCR_CACHE_DIR>/../analysis/ocr_attempts.jsonl` (append-only, one JSON object per line:
+    `at, book, format, outcome, [pages, ocr_pages, server_ms], wall_ms, [reason]`). `extract_book_ocr()` appends one
+    line for every real extraction (not a cache hit and not a `NotReady` refusal), including failures: `unavailable` (a
+    server or file problem, retried by the next scan), `no_text`, `not_found`. The cache cannot hold those, because a
+    failed attempt writes no file, and `wall_ms` includes upload and queue time, unlike the OCR server's own clock. The
+    page groups the reasons into a few causes (`reason_group`), so no host or path is shown. A failed write is logged and
+    never fails the extraction. The log starts when this ships: the page says "Percobaan sejak <date>" and the failure
+    rate before that is unknown (the 2026-12-05/06 scan skipped hundreds of books with "TurboOCR request failed" that
+    only exist in the container log)
+  - Measured on the real cache 2026-12-06 (read-only): 10,295 PDFs, 779,257 pages, 428,544 of them OCR'd, ~58 server
+    hours; 2.15 pages/s overall, median 1.5 pages/s per document (p10 0.25, p90 3.78), 9 s median and 48.9 s p90 per
+    document, ~47 s per 100 pages. `summarize()` reads all ~26,000 cache files (13 s on this host), so it runs only in
+    the corpus rebuild, never on a request. The attempts block of the checked page was made-up test data; the real log
+    was empty
 - Book page "Tentang teks" block (`pages/book/[id]/index.astro`, styles in `book.css`, replaced the word cloud): the
   corpus rebuild also writes `analysis/book_text.json` (`{version, built_at, books: {id: profile}}`; per-book data, so
   it is a separate file from the public `corpus.json` and has no API route). `seed.mjs` (`loadBookText()`) merges the
