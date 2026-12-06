@@ -1,4 +1,13 @@
 ---
+import { getAllBooks } from '~/data';
+import readyData from '~/data/ocr-ready.json';
+
+const ready = readyData as Record<'pdf' | 'epub', Record<string, string>>;
+const coverage = (['pdf', 'epub'] as const).map(format => {
+  const books = getAllBooks().filter(book => book.formats.some(value => value.toLowerCase() === format));
+  const cached = books.filter(book => Boolean(ready[format]?.[book.id])).length;
+  return { format, total: books.length, cached, missing: books.length - cached };
+});
 /** Decimal units (1 MB = 1 000 000 bytes), matching the backend's mb_per_second and mb_per_100_pages. */
 const formatDecimalBytes = (bytes: number): string => {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -27,6 +36,7 @@ interface OcrResources {
   busiest: [string, number][];
   hours_per_day: [string, number][];
 }
+interface OcrBand { min_inclusive: number; max_exclusive: number | null; documents: number; total_seconds: number; median_seconds: number }
 interface OcrStats {
   totals: { documents: number; pages: number; ocr_pages: number; text_layer_pages: number; ocr_documents: number; server_hours: number };
   speed: {
@@ -39,6 +49,7 @@ interface OcrStats {
     seconds_per_100_pages: number;
   };
   per_day: [string, number, number][];
+  ocr_document_breakdowns?: { by_page_count: OcrBand[]; by_pdf_bytes: OcrBand[]; pdf_bytes_missing_documents: number };
   resources?: OcrResources;
   attempts: {
     since: string | null;
@@ -255,10 +266,20 @@ const lexicals: [string, string][] = [
       <summary><h3>Kecepatan OCR</h3></summary>
       <div class="ta-body">
         <p class="ta-muted">
-          PDF yang teksnya dibaca dengan OCR: {n(ocr.totals.documents)} berkas, {n(ocr.totals.pages)} halaman,
-          sekitar {hours(ocr.totals.server_hours)} jam kerja server OCR.
+          Statistik dari {n(ocr.totals.documents)} hasil PDF tersimpan, termasuk {n(ocr.totals.ocr_documents)} yang memiliki halaman OCR;
+          jumlah durasi pemrosesan sekitar {hours(ocr.totals.server_hours)} jam.
         </p>
+        <h4>Cakupan teks pada snapshot katalog</h4>
+        <p class="ta-muted">Jumlah berdasarkan format, bukan buku unik. Belum ada hasil terkini tidak berarti belum pernah dicoba. EPUB diekstrak tanpa OCR.</p>
         <dl class="ta-grid">
+          {coverage.map(row => <div><dt>{row.format.toUpperCase()} di katalog</dt><dd>{n(row.total)}</dd></div>)}
+          {coverage.map(row => <div><dt>{row.format.toUpperCase()} dengan teks tersimpan</dt><dd>{n(row.cached)}</dd></div>)}
+          {coverage.map(row => <div><dt>{row.format.toUpperCase()} tanpa teks tersimpan pada snapshot</dt><dd>{n(row.missing)}</dd></div>)}
+        </dl>
+        <dl class="ta-grid">
+          <div><dt>Hasil PDF tersimpan</dt><dd>{n(ocr.totals.documents)}</dd></div>
+          <div><dt>PDF dengan halaman OCR</dt><dd>{n(ocr.totals.ocr_documents)}</dd></div>
+          <div><dt>Total halaman PDF</dt><dd>{n(ocr.totals.pages)}</dd></div>
           <div><dt>Halaman per detik (keseluruhan)</dt><dd>{dec.format(ocr.speed.pages_per_second_overall)}</dd></div>
           <div><dt>Halaman per detik (median per berkas)</dt><dd>{dec.format(ocr.speed.pages_per_second_median)}</dd></div>
           <div><dt>Detik per 100 halaman</dt><dd>{n(Math.round(ocr.speed.seconds_per_100_pages))}</dd></div>
@@ -266,6 +287,21 @@ const lexicals: [string, string][] = [
           <div><dt>Berkas terlama (persentil 90)</dt><dd>{dec.format(ocr.speed.seconds_per_document_p90)} detik</dd></div>
           <div><dt>Halaman dibaca OCR / teks asli</dt><dd>{n(ocr.totals.ocr_pages)} / {n(ocr.totals.text_layer_pages)}</dd></div>
         </dl>
+        {ocr.ocr_document_breakdowns && (
+          <>
+            <h4>Waktu pemrosesan menurut panjang dan ukuran PDF</h4>
+            <p class="ta-muted">Hanya hasil dengan halaman OCR dan durasi positif. Ukuran memakai byte PDF sumber; median per berkas.</p>
+            {([['Jumlah halaman', ocr.ocr_document_breakdowns.by_page_count, false], ['Ukuran PDF', ocr.ocr_document_breakdowns.by_pdf_bytes, true]] as const).map(([label, bands, bytes]) => (
+              <div>
+                <h5>{label}</h5>
+                <dl class="ta-grid">
+                  {bands.map(band => <div><dt>{bytes ? formatDecimalBytes(band.min_inclusive) : n(band.min_inclusive)} – {band.max_exclusive === null ? 'lebih' : bytes ? `kurang dari ${formatDecimalBytes(band.max_exclusive)}` : n(band.max_exclusive - 1)}</dt><dd>{n(band.documents)} berkas · {dec.format(band.total_seconds / 3600)} jam · median {dec.format(band.median_seconds)} detik</dd></div>)}
+                </dl>
+              </div>
+            ))}
+            <p class="ta-muted">Ukuran tidak tercatat: {n(ocr.ocr_document_breakdowns.pdf_bytes_missing_documents)} berkas.</p>
+          </>
+        )}
         <h4>Sebaran kecepatan per berkas (halaman per detik)</h4>
         <dl class="ta-grid">
           <div><dt>Lambat (persentil 10)</dt><dd>{dec.format(ocr.speed.pages_per_second_p10)}</dd></div>
@@ -290,6 +326,9 @@ const lexicals: [string, string][] = [
             <dl class="ta-grid">
               <div><dt>Percobaan tercatat</dt><dd>{n(ocr.attempts.total)}</dd></div>
               <div><dt>Berhasil</dt><dd>{n(ocr.attempts.ready)}</dd></div>
+              <div><dt>Server tidak tersedia</dt><dd>{n(ocr.attempts.unavailable)}</dd></div>
+              <div><dt>Tidak ada teks</dt><dd>{n(ocr.attempts.no_text)}</dd></div>
+              <div><dt>Tidak ditemukan</dt><dd>{n(ocr.attempts.not_found)}</dd></div>
               <div><dt>Gagal atau dilewati</dt><dd>{n(attemptsDone - ocr.attempts.ready)} ({Math.round(failedShare * 100)}%)</dd></div>
               <div><dt>Median waktu berhasil (termasuk antrean)</dt><dd>{dec.format(ocr.attempts.wall_seconds_median)} detik</dd></div>
             </dl>
@@ -309,6 +348,7 @@ const lexicals: [string, string][] = [
           <li>"Keseluruhan" membagi seluruh halaman OCR dengan seluruh waktu OCR, jadi berkas tebal berbobot lebih besar; "median" menghitung tiap berkas sama.</li>
           <li>Waktu server adalah waktu mesin OCR saja. Waktu di daftar percobaan mencakup unggah dan antrean, jadi lebih panjang.</li>
           <li>Tanggal berasal dari saat hasil terakhir ditulis, jadi buku yang diproses ulang pindah ke hari yang lebih baru.</li>
+          <li>Cakupan menggunakan snapshot katalog dan manifest saat reseed; hasil PDF di panel ini dihitung dari cache terpisah, yang dapat mencakup hasil lama atau buku yang telah dihapus.</li>
           <li>Percobaan yang gagal tidak meninggalkan berkas, sehingga baru tercatat sejak catatan ini mulai dibuat{ocr.attempts.since ? ` (${ocr.attempts.since})` : ''}. Angka kegagalan sebelum itu tidak diketahui.</li>
         </ul>
       </div>

@@ -137,6 +137,8 @@
 .book-tabs__buttons button:focus-visible, .citation-copy:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .citation-format pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .citation-copy { border: 1px solid var(--border); border-radius: 4px; }
+.book-share { margin-top: 1.5rem; }
+.book-share h3 { font-size: 1rem; margin: 0 0 0.5rem; }
 
 .similar-books { margin-top: 2.5rem; }
 .similar-books .shelves-heading {

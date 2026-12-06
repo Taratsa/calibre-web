@@ -13,6 +13,14 @@ use crate::{authors, filename, settings};
 use rusqlite::{OptionalExtension, params};
 use std::path::Path;
 
+/// The categories of an uploaded file: the metadata's tag string split on `,` and `;`, as the book editor does.
+pub(crate) fn tag_names(tags: &str) -> Vec<String> {
+    tags.split([',', ';'])
+        .map(|tag| filename::strip_whitespaces(tag).to_owned())
+        .filter(|tag| !tag.is_empty())
+        .collect()
+}
+
 /// `prepare_authors`: `&` separates, `,` is stored as `|`, duplicates dropped (whitespace collapsed), empty means
 /// Unknown. `file_handling` keeps the first author's STORED form for the folder name.
 pub(crate) fn author_names(author: &str, unknown: &str) -> Vec<String> {
@@ -196,12 +204,7 @@ pub(crate) fn create_book(
         std::slice::from_ref(&parsed.series),
     )
     .map_err(|e| e.to_string())?;
-    let tags: Vec<String> = parsed
-        .tags
-        .split(',')
-        .map(|tag| filename::strip_whitespaces(tag).to_owned())
-        .filter(|tag| !tag.is_empty())
-        .collect();
+    let tags = tag_names(&parsed.tags);
     linked(
         &tx,
         "books_tags_link",
@@ -400,5 +403,12 @@ mod tests {
             "the caller decides the Unknown fallback"
         );
         assert_eq!(author_names("A & A", "Unknown"), vec!["A"]);
+    }
+
+    #[test]
+    fn upload_tags_split_on_commas_and_semicolons() {
+        assert_eq!(tag_names("a; b, c ;d"), vec!["a", "b", "c", "d"]);
+        assert_eq!(tag_names(" ;, ; "), Vec::<String>::new());
+        assert_eq!(tag_names("solo"), vec!["solo"]);
     }
 }

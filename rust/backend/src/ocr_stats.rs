@@ -201,10 +201,7 @@ fn read_cache(cache_dir: &Path) -> Vec<CachedPdf> {
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|time| {
-                let millis = time
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_millis();
+                let millis = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
                 Some((day_of(time)?, i64::try_from(millis).ok()?))
             })
         else {
@@ -313,8 +310,9 @@ fn merge_busy(pdfs: &[&CachedPdf]) -> (BTreeMap<String, f64>, f64, i64) {
             let day_start = at.div_euclid(DAY_MS) * DAY_MS;
             let stop = end.min(day_start + DAY_MS);
             if let Some(stamp) = chrono::DateTime::from_timestamp(day_start / 1000, 0) {
-                *by_day.entry(stamp.format("%Y-%m-%d").to_string()).or_default() +=
-                    (stop - at) as f64 / 3_600_000.0;
+                *by_day
+                    .entry(stamp.format("%Y-%m-%d").to_string())
+                    .or_default() += (stop - at) as f64 / 3_600_000.0;
             }
             at = stop;
         }
@@ -441,6 +439,60 @@ fn resources(ocr_pdfs: &[&CachedPdf], pdfs: &[CachedPdf]) -> Value {
     Value::Map(map)
 }
 
+/// Bands use inclusive lower and exclusive upper bounds. Processing time is the OCR server's clock,
+/// not wall time. Empty bands have zero total and median seconds, as with the existing speed summary.
+fn breakdown(ocr_pdfs: &[&CachedPdf], bounds: &[i64], measure: fn(&CachedPdf) -> i64) -> Value {
+    let mut times: Vec<Vec<f64>> = vec![Vec::new(); bounds.len()];
+    for pdf in ocr_pdfs {
+        let value = measure(pdf);
+        if value < bounds[0] {
+            continue;
+        }
+        let index = bounds.partition_point(|bound| *bound <= value) - 1;
+        times[index].push(pdf.server_ms as f64 / 1000.0);
+    }
+    Value::List(
+        times
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut seconds)| {
+                seconds.sort_by(f64::total_cmp);
+                let mut band = Map::new();
+                band.set("min_inclusive", bounds[index]);
+                band.set("max_exclusive", bounds.get(index + 1).copied());
+                band.set("documents", seconds.len());
+                band.set("total_seconds", round(seconds.iter().sum(), 1));
+                band.set("median_seconds", round(quantile(&seconds, 0.5), 1));
+                Value::Map(band)
+            })
+            .collect(),
+    )
+}
+
+/// Breakdowns cover retained ready PDFs with positive OCR pages and server processing time only.
+/// Page bands use the PDF's total page count, not its OCR page count. Size bands use recorded
+/// source PDF bytes; absent, zero or invalid sizes are counted separately as missing.
+fn breakdowns(ocr_pdfs: &[&CachedPdf]) -> Value {
+    let mut result = Map::new();
+    result.set(
+        "by_page_count",
+        breakdown(ocr_pdfs, &[0, 11, 51, 101, 501], |pdf| pdf.pages.max(0)),
+    );
+    result.set(
+        "by_pdf_bytes",
+        breakdown(
+            ocr_pdfs,
+            &[1, 1_000_000, 10_000_000, 50_000_000, 100_000_000],
+            |pdf| pdf.bytes,
+        ),
+    );
+    result.set(
+        "pdf_bytes_missing_documents",
+        ocr_pdfs.iter().filter(|pdf| pdf.bytes == 0).count(),
+    );
+    Value::Map(result)
+}
+
 /// The `ocr` object of `corpus.json`, or `Value::Null` when there is no OCR work to describe (no PDF in the cache and no
 /// logged attempt), so a fresh install shows no empty panel.
 pub fn summarize(cache_dir: &Path) -> Value {
@@ -533,6 +585,7 @@ pub fn summarize(cache_dir: &Path) -> Value {
     result.set("per_day", day_series(&by_day, 30));
 
     result.set("resources", resources(&ocr_pdfs, &pdfs));
+    result.set("ocr_document_breakdowns", breakdowns(&ocr_pdfs));
 
     let mut attempts = Map::new();
     let since = logged.iter().map(|entry| entry.day.as_str()).min();
@@ -772,6 +825,65 @@ mod tests {
         // Pooled: 40 pages in 10 s of real OCR = 4 pages/s (the text-layer PDF's 40 ms is not OCR time).
         assert_eq!(get(&speed, "pages_per_second_overall"), Value::Float(4.0));
         assert_eq!(get(&speed, "seconds_per_100_pages"), Value::Float(25.0));
+    }
+
+    #[test]
+    fn breakdowns_include_only_ocr_and_handle_boundaries_and_missing_sizes() {
+        let (_dir, cache) = setup();
+        for (id, pages, ocr, ms, size) in [
+            (1, 10, 1, 1_000, 999_999),
+            (2, 11, 1, 2_000, 1_000_000),
+            (3, 50, 1, 4_000, 9_999_999),
+            (4, 51, 1, 8_000, 10_000_000),
+            (5, 101, 1, 16_000, 50_000_000),
+            (6, 501, 1, 32_000, 100_000_000),
+            (7, 5, 0, 100_000, 1_000_000),
+            (8, 5, 1, 0, 1_000_000),
+            (9, 5, 1, 3_000, 0),
+        ] {
+            std::fs::write(
+                cache.join(fixture_name(id, "PDF")),
+                sized_pdf_json(pages, ocr, ms, size),
+            )
+            .unwrap();
+        }
+        std::fs::write(cache.join(fixture_name(10, "PDF")), pdf_json(5, 1, 5_000)).unwrap();
+        let Value::Map(result) = summarize(&cache) else {
+            panic!()
+        };
+        let get = |map: &Map, key: &str| map.0.iter().find(|(k, _)| k == key).unwrap().1.clone();
+        let Value::Map(breakdowns) = get(&result, "ocr_document_breakdowns") else {
+            panic!()
+        };
+        assert_eq!(
+            get(&breakdowns, "pdf_bytes_missing_documents"),
+            Value::Int(2)
+        );
+        let Value::List(pages) = get(&breakdowns, "by_page_count") else {
+            panic!()
+        };
+        let Value::List(sizes) = get(&breakdowns, "by_pdf_bytes") else {
+            panic!()
+        };
+        let band = |entry: &Value, key: &str| {
+            let Value::Map(map) = entry else { panic!() };
+            get(map, key)
+        };
+        assert_eq!(band(&pages[0], "documents"), Value::Int(3));
+        assert_eq!(band(&pages[0], "total_seconds"), Value::Float(9.0));
+        assert_eq!(band(&pages[0], "median_seconds"), Value::Float(3.0));
+        assert_eq!(band(&pages[1], "documents"), Value::Int(2));
+        // Existing quantile convention chooses the upper middle value for an even count.
+        assert_eq!(band(&pages[1], "median_seconds"), Value::Float(4.0));
+        assert_eq!(band(&pages[2], "documents"), Value::Int(1));
+        assert_eq!(band(&pages[3], "documents"), Value::Int(1));
+        assert_eq!(band(&pages[4], "documents"), Value::Int(1));
+        assert_eq!(band(&sizes[0], "max_exclusive"), Value::Int(1_000_000));
+        assert_eq!(band(&sizes[1], "documents"), Value::Int(2));
+        assert_eq!(band(&sizes[2], "documents"), Value::Int(1));
+        assert_eq!(band(&sizes[3], "documents"), Value::Int(1));
+        assert_eq!(band(&sizes[4], "documents"), Value::Int(1));
+        assert_eq!(band(&sizes[4], "max_exclusive"), Value::Null);
     }
 
     #[test]

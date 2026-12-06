@@ -2,7 +2,6 @@
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import { getAllAuthors, getAllBooks, getAllCategories, getAllPublishers, getPopularBooks, paginate } from '~/data';
-import { dailyPassage } from '~/utils/daily-passage';
 
 const books = getAllBooks();
 const { items, page, totalPages, total } = paginate(books, 1);
@@ -16,7 +15,6 @@ const stats = [
   { label: 'Kategori', value: getAllCategories().length },
 ];
 const formatCount = new Intl.NumberFormat('id-ID');
-const passages = await dailyPassage();
 ---
 
 <BaseLayout title="Beranda" description="Pustaka Taratsa — katalog buku langka, zine, dan literatur Indonesia.">
@@ -33,19 +31,6 @@ const passages = await dailyPassage();
     </dl>
   </header>
 
-  {passages.length > 0 && (
-    <section class="daily-passage" aria-labelledby="daily-passage-title">
-      <h2 id="daily-passage-title">Kutipan hari ini</h2>
-      <div class="daily-passage__scroll" role="region" aria-label="Geser untuk membaca kutipan hari ini" tabindex="0">
-        {passages.map((passage, index) => (
-          <article class="daily-passage__item" aria-label={`Kutipan ${index + 1} dari ${passages.length}`}>
-            <blockquote>{passage.text}</blockquote>
-            <p><a href={`/read/${passage.book.id}/ocr/${passage.format}/`}>{passage.book.title}</a>{passage.book.authors.length > 0 && ` — ${passage.book.authors.map((author) => author.name).join(', ')}`}</p>
-          </article>
-        ))}
-      </div>
-    </section>
-  )}
 
   {topPopular.length > 0 && (
     <section aria-labelledby="home-populer">
@@ -64,20 +49,14 @@ const passages = await dailyPassage();
       <h2 id="home-terbaru">Daftar Terbaru</h2>
       {totalPages > 1 && <a href="/page/2/">Telusuri semua {formatCount.format(total)} buku →</a>}
     </div>
-    <BookGrid books={items} level={3} />
+    <div class="popular-scroll" role="region" aria-labelledby="home-terbaru" tabindex="0">
+      <BookGrid books={items} level={3} />
+    </div>
   </section>
 </BaseLayout>
 
 <style>
   .home-head { margin-bottom: 2rem; }
-  .daily-passage { margin: 2rem 0; padding: 1rem 1.25rem; border-left: 3px solid var(--border); background: var(--surface-2); }
-  .daily-passage h2 { margin: 0 0 0.75rem; font-size: 1rem; }
-  .daily-passage__scroll { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; }
-  .daily-passage__scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .daily-passage__item { flex: 0 0 100%; min-width: 0; scroll-snap-align: start; padding-bottom: 0.5rem; }
-  .daily-passage blockquote { margin: 0; line-height: 1.6; }
-  .daily-passage p { margin: 0.75rem 0 0; color: var(--muted-strong); font-size: 0.9rem; }
-  .daily-passage a { color: inherit; text-decoration: underline; }
   .home-head h1 { margin: 0 0 0.5rem; }
   .home-head p { margin: 0; max-width: 46rem; color: var(--muted-strong); }
   .home-stats {

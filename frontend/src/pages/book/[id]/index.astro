@@ -29,7 +29,14 @@ try {
 } catch {}
 
 const baseUrl = `${bookPath(book)}/`;
-const citations = bookCitations(book, `https://pustaka.taratsa.id/book/${book.id}/`);
+const publicBookUrl = `https://pustaka.taratsa.id/book/${book.id}/`;
+const citations = bookCitations(book, publicBookUrl);
+const shareLinks = [
+  { name: 'WhatsApp', href: `https://wa.me/?${new URLSearchParams({ text: `${book.title}\n${publicBookUrl}` })}` },
+  { name: 'Telegram', href: `https://t.me/share/url?${new URLSearchParams({ url: publicBookUrl, text: book.title })}` },
+  { name: 'Facebook', href: `https://www.facebook.com/sharer/sharer.php?${new URLSearchParams({ u: publicBookUrl, quote: book.title })}` },
+  { name: 'X', href: `https://twitter.com/intent/tweet?${new URLSearchParams({ url: publicBookUrl, text: book.title })}` },
+];
 const citationStyles = ['apa', 'mla', 'chicago', 'harvard', 'bibtex', 'ris'] as const;
 
 const cleanComment = descriptionToPlain(detail?.comment || '');
@@ -387,6 +394,12 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
             </section>
           ))}
         </div>
+        <section class="book-share" aria-labelledby="book-share-heading">
+          <h3 id="book-share-heading">Bagikan buku</h3>
+          <ul class="tag-list">
+            {shareLinks.map(link => <li><a href={link.href} aria-label={`Bagikan buku melalui ${link.name}`}>{link.name}</a></li>)}
+          </ul>
+        </section>
       </section>
       </div>
     </div>
