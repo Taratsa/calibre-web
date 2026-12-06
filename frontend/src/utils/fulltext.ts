@@ -16,6 +16,9 @@ const MAX_QUERY_WORDS = 12;
 // A pasted sentence rarely has every word in one passage: from this many plain words on, only QUORUM must match.
 const QUORUM_FROM_WORDS = 7;
 const QUORUM = 0.6;
+// Fuzzy search expands every term through the dictionary: a 12-word pasted sentence with a typo took 3.2 s against
+// 18 ms exact. Quorum already tolerates missing words, and a typo only loses the match in a short query.
+const MAX_FUZZY_WORDS = 6;
 // Index order of the `fmt` attribute (cps/fulltext.py: FORMATS).
 const FORMATS = ['epub', 'pdf'] as const;
 
@@ -44,12 +47,6 @@ export interface FulltextResult {
 
 export function fulltextConfigured(): boolean {
   return MANTICORE_URL !== '';
-}
-
-/** A `format` query parameter as a filter; anything else means both formats. */
-export function parseTextFormat(value: string | null): TextFormat | null {
-  const normalized = (value ?? '').toLowerCase();
-  return FORMATS.find((format) => format === normalized) ?? null;
 }
 
 /**
@@ -85,6 +82,14 @@ export function matchExpression(raw: string): string | null {
   return [required, ...excluded.map((term) => `-${term}`)].join(' ');
 }
 
+/** Whether a typo-tolerance retry is worth its cost for this expression (its words, including quoted phrases). */
+export function fuzzyEligible(expression: string): boolean {
+  // The quorum form ends in `"/0.6`; its divisor is not a search word.
+  let words = 0;
+  for (const word of expression.replace(/\/[\d.]+$/, '').split(/[^\p{L}\p{N}_]+/u)) if (word) words += 1;
+  return words <= MAX_FUZZY_WORDS;
+}
+
 const literal = (value: string) => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 interface SqlAnswer {
@@ -112,18 +117,8 @@ async function sql(query: string): Promise<SqlAnswer> {
   return answer;
 }
 
-/** The chunk text around the matches, with [ ] around each matched word; empty when the chunk is gone. */
-async function snippet(chunkId: number, expression: string): Promise<string> {
-  const stored = await sql(`select body from ${TABLE} where id = ${Math.trunc(chunkId)}`);
-  const body = stored.data?.[0]?.body;
-  if (typeof body !== 'string') return '';
-  const shown = await sql(
-    `call snippets('${literal(body)}', '${TABLE}', '${literal(expression)}', 180 as around, 1 as limit_passages, ` +
-      `'[' as before_match, ']' as after_match)`,
-  );
-  const text = shown.data?.[0]?.snippet;
-  return typeof text === 'string' ? text : '';
-}
+/** SQL `highlight()` for the best passage: the stored chunk text around the matches, with [ ] around each matched word. */
+const HIGHLIGHT = "highlight({around=180, limit_passages=1, before_match='[', after_match=']'}) as snippet";
 
 /** Highest chunk number of each (book, format) among `books`, so a chunk number can be shown as a share of the book. */
 async function lastChunks(books: number[]): Promise<Map<string, number>> {
@@ -137,31 +132,28 @@ async function lastChunks(books: number[]): Promise<Map<string, number>> {
   return last;
 }
 
-async function run(expression: string, page: number, fuzzy: boolean, format: TextFormat | null): Promise<FulltextResult> {
+async function run(expression: string, page: number, fuzzy: boolean): Promise<FulltextResult> {
   // distance=1: every typo I tried ("perburuhn", "demokrasy", "indonesa") is found, while distance=2 made nonsense
   // such as "zzzxqj" or "asdfgh" match a real book.
   const options = `ranker=proximity_bm25${fuzzy ? ', fuzzy=1, distance=1' : ''}`;
-  const where = `match('${literal(expression)}')${format ? ` and fmt = ${FORMATS.indexOf(format)}` : ''}`;
+  const where = `match('${literal(expression)}')`;
   const offset = (Math.max(1, page) - 1) * PAGE_SIZE;
   const [rows, counted] = await Promise.all([
     sql(
-      `select id, book, fmt, seq, weight() as score from ${TABLE} where ${where} group by book ` +
+      `select id, book, fmt, seq, weight() as score, ${HIGHLIGHT} from ${TABLE} where ${where} group by book ` +
         `order by score desc limit ${offset},${PAGE_SIZE} option ${options}`,
     ),
     // Exact number of books with a matching passage (a plain `group by` total is capped at the page size).
     sql(`select count(distinct book) as books from ${TABLE} where ${where} option ${fuzzy ? 'fuzzy=1, distance=1' : 'ranker=none'}`),
   ]);
   const found = rows.data ?? [];
-  const [snippets, last] = await Promise.all([
-    Promise.all(found.map((row) => snippet(Number(row.id), expression))),
-    lastChunks(found.map((row) => Number(row.book))),
-  ]);
-  const hits = found.map((row, index): FulltextHit => {
+  const last = await lastChunks(found.map((row) => Number(row.book)));
+  const hits = found.map((row): FulltextHit => {
     const end = last.get(`${Number(row.book)}:${Number(row.fmt)}`) ?? 0;
     return {
       bookId: Number(row.book),
       format: FORMATS[Number(row.fmt)] ?? 'pdf',
-      snippet: snippets[index] ?? '',
+      snippet: typeof row.snippet === 'string' ? row.snippet : '',
       progress: end > 0 ? Math.min(100, Math.round((100 * Number(row.seq)) / end)) : 0,
     };
   });
@@ -169,16 +161,17 @@ async function run(expression: string, page: number, fuzzy: boolean, format: Tex
 }
 
 /**
- * Best passage per book for a search box, optionally in one format. When the exact words match nothing the same
- * query is retried with typo tolerance (about 100-250 ms slower), so "perburuhn" still finds "perburuhan"; OCR damage
- * inside the book text cannot be repaired this way.
+ * Best passage per book for a search box. When a SHORT query's exact words match nothing it is retried with typo
+ * tolerance (about 100-250 ms slower), so "perburuhn" still finds "perburuhan"; OCR damage inside the book text
+ * cannot be repaired this way. Longer queries skip the retry: their quorum already tolerates missing words, and
+ * expanding every term made a 12-word sentence take 3.2 s.
  */
-export async function searchFulltext(raw: string, page: number, format: TextFormat | null = null): Promise<FulltextResult | null> {
+export async function searchFulltext(raw: string, page: number): Promise<FulltextResult | null> {
   const expression = matchExpression(raw);
   if (expression === null) return null;
-  const exact = await run(expression, page, false, format);
-  if (exact.total > 0 || page > 1) return exact;
-  return run(expression, page, true, format);
+  const exact = await run(expression, page, false);
+  if (exact.total > 0 || page > 1 || !fuzzyEligible(expression)) return exact;
+  return run(expression, page, true);
 }
 
 /** Number of books that can be searched; null when the index cannot be read (the caller just omits the number). */

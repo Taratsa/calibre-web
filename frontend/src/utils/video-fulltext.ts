@@ -2,7 +2,12 @@
  * Read-only full-text search for video titles and transcripts. Manticore is accessed only by the server;
  * the Rust indexer owns the video_chunks schema and keeps at most one result per video on this API.
  */
-import { MAX_PAGES, PAGE_SIZE, matchExpression } from './fulltext';
+import {
+  MAX_PAGES,
+  PAGE_SIZE,
+  fuzzyEligible,
+  matchExpression,
+} from './fulltext';
 
 const MANTICORE_URL = (process.env.MANTICORE_URL || '').replace(/\/$/, '');
 const TABLE = 'video_chunks';
@@ -70,20 +75,9 @@ async function sql(query: string): Promise<SqlAnswer> {
   return answer;
 }
 
-/** Return an escaped-for-Manticore excerpt with matching words bracketed for the shared HTML highlighter. */
-async function snippet(chunkId: number, expression: string): Promise<string> {
-  const stored = await sql(
-    `select body from ${TABLE} where id = ${Math.trunc(chunkId)}`,
-  );
-  const body = stored.data?.[0]?.body;
-  if (typeof body !== 'string') return '';
-  const shown = await sql(
-    `call snippets('${literal(body)}', '${TABLE}', '${literal(expression)}', 180 as around, 1 as limit_passages, ` +
-      `'[' as before_match, ']' as after_match)`,
-  );
-  const text = shown.data?.[0]?.snippet;
-  return typeof text === 'string' ? text : '';
-}
+/** SQL `highlight()` for the best passage: the stored chunk text around the matches, with [ ] around each matched word. */
+const HIGHLIGHT =
+  "highlight({around=180, limit_passages=1, before_match='[', after_match=']'}) as snippet";
 
 async function run(
   expression: string,
@@ -95,7 +89,7 @@ async function run(
   const options = `ranker=proximity_bm25${fuzzy ? ', fuzzy=1, distance=1' : ''}`;
   const [rows, counted] = await Promise.all([
     sql(
-      `select id, video_id, kind, ts, weight() as score from ${TABLE} where match('${literal(expression)}') ` +
+      `select id, video_id, kind, ts, weight() as score, ${HIGHLIGHT} from ${TABLE} where match('${literal(expression)}') ` +
         `group by video_key within group order by weight() desc, kind asc order by score desc limit ${offset},${PAGE_SIZE} option ${options}`,
     ),
     sql(
@@ -104,10 +98,7 @@ async function run(
     ),
   ]);
   const found = rows.data ?? [];
-  const snippets = await Promise.all(
-    found.map((row) => snippet(Number(row.id), expression)),
-  );
-  const hits = found.flatMap((row, index): VideoFulltextHit[] => {
+  const hits = found.flatMap((row): VideoFulltextHit[] => {
     const videoId = row.video_id;
     const kind = Number(row.kind);
     if (typeof videoId !== 'string' || (kind !== 0 && kind !== 1)) return [];
@@ -116,7 +107,7 @@ async function run(
         videoId,
         kind: kind === 0 ? 'title' : 'transcript',
         timestamp: Number(row.ts) || 0,
-        snippet: snippets[index] ?? '',
+        snippet: typeof row.snippet === 'string' ? row.snippet : '',
       },
     ];
   });
@@ -136,6 +127,7 @@ export async function searchVideoFulltext(
   const expression = matchExpression(raw);
   if (expression === null) return null;
   const exact = await run(expression, page, false);
-  if (exact.total > 0 || clampVideoPage(page) > 1) return exact;
+  if (exact.total > 0 || clampVideoPage(page) > 1 || !fuzzyEligible(expression))
+    return exact;
   return run(expression, page, true);
 }

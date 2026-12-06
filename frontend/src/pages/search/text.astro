@@ -1,7 +1,7 @@
 ---
 import { decodeHTML } from 'entities';
 // One search over both corpora: book texts AND video titles/subtitles are queried together and shown on one page.
-// `page` pages the book results, `vpage` the video results; `format=pdf|epub` narrows books only.
+// `page` pages the book results, `vpage` the video results.
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import Cover from '~/components/Cover.astro';
 import SearchTabs from '~/components/SearchTabs.astro';
@@ -17,7 +17,6 @@ import {
   MAX_QUERY_LENGTH,
   PAGE_SIZE,
   fulltextConfigured,
-  parseTextFormat,
   searchFulltext,
   searchableBooks,
   type FulltextResult,
@@ -32,7 +31,6 @@ import {
 
 const params = Astro.url.searchParams;
 const q = (params.get('q') ?? '').trim().slice(0, MAX_QUERY_LENGTH);
-const format = parseTextFormat(params.get('format'));
 const requestedBookPage = clampVideoPage(Number.parseInt(params.get('page') ?? '1', 10) || 1);
 const requestedVideoPage = clampVideoPage(Number.parseInt(params.get('vpage') ?? '1', 10) || 1);
 
@@ -46,7 +44,7 @@ if (q) {
   const jobs: Promise<void>[] = [];
   if (bookConfigured) {
     jobs.push(
-      searchFulltext(q, requestedBookPage, format).then(
+      searchFulltext(q, requestedBookPage).then(
         (found) => {
           bookResult = found;
         },
@@ -107,12 +105,10 @@ const bookPage = Math.min(requestedBookPage, bookPages);
 const videoPages = Math.max(1, Math.min(MAX_PAGES, Math.ceil(videoTotal / PAGE_SIZE)));
 const videoPage = Math.min(requestedVideoPage, videoPages);
 
-function hrefFor(next: { q?: string; format?: string | null; page?: number; vpage?: number }): string {
+function hrefFor(next: { q?: string; page?: number; vpage?: number }): string {
   const target = new URLSearchParams();
   const query = next.q ?? q;
   if (query) target.set('q', query);
-  const wantedFormat = next.format === undefined ? format : next.format;
-  if (wantedFormat) target.set('format', wantedFormat);
   if ((next.page ?? 1) > 1) target.set('page', String(next.page));
   if ((next.vpage ?? 1) > 1) target.set('vpage', String(next.vpage));
   const text = target.toString();
@@ -125,7 +121,6 @@ function watchAt(video: (typeof videos)[number], seconds: number): string {
   return url.toString();
 }
 
-const formatLabels = { epub: 'EPUB', pdf: 'PDF' } as const;
 const examples = ['reforma agraria', '"hak asasi manusia"', 'buruh mogok -komunis', 'masyarakat adat'];
 const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buku dan video';
 ---
@@ -139,12 +134,6 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
       <div class="ft-form__row">
         <input type="search" name="q" placeholder="Kata atau frasa di buku, video, dan subtitel…" value={q} maxlength={MAX_QUERY_LENGTH} autofocus={!q} autocomplete="off" spellcheck="false" aria-label="Kata atau frasa di buku, video, dan subtitel" aria-describedby="ft-help" />
         <button type="submit">Cari</button>
-      </div>
-      <div class="ft-form__filters" role="group" aria-label="Format buku">
-        <span class="ft-form__filters-label">Format buku:</span>
-        <label><input type="radio" name="format" value="" checked={!format} /> Semua</label>
-        <label><input type="radio" name="format" value="pdf" checked={format === 'pdf'} /> PDF</label>
-        <label><input type="radio" name="format" value="epub" checked={format === 'epub'} /> EPUB</label>
       </div>
       <details class="ft-help" id="ft-help" open={!q}>
         <summary>Cara menulis pencarian</summary>
@@ -163,7 +152,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
         <h2 id="ft-examples">Coba</h2>
         <ul class="ft-examples">
           {examples.map((example) => (
-            <li><a href={hrefFor({ q: example, format: null })}>{example}</a></li>
+            <li><a href={hrefFor({ q: example })}>{example}</a></li>
           ))}
         </ul>
         {searchable !== null && searchable > 0 && (
@@ -183,22 +172,15 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
 
     {q && !searchDown && !hasHits && (bookResult !== null || videoResult !== null) && (
       <div class="ft-empty" id="ft-empty">
-        <p>Tidak ada buku atau video yang memuat kata itu{format ? ` dalam format ${formatLabels[format]}` : ''}.</p>
+        <p>Tidak ada buku atau video yang memuat kata itu.</p>
         <p class="ft-empty__suggest">
-          {format && <><a href={hrefFor({ format: null })}>Cari di semua format</a>, </>}
-          periksa ejaan, kurangi jumlah kata, atau coba <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.
+          Periksa ejaan, kurangi jumlah kata, atau coba <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.
         </p>
       </div>
     )}
 
     {q && !searchDown && !hasHits && bookResult === null && videoResult === null && (bookConfigured || videoConfigured) && (
       <div class="ft-empty"><p>Tuliskan minimal satu kata yang ingin dicari.</p></div>
-    )}
-
-    {format && (
-      <ul class="ft-chips" aria-label="Kriteria aktif">
-        <li><a href={hrefFor({ format: null })} title="Hapus kriteria ini">Format buku: {formatLabels[format]} <span aria-hidden="true">×</span></a></li>
-      </ul>
     )}
 
     {bookConfigured && bookError && !searchDown && (
@@ -336,11 +318,6 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
   .ft-form__row button:hover { background: var(--muted-strong); }
   .ft-form__row button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-  .ft-form__filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; margin-top: 0.6rem; font-size: 0.85rem; color: var(--muted-strong); }
-  .ft-form__filters-label { color: var(--muted); }
-  .ft-form__filters label { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 36px; cursor: pointer; }
-  .ft-form__filters input { width: 1.05rem; height: 1.05rem; accent-color: var(--fg); }
-
   .ft-help { margin-top: 0.4rem; font-size: 0.82rem; color: var(--muted-strong); }
   .ft-help > summary { display: inline-flex; align-items: center; min-height: 36px; cursor: pointer; font-weight: 500; }
   .ft-help > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
@@ -351,7 +328,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
   .ft-start { margin: 1.5rem 0; }
   .ft-start h2 { margin: 0 0 0.5rem; font-size: 0.8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
   .ft-examples { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
-  .ft-examples a, .ft-chips a {
+  .ft-examples a {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
@@ -363,9 +340,8 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
     color: var(--fg);
     text-decoration: none;
   }
-  .ft-examples a:hover, .ft-chips a:hover { background: var(--surface-3); }
+  .ft-examples a:hover { background: var(--surface-3); }
   .ft-start__note { margin: 1rem 0 0; font-size: 0.82rem; color: var(--muted); max-width: 42rem; }
-  .ft-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1rem; padding: 0; list-style: none; }
 
   .ft-group + .ft-group { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--border-subtle); }
   .ft-group__title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; margin: 0 0 0.75rem; font-size: 1.05rem; font-weight: 700; }

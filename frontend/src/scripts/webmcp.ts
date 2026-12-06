@@ -154,7 +154,6 @@ function buildTools(): ModelContextTool[] {
         type: 'object',
         properties: {
           query: { type: 'string', description: 'Words or "exact phrase" to find, max 200 characters.' },
-          format: { type: 'string', enum: ['pdf', 'epub'], description: 'Limit to one file format. Default both.' },
         },
         required: ['query'],
       },
@@ -163,7 +162,6 @@ function buildTools(): ModelContextTool[] {
         const q = clean(input.query);
         if (!q) throw new Error('query wajib diisi.');
         const params = new URLSearchParams({ q });
-        if (input.format === 'pdf' || input.format === 'epub') params.set('format', input.format);
         const path = `/search/text/?${params.toString()}`;
         window.setTimeout(() => window.location.assign(path), NAVIGATE_DELAY_MS);
         return { navigatingTo: new URL(path, window.location.origin).toString() };
