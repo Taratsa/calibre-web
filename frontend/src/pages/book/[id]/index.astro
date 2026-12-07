@@ -121,9 +121,13 @@ const topWords = text?.top ?? [];
 const distinctWords = text?.distinct ?? [];
 const phraseList = text?.phrases ?? [];
 const entityGroups = text?.entities ? [
-  { label: 'Orang', entries: text.entities.person },
-  { label: 'Tempat', entries: text.entities.location },
-  { label: 'Organisasi', entries: text.entities.organization },
+  { key: 'person', label: 'Orang', entries: text.entities.person },
+  { key: 'location', label: 'Tempat', entries: text.entities.location },
+  { key: 'organization', label: 'Organisasi', entries: text.entities.organization },
+  { key: 'event', label: 'Peristiwa', entries: text.entities.event ?? [] },
+  { key: 'law', label: 'Hukum dan peraturan', entries: text.entities.law ?? [] },
+  // A year is a label, not a quantity: "1965", never "1.965".
+  { key: 'year', label: 'Tahun', entries: [...(text.entities.year ?? [])].sort((a, b) => Number(a[0]) - Number(b[0])) },
 ].filter(group => group.entries.length > 0) : [];
 const countFormat = new Intl.NumberFormat('id-ID');
 // A book can carry only the sentence tone (no corpus profile yet), so the facts line needs the word count itself.
@@ -370,7 +374,7 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
           )}
           {entityGroups.length > 0 && (
             <div>
-              <h3>Nama dalam teks</h3>
+              <h3>Entitas dalam teks</h3>
               <p class="book-text__note">Dikenali secara otomatis dari contoh hingga 120 kalimat, bukan seluruh buku. Nama dan jumlahnya dapat keliru.</p>
               <div class="book-text__lists">
                 {entityGroups.map(group => (

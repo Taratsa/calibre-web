@@ -10,24 +10,30 @@ const { headingId = 'home-entitas' } = Astro.props;
 const index = getEntityIndex();
 const totalBooks = getAllBooks().length;
 const number = new Intl.NumberFormat('id-ID');
+// Years read best in order, not by mention count; every other list is already ranked by the seed.
+const byYear = (a: [string, number, number], b: [string, number, number]) => Number(a[0]) - Number(b[0]);
 const columns = [
   { key: 'person', title: 'Tokoh', rows: index.person },
   { key: 'organization', title: 'Organisasi', rows: index.organization },
   { key: 'location', title: 'Tempat', rows: index.location },
-] as const;
-const hasData = columns.some((column) => column.rows.length > 0);
+  { key: 'event', title: 'Peristiwa', rows: index.event },
+  { key: 'law', title: 'Hukum dan peraturan', rows: index.law },
+  { key: 'year', title: 'Tahun', rows: [...index.year].sort(byYear) },
+].filter((column) => column.rows.length > 0);
+const hasData = columns.length > 0;
 ---
 
 {hasData && (
   <section aria-labelledby={headingId} class="entities">
     <div class="entities-head">
-      <h2 id={headingId}>Tokoh, organisasi, dan tempat</h2>
+      <h2 id={headingId}>Tokoh, organisasi, tempat, peristiwa, dan hukum</h2>
     </div>
     <p class="entities-note">
-      Nama yang dikenali model dalam contoh kalimat dari {number.format(index.books)} dari {number.format(totalBooks)} buku
+      Entitas yang dikenali model dalam contoh kalimat dari {number.format(index.books)} dari {number.format(totalBooks)} buku
       yang sudah diproses. <strong>Sebutan</strong> adalah jumlah kemunculan dalam contoh itu (paling banyak 120 kalimat per
       buku), bukan jumlah di seluruh teks; <strong>Buku</strong> adalah banyaknya buku yang memuat nama tersebut. Nama
-      muncul bila terdapat di sedikitnya dua buku, dan ejaan lama serta baru dihitung terpisah.
+      muncul bila terdapat di sedikitnya dua buku, dan ejaan lama serta baru dihitung terpisah. Daftar peristiwa, hukum
+      dan tahun paling kasar: model kerap menandai kata umum, dan jenis itu belum diukur terhadap data berlabel.
     </p>
     <div class="entities-grid">
       {columns.map((column) => (
@@ -40,7 +46,7 @@ const hasData = columns.some((column) => column.rows.length > 0);
               <caption class="sr-only">{column.title} yang paling sering disebut</caption>
               <thead>
                 <tr>
-                  <th scope="col">Nama</th>
+                  <th scope="col">{column.key === 'year' ? 'Tahun' : 'Nama'}</th>
                   <th scope="col" class="num">Sebutan</th>
                   <th scope="col" class="num">Buku</th>
                 </tr>

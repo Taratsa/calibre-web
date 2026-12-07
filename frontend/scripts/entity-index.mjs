@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 /**
- * Library-wide entity ranking for the homepage section "Tokoh, organisasi, dan tempat".
+ * Library-wide entity ranking for the homepage section "Tokoh, organisasi, tempat, peristiwa, dan hukum".
  *
- * Input: the per-book records of analysis/entities.json (`{person, location, organization}`, each a list of
- * `[name, sampled mention count]`; see rust/backend/src/entity_job.rs). Output `src/data/entity-index.json`:
+ * Input: the per-book records of analysis/entities.json, each a list of `[name, sampled mention count]` per category
+ * (`person`, `location`, `organization`, `event`, `law`, `year`; see rust/backend/src/entity_job.rs). A store written
+ * before ENTITY_VERSION 5 has only the first three. Output `src/data/entity-index.json`:
  *
- *   { books, version, built_at, person: [[name, mentions, books], ...], organization: [...], location: [...] }
+ *   { books, version, built_at, person: [[name, mentions, books], ...], organization: [...], location: [...],
+ *     event: [...], law: [...], year: [...] }
  *
  * `mentions` is the sum of the per-book sampled counts (up to 120 sentences per book), so it ranks names; it is not a
  * count of occurrences in the texts. `books` is how many books list the name. Names are merged ignoring case and
  * surrounding white space only: spelling variants ("Sukarno", "Soekarno") stay separate rows, because folding them
- * would need the reference spelling the Rust job already applied.
+ * would need the reference spelling the Rust job already applied. Years rank like the rest; the page sorts them.
  *
  * seed.mjs calls buildEntityIndex() with the version-checked store. Run directly to build the file from any store,
  * e.g. an older snapshot:  node scripts/entity-index.mjs [path/to/entities.json]
@@ -20,9 +22,18 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const CATEGORIES = ['person', 'organization', 'location'];
+export const CATEGORIES = ['person', 'organization', 'location', 'event', 'law', 'year'];
 /** Rows kept per category. */
 export const ENTITY_TOP = 10;
+
+/**
+ * Whether a store of `storeVersion` may be shown for `expected` (the current `ENTITY_VERSION`). An older store is
+ * used and its missing categories stay empty: bumping the version must not blank the entity lists on book pages for
+ * the days a full re-extraction takes. A newer store is unknown to this code and is refused.
+ */
+export function storeIsUsable(storeVersion, expected) {
+  return Number.isInteger(storeVersion) && storeVersion >= 1 && storeVersion <= expected;
+}
 /** A name must be listed by this many books: one OCR-heavy book about a single person must not top the library. */
 export const ENTITY_MIN_BOOKS = 2;
 

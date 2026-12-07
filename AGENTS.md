@@ -809,9 +809,19 @@ Two live search systems (plus the legacy advanced-search form):
   **separate explicit job** (`POST /admin/entities/run`, Caddy-reachable through `/admin*`; the unprefixed alias is also served, dashboard "Extract entity mentions"),
   `rust/backend/src/entity_job.rs` + `rust/taratsa_text/src/entities.rs`. It is NOT part of the corpus rebuild: it
   writes its own `analysis/entities.json` store (`{version: ENTITY_VERSION, built_at, books: {id: {person: [...],
-  location: [...], organization: [...]}}, sources: {id: sha256(ocr markup)}}`) and leaves
-  `corpus.json`/`book_text.json`/`ANALYSIS_VERSION` untouched; the frontend seed merges a stored book's `books[id]`
-  object into `text.entities`, ignores `sources`, and checks only `ENTITY_VERSION`. A single book can be refreshed
+  location: [...], organization: [...], event: [...], law: [...], year: [...]}}, sources: {id: sha256(ocr markup)}}`)
+  and leaves `corpus.json`/`book_text.json`/`ANALYSIS_VERSION` untouched; the frontend seed merges a stored book's
+  `books[id]` object into `text.entities`, ignores `sources`, and accepts a store of `ENTITY_VERSION` or older
+  (`storeIsUsable` in `scripts/entity-index.mjs`): bumping the version must not blank the entity lists on book pages for
+  the days a full re-extraction takes; an older store's missing categories stay empty and the seed warns. A store NEWER
+  than the seed understands is refused. `ENTITY_VERSION` 5
+  (2026-12-08) added `event` (`EVT`), `law` (`LAW`) and `year`: a date span (`DAT`) contributes only the four-digit
+  years inside it (1500-2099, digits must stand alone, so "125-135" and "19651966" are not years), shown as strings so
+  they never print as "1.965"; years sort chronologically on the page. A model span that names a gazetteer entry is
+  still retyped by the reference, so the model's frequent "Indonesia" as `EVT` is counted as a place. A name that opens
+  a bracket it never closes ("Statuta Roma (2000") is cut at the bracket. **The remote service must be rebuilt and
+  redeployed before a v5 run**: a service built before this sends only person/location/organization, which the app
+  accepts, but then no event, law or year is ever found (see `ner_http.rs`). A single book can be refreshed
   on demand with `POST /admin/entities/book/<id>` (hidden task; it REPROCESSES the book even when the store already
   holds it, unlike a full run, which skips records whose OCR fingerprint is unchanged). The full job is cancellable,
   pausable and resumable: it reprocesses a book when its current cached OCR markup fingerprint differs from
@@ -859,19 +869,24 @@ Two live search systems (plus the legacy advanced-search form):
   Change the rules/model -> bump `ENTITY_VERSION`, not `ANALYSIS_VERSION` (now 4: `indobert-ner-gold`; the data file is
   regenerated from the index's public lists, keeping only sane names >= 3 letters, <= 6 words, no OCR/unknown annotations).
   The v3 store written by `cahya` was copied to `analysis/entities.v3-cahya-2026-12-08.json` before the first v4 run.
-- **Homepage ranking "Tokoh, organisasi, dan tempat"** (2026-12-08, `components/EntityRanking.astro`, below "Daftar
-  Terbaru"): the ten most mentioned people, organisations and places across the books the entity job has processed.
-  `seed.mjs` writes `src/data/entity-index.json` through `scripts/entity-index.mjs` (`buildEntityIndex`, tested in
-  `entity-index.test.mjs`): rows are `[name, mentions, books]`, where `mentions` SUMS each book's sampled count (up to
-  `ENTITY_SAMPLE` = 120 sentences per book), so it ranks names and is NOT a count of occurrences in the texts, and `books`
-  is how many books list the name. A name must be listed by at least `ENTITY_MIN_BOOKS` (2) books, so one OCR-heavy
-  book cannot top the library. Names merge ignoring case and padding only: "Sukarno"/"Soekarno" and "Djakarta"/"Jakarta"
-  stay separate rows (the Rust job already applies the gazetteer's spelling per name). The seed rebuilds the file only
-  from a store whose version equals `ENTITY_VERSION`; a missing or other-version store keeps the previous file, so the
-  section never goes blank while the v4 job runs. The file carries `version`/`built_at`. **The data on the page right
-  now is the v3 `cahya` store (1,019 of 26,500 books), built with `node scripts/entity-index.mjs <snapshot>`**, because
-  the v4 store is empty until the explicit job has run; rerun the job, then `./build-frontend.sh`, to replace it. The page
-  states that the counts come from a sample of the books processed so far, not the whole library.
+- **Homepage ranking "Tokoh, organisasi, tempat, peristiwa, dan hukum"** (2026-12-08, `components/EntityRanking.astro`,
+  below "Daftar Terbaru"): the ten most mentioned people, organisations, places, events, laws and years across the books
+  the entity job has processed. `seed.mjs` writes `src/data/entity-index.json` through `scripts/entity-index.mjs`
+  (`buildEntityIndex`, tested in `entity-index.test.mjs`): rows are `[name, mentions, books]`, where `mentions` SUMS each
+  book's sampled count (up to `ENTITY_SAMPLE` = 120 sentences per book), so it ranks names and is NOT a count of
+  occurrences in the texts, and `books` is how many books list the name. A name must be listed by at least
+  `ENTITY_MIN_BOOKS` (2) books, so one OCR-heavy book cannot top the library. Names merge ignoring case and padding
+  only: "Sukarno"/"Soekarno" and "Djakarta"/"Jakarta" stay separate rows (the Rust job already applies the gazetteer's
+  spelling per name). A column with no rows is not rendered, so a store written before `event`/`law`/`year` existed
+  (v3, `cahya`) shows the old three lists unchanged; the year table is sorted chronologically, not by mentions. The page
+  says the event, law and year lists are the roughest: a local probe (2,780 sentences from 160 books, `cahya`, confidence >= 0.55) found
+  EVT mixing events with places and book titles, LAW mostly bare article numbers, and DAT usable only as the year
+  inside a span; none of it is measured against labelled data. The seed rebuilds the file from a store of
+  `ENTITY_VERSION` or older (a missing store keeps the previous file, so the section never goes blank while the job runs).
+  The file carries `version`/`built_at`. **The data on the page right now is the v3 `cahya` store (1,719 of 26,500
+  books), built with `node scripts/entity-index.mjs <snapshot>`**; rerun the v5 job, then `./build-frontend.sh`, to
+  replace it. The page states that the counts come from a sample of the books processed
+  so far, not the whole library.
 - "Buku serupa" (book page, below the article, rendered with `BookGrid`): `profile.similar` = up to 10 `[book id, score]`
   from `CorpusBuilder._similar_books()`: cosine similarity of tf-idf vectors over each book's `BOOK_CANDIDATES` words
   (weight `(1 + ln count) x ln(books / books using the word)`; words in more than `SIMILAR_MAX_DOCUMENT_SHARE` of the

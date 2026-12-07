@@ -29,7 +29,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedClippings } from './seed-clippings.mjs';
-import { buildEntityIndex } from './entity-index.mjs';
+import { buildEntityIndex, storeIsUsable } from './entity-index.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -258,13 +258,20 @@ async function loadEntities() {
     if (error.code === 'ENOENT') return { books: new Map(), version, builtAt: null };
     throw error;
   }
-  if (payload.version !== version) {
-    console.warn(`[seed] entities.json is version ${payload.version}, expected ${version}; no entities`);
+  if (!storeIsUsable(payload.version, version)) {
+    console.warn(
+      `[seed] entities.json is version ${payload.version}, this seed understands up to ${version}; no entities`,
+    );
     return { books: new Map(), version, builtAt: null };
+  }
+  if (payload.version < version) {
+    console.warn(
+      `[seed] entities.json is version ${payload.version}, expected ${version}; showing it, new categories stay empty until the entity job rebuilds the store`,
+    );
   }
   return {
     books: new Map(Object.entries(payload.books).map(([id, entities]) => [Number(id), entities])),
-    version,
+    version: payload.version,
     builtAt: payload.built_at ?? null,
   };
 }

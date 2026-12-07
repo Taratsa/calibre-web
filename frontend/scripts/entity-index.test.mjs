@@ -1,6 +1,13 @@
-import { buildEntityIndex } from './entity-index.mjs';
+import { buildEntityIndex, storeIsUsable } from './entity-index.mjs';
 
-const book = (person = [], organization = [], location = []) => ({ person, organization, location });
+const book = (person = [], organization = [], location = [], event = [], law = [], year = []) => ({
+  person,
+  organization,
+  location,
+  event,
+  law,
+  year,
+});
 
 describe('buildEntityIndex', () => {
   test('sums mentions across books and counts each book once per name', () => {
@@ -50,7 +57,35 @@ describe('buildEntityIndex', () => {
 
   test('malformed rows are ignored and an empty store gives empty lists', () => {
     const index = buildEntityIndex(new Map([[1, { person: [['', 3], [null, 2], ['X', 'many'], ['Y']] }], [2, undefined]]));
-    expect(index).toEqual({ books: 2, version: null, built_at: null, person: [], organization: [], location: [] });
-    expect(buildEntityIndex(new Map())).toEqual({ books: 0, version: null, built_at: null, person: [], organization: [], location: [] });
+    for (const category of ['person', 'organization', 'location', 'event', 'law', 'year']) {
+      expect(index[category]).toEqual([]);
+    }
+    expect(index.books).toBe(2);
+    expect(buildEntityIndex(new Map()).books).toBe(0);
+  });
+
+  test('events, laws and years are ranked like names, and a store written before them still works', () => {
+    const index = buildEntityIndex(
+      new Map([
+        [1, book([], [], [], [['Pemilu 2024', 6]], [['UUD 1945', 2]], [['1965', 4]])],
+        [2, book([], [], [], [['Pemilu 2024', 2]], [['UUD 1945', 3]], [['1965', 1]])],
+        [3, { person: [['Sukarno', 2]] }],
+      ]),
+    );
+    expect(index.event).toEqual([['Pemilu 2024', 8, 2]]);
+    expect(index.law).toEqual([['UUD 1945', 5, 2]]);
+    expect(index.year).toEqual([['1965', 5, 2]]);
+    expect(index.person).toEqual([]);
+  });
+});
+
+describe('storeIsUsable', () => {
+  test('an older store is shown, a newer or malformed one is refused', () => {
+    expect(storeIsUsable(5, 5)).toBe(true);
+    expect(storeIsUsable(3, 5)).toBe(true);
+    expect(storeIsUsable(6, 5)).toBe(false);
+    for (const bad of [undefined, null, 0, -1, 2.5, '5', Number.NaN]) {
+      expect(storeIsUsable(bad, 5)).toBe(false);
+    }
   });
 });

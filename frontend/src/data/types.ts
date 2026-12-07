@@ -57,11 +57,16 @@ export interface BookText {
   distinct?: [string, number][];
   /** [phrase, count]: key two- and three-word phrases. */
   phrases?: [string, number][];
-  /** Model-detected mentions in a sample of up to 120 sentences, not whole-book counts. */
   entities?: {
     person: [string, number][];
     location: [string, number][];
     organization: [string, number][];
+    /** `EVT`: named events ("Pemilu 2024"). Absent from stores written before ENTITY_VERSION 5. */
+    event?: [string, number][];
+    /** `LAW`: laws and regulations ("UUD 1945"). */
+    law?: [string, number][];
+    /** Four-digit years read from `DAT` spans, as strings ("1965"), so a year is not printed with a thousands separator. */
+    year?: [string, number][];
   };
   /** [book id, similarity 0-1]: the most similar books by distinctive words, best first; empty when none is close enough. */
   similar?: [number, number][];
@@ -121,6 +126,10 @@ export interface EntityIndex {
   person: [string, number, number][];
   organization: [string, number, number][];
   location: [string, number, number][];
+  event: [string, number, number][];
+  law: [string, number, number][];
+  /** Years rank in mention order like the rest, but the homepage lists them chronologically. */
+  year: [string, number, number][];
 }
 
 export interface SeriesEntry { id: number; name: string; sort: string | null }
