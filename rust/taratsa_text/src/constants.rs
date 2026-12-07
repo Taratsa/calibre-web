@@ -66,16 +66,19 @@ pub const EMOTION_SAMPLE: usize = 40;
 pub const EMOTION_MIN_SENTENCES: usize = 5;
 
 /// Version of the separate entity store (`analysis/entities.json`). Independent of `ANALYSIS_VERSION`: entity
-/// extraction is its own job and never invalidates the existing corpus files.
-pub const ENTITY_VERSION: u32 = 4;
+/// extraction is its own job and never invalidates the existing corpus files. 5 added `event`, `law` and `year`.
+pub const ENTITY_VERSION: u32 = 5;
 /// Entity mentions per book: a deterministic sample of at most this many sentences is run through the NER model.
 /// Counts in `text.entities` are mentions in this sample, not whole-book counts. Measured in the deployed image:
 /// about 3-4 s per 120-sentence book on 4 threads, so the ~25.8k-book library is roughly a day for the explicit job.
 pub const ENTITY_SAMPLE: usize = 120;
 /// An entity name is shown from this many sampled mentions; one mention is mostly OCR noise or a passing reference.
 pub const ENTITY_MIN_MENTIONS: u32 = 2;
-/// Names kept per category (person, location, organization).
+/// Names kept per category (person, location, organization, event, law, year).
 pub const ENTITY_MAX_NAMES: usize = 10;
+/// A four-digit number in a date span counts as a year inside this range; outside it is a page, a quantity or OCR noise.
+pub const ENTITY_YEAR_MIN: u32 = 1500;
+pub const ENTITY_YEAR_MAX: u32 = 2099;
 pub const ENTITY_MAX_NAME_CHARS: usize = 60;
 pub const ENTITY_MAX_NAME_WORDS: usize = 6;
 /// A token starts an entity at this softmax probability; continuation tokens need less because the model is often less

@@ -135,6 +135,9 @@ fn counts_json(counts: &Counts) -> Value {
         "person": entity_rows(&counts.person),
         "location": entity_rows(&counts.location),
         "organization": entity_rows(&counts.organization),
+        "event": entity_rows(&counts.event),
+        "law": entity_rows(&counts.law),
+        "year": entity_rows(&counts.year),
     })
 }
 
@@ -506,6 +509,9 @@ mod tests {
             person: vec![("Soekarno".to_string(), 3)],
             location: vec![("Jakarta".to_string(), 2)],
             organization: Vec::new(),
+            event: vec![("Pemilu 2024".to_string(), 2)],
+            law: vec![("UUD 1945".to_string(), 4)],
+            year: vec![("1965".to_string(), 9)],
         }
     }
 
@@ -531,6 +537,9 @@ mod tests {
         );
         assert!(text.contains("\"person\":[[\"Soekarno\",3]]"), "{text}");
         assert!(text.contains("\"organization\":[]"), "{text}");
+        assert!(text.contains("\"event\":[[\"Pemilu 2024\",2]]"), "{text}");
+        assert!(text.contains("\"law\":[[\"UUD 1945\",4]]"), "{text}");
+        assert!(text.contains("\"year\":[[\"1965\",9]]"), "{text}");
         assert!(text.contains("\"sources\":{\"7\":\"source-a\"}"), "{text}");
     }
 

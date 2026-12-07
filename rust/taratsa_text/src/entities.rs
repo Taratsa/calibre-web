@@ -1,10 +1,11 @@
-//! Per-book person, location and organization mentions from an Indonesian token-classification model.
+//! Per-book entity mentions from an Indonesian token-classification model: people, locations, organizations, events,
+//! laws and years.
 //!
-//! Model: `cahya/bert-base-indonesian-NER` (MIT), a BERT-base trained on the Indonesian NER Grit tag set with 19
-//! entity types; this crate reads the int8 ONNX conversion pinned in the Dockerfile (`onnx/model_quantized.onnx`),
-//! `tokenizer.json` and `config.json` in one directory. Categories are mapped onto what a book page can show:
-//! `PER` -> person, `GPE`/`LOC`/`FAC` -> location, `ORG`/`NOR` -> organization. The other tag types (dates, quantities,
-//! laws, works of art, ...) are dropped.
+//! Model: `treamyracle/indobert-ner-gold` (see `MODEL_FILE`), trained on the Indonesian NER Grit tag set with 19
+//! entity types; this crate reads its F32 ONNX export, `tokenizer.json` and `config.json` from one directory.
+//! Categories are mapped onto what a page can show: `PER` -> person, `GPE`/`LOC`/`FAC` -> location, `ORG`/`NOR` ->
+//! organization, `EVT` -> event, `LAW` -> law, `DAT` -> year (only the four-digit years inside a date span). The other
+//! tag types (quantities, money, percentages, products, works of art, ...) are dropped.
 //!
 //! The model reads a deterministic sample of the book's sentences (the same hash reservoir as the sentence-tone
 //! sample, but on the raw text: entity names keep their case and historical spelling). Counts therefore mean
@@ -30,7 +31,7 @@ use tokenizers::{Encoding, PaddingParams, Tokenizer, TruncationParams};
 use crate::constants::{
     ENTITY_CONTINUATION_CONFIDENCE, ENTITY_GAZETTEER_MAX_WORDS, ENTITY_GAZETTEER_MIN_CHARS,
     ENTITY_GAZETTEER_MIN_DOCUMENTS, ENTITY_MAX_NAME_CHARS, ENTITY_MAX_NAME_WORDS, ENTITY_MAX_NAMES,
-    ENTITY_MIN_CONFIDENCE, ENTITY_MIN_MENTIONS, ENTITY_SAMPLE,
+    ENTITY_MIN_CONFIDENCE, ENTITY_MIN_MENTIONS, ENTITY_SAMPLE, ENTITY_YEAR_MAX, ENTITY_YEAR_MIN,
 };
 use crate::onnx::{environment, softmax, threads};
 
@@ -146,17 +147,26 @@ pub fn available(directory: &Path) -> bool {
         && std::env::var_os("ORT_DYLIB_PATH").is_some_and(|value| !value.is_empty())
 }
 
-/// A book's entity names and sampled mention counts, already sorted and capped.
+/// A book's entity names and sampled mention counts, already sorted and capped. `year` holds four-digit years read
+/// from the model's date spans (the name is the year, e.g. `"1965"`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub person: Vec<(String, u32)>,
     pub location: Vec<(String, u32)>,
     pub organization: Vec<(String, u32)>,
+    pub event: Vec<(String, u32)>,
+    pub law: Vec<(String, u32)>,
+    pub year: Vec<(String, u32)>,
 }
 
 impl Counts {
     pub fn is_empty(&self) -> bool {
-        self.person.is_empty() && self.location.is_empty() && self.organization.is_empty()
+        self.person.is_empty()
+            && self.location.is_empty()
+            && self.organization.is_empty()
+            && self.event.is_empty()
+            && self.law.is_empty()
+            && self.year.is_empty()
     }
 }
 
@@ -165,26 +175,42 @@ pub enum Category {
     Person,
     Location,
     Organization,
+    /// `EVT`: named events ("Pemilu 2024").
+    Event,
+    /// `LAW`: laws and regulations ("UUD 1945").
+    Law,
+    /// `DAT`: dates. Only the four-digit years inside the span are kept.
+    Date,
 }
 
 impl Category {
+    /// Every category, in the order the remote service must be able to send them.
+    pub const ALL: [Category; 6] = [
+        Self::Person,
+        Self::Location,
+        Self::Organization,
+        Self::Event,
+        Self::Law,
+        Self::Date,
+    ];
+
     /// The name the remote NER service sends and the profile/store uses.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Person => "person",
             Self::Location => "location",
             Self::Organization => "organization",
+            Self::Event => "event",
+            Self::Law => "law",
+            Self::Date => "date",
         }
     }
 
     /// Parse a category name; `None` for anything else.
     pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "person" => Some(Self::Person),
-            "location" => Some(Self::Location),
-            "organization" => Some(Self::Organization),
-            _ => None,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|category| category.as_str() == name)
     }
 }
 
@@ -275,6 +301,9 @@ fn parse_label(label: &str) -> Label {
         "PER" => Category::Person,
         "GPE" | "LOC" | "FAC" => Category::Location,
         "ORG" | "NOR" => Category::Organization,
+        "EVT" => Category::Event,
+        "LAW" => Category::Law,
+        "DAT" => Category::Date,
         _ => return Label::Outside,
     };
     match bio {
@@ -522,8 +551,15 @@ struct Names {
 
 impl Names {
     /// A model span. A name the reference knows is typed and spelled from the reference, so "Soekarno" is shown as
-    /// the reference's "Sukarno" and a model that calls a known place a person is corrected.
+    /// the reference's "Sukarno" and a model that calls a known place a person is corrected (this also moves "Indonesia"
+    /// out of the noisy event type). A date span contributes only the four-digit years inside it.
     fn add(&mut self, category: Category, surface: &str) {
+        if category == Category::Date {
+            for year in years_in(surface) {
+                self.insert(Category::Date, year.clone(), &year);
+            }
+            return;
+        }
         let Some((_, display)) = normalize(surface) else {
             return;
         };
@@ -545,6 +581,10 @@ impl Names {
         if category == Category::Organization && GENERIC_ORGANIZATIONS.contains(&key.as_str()) {
             return;
         }
+        self.insert(category, key, display);
+    }
+
+    fn insert(&mut self, category: Category, key: String, display: &str) {
         *self
             .entries
             .entry((category, key))
@@ -568,12 +608,22 @@ impl Names {
                 Category::Person => &mut counts.person,
                 Category::Location => &mut counts.location,
                 Category::Organization => &mut counts.organization,
+                Category::Event => &mut counts.event,
+                Category::Law => &mut counts.law,
+                Category::Date => &mut counts.year,
             };
             rows.push((display, mentions));
         }
-        sort_and_cap(&mut counts.person);
-        sort_and_cap(&mut counts.location);
-        sort_and_cap(&mut counts.organization);
+        for rows in [
+            &mut counts.person,
+            &mut counts.location,
+            &mut counts.organization,
+            &mut counts.event,
+            &mut counts.law,
+            &mut counts.year,
+        ] {
+            sort_and_cap(rows);
+        }
         counts
     }
 }
@@ -587,6 +637,44 @@ fn sort_and_cap(rows: &mut Vec<(String, u32)>) {
     rows.truncate(ENTITY_MAX_NAMES);
 }
 
+/// Four-digit years (1500-2099) inside a date span: "17 Agustus 1945" gives `1945`, "1965-1966" gives both. A number
+/// with more digits around it is not a year ("125-135", "19651966", a phone number), so the digits must stand alone.
+fn years_in(span: &str) -> Vec<String> {
+    let bytes = span.as_bytes();
+    let mut years = Vec::new();
+    let mut index = 0;
+    while index + 4 <= bytes.len() {
+        let digits = bytes[index..index + 4].iter().all(u8::is_ascii_digit);
+        let alone = (index == 0 || !bytes[index - 1].is_ascii_digit())
+            && bytes
+                .get(index + 4)
+                .is_none_or(|next| !next.is_ascii_digit());
+        if digits && alone {
+            let year: u32 = span[index..index + 4].parse().unwrap_or(0);
+            if (ENTITY_YEAR_MIN..=ENTITY_YEAR_MAX).contains(&year) {
+                years.push(year.to_string());
+            }
+            index += 4;
+        } else {
+            index += 1;
+        }
+    }
+    years
+}
+
+/// "Statuta Roma (2000" -> "Statuta Roma": a span that opens a bracket it never closes was cut off by the model's
+/// window, and the tail ("(2000") would otherwise split one name into two rows.
+fn cut_unclosed_bracket(text: &str) -> &str {
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(at) = text.rfind(open)
+            && !text[at..].contains(close)
+        {
+            return text[..at].trim_end();
+        }
+    }
+    text
+}
+
 /// A display surface and its case-folded aggregation key, or `None` for something that is not a proper name.
 ///
 /// Lower-case spans are dropped: the model tags generic nouns (`pemerintah`, `polisi`) as organizations from context,
@@ -594,7 +682,10 @@ fn sort_and_cap(rows: &mut Vec<(String, u32)>) {
 fn normalize(surface: &str) -> Option<(String, String)> {
     let edge = |c: char| c.is_whitespace() || ".,;:!?…\"“”‘’'«»()[]{}-–—".contains(c);
     let trimmed = surface.trim_matches(edge);
-    let display = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let display = cut_unclosed_bracket(trimmed)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if display.is_empty() {
         return None;
     }
@@ -746,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_map_only_the_three_profile_categories() {
+    fn labels_map_the_profile_categories_and_drop_the_rest() {
         assert!(matches!(
             parse_label("B-PER"),
             Label::Start(Category::Person)
@@ -763,8 +854,77 @@ mod tests {
             parse_label("I-NOR"),
             Label::Inside(Category::Organization)
         ));
-        assert!(matches!(parse_label("B-DAT"), Label::Outside));
-        assert!(matches!(parse_label("O"), Label::Outside));
+        assert!(matches!(
+            parse_label("B-EVT"),
+            Label::Start(Category::Event)
+        ));
+        assert!(matches!(parse_label("I-LAW"), Label::Inside(Category::Law)));
+        assert!(matches!(parse_label("B-DAT"), Label::Start(Category::Date)));
+        for dropped in [
+            "B-MON", "B-PRC", "B-QTY", "B-CRD", "B-ORD", "B-TIM", "B-PRD", "B-WOA", "B-LAN",
+            "B-REG", "O",
+        ] {
+            assert!(matches!(parse_label(dropped), Label::Outside), "{dropped}");
+        }
+    }
+
+    #[test]
+    fn every_category_round_trips_through_its_service_name() {
+        for category in Category::ALL {
+            assert_eq!(Category::parse(category.as_str()), Some(category));
+        }
+        assert_eq!(Category::parse("quantity"), None);
+    }
+
+    #[test]
+    fn a_date_span_gives_only_standalone_years() {
+        assert_eq!(years_in("17 Agustus 1945"), ["1945"]);
+        assert_eq!(years_in("1965-1966"), ["1965", "1966"]);
+        assert_eq!(
+            years_in("tahun 1998, 1999 dan 2004"),
+            ["1998", "1999", "2004"]
+        );
+        // Longer digit runs, page ranges and out-of-range numbers are not years.
+        assert!(years_in("19651966").is_empty());
+        assert!(years_in("125-135").is_empty());
+        assert!(years_in("0612345678901").is_empty());
+        assert!(years_in("1499").is_empty());
+        assert!(years_in("2100").is_empty());
+        assert!(years_in("Januari").is_empty());
+    }
+
+    #[test]
+    fn events_laws_and_years_are_counted_apart_and_a_cut_off_bracket_is_trimmed() {
+        let mut names = Names::default();
+        for _ in 0..2 {
+            names.add(Category::Event, "Pemilu Serentak 2024");
+            names.add(Category::Law, "Statuta Roma (2000");
+        }
+        names.add(Category::Law, "Statuta Roma");
+        names.add(Category::Law, "pasal 5"); // lower case, dropped like any lower-case name
+        names.add(Category::Date, "17 Agustus 1945");
+        names.add(Category::Date, "1945");
+        names.add(Category::Date, "Agustus 1946"); // seen once: below the minimum
+        let counts = names.finish();
+        assert_eq!(counts.event, vec![("Pemilu Serentak 2024".to_string(), 2)]);
+        assert_eq!(counts.law, vec![("Statuta Roma".to_string(), 3)]);
+        assert_eq!(counts.year, vec![("1945".to_string(), 2)]);
+        assert!(
+            counts.person.is_empty()
+                && counts.location.is_empty()
+                && counts.organization.is_empty()
+        );
+    }
+
+    #[test]
+    fn the_reference_wins_over_the_model_for_a_known_name_typed_as_an_event() {
+        // "Indonesia" is tagged EVT in real text; the reference knows it as a place, so it is counted there.
+        let mut names = Names::default();
+        names.add(Category::Event, "Indonesia");
+        names.add(Category::Event, "Indonesia");
+        let counts = names.finish();
+        assert!(counts.event.is_empty(), "{counts:?}");
+        assert_eq!(counts.location, vec![("Indonesia".to_string(), 2)]);
     }
 
     #[test]

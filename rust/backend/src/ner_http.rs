@@ -5,9 +5,11 @@
 //! spans only; the gazetteer, the aggregation and the store stay in the app, so this endpoint is model-agnostic.
 //!
 //! Contract: `{"sentences": ["..."]}` -> `{"mentions": [[{"start":0,"end":7,"category":"person"}, ...], ...]}`, one
-//! inner list per sentence in the request order, byte offsets into that sentence. `category` is `person`, `location`
-//! or `organization`. 400 for an invalid body, 503 when the model files or ONNX Runtime are absent, 500 for an
-//! inference error.
+//! inner list per sentence in the request order, byte offsets into that sentence. `category` is one of `person`,
+//! `location`, `organization`, `event`, `law` or `date` (`entities::Category::ALL`). A service built before `event`,
+//! `law` and `date` existed sends only the first three, which the app accepts, but then no event, law or year is ever
+//! found: redeploy the remote image with this version. 400 for an invalid body, 503 when the model files or ONNX
+//! Runtime are absent, 500 for an inference error.
 
 use axum::extract::State;
 use axum::http::StatusCode;
