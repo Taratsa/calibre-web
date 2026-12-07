@@ -24,8 +24,10 @@ services:
       - BOOK_SLUGS_PATH=/app/calibre-web/seed-data/book-slugs.json
       # Rust backend listens directly; Caddy reaches it on caddy_net. Never expose this port beyond localhost.
       - LISTEN=${RUST_BACKEND_LISTEN:-0.0.0.0:8084}
-      # Remote NER: NER_URL in .env overrides this; the default runs the model in the `ner` service below.
-      - NER_URL=${NER_URL:-http://ner:8085}
+      # Remote NER (required): the entity model runs on the TurboOCR host, not in this stack. Unset, the job would fall
+      # back to the old int8 model still baked into this image and write a store (ENTITY_VERSION 4) with the wrong
+      # model, so an unset NER_URL is a configuration error rather than a fallback.
+      - NER_URL=${NER_URL:?set NER_URL in .env to the remote NER service, e.g. http://100.73.167.16:8085}
     volumes:
       - ./data:/config
       - ./library:/calibre-library
@@ -52,35 +54,6 @@ services:
       start_period: 30s
 
 
-  # Remote NER service (same image, second entrypoint). Extracting entity mentions for a book sends its sampled
-  # sentences here; the gazetteer and the aggregation stay in the app. No published port: only the app reaches it,
-  # like TurboOCR's model server.
-  ner:
-    # Standalone NER image (Dockerfile.ner): ner_server + ONNX Runtime with the CUDA provider + indobert-ner-gold.
-    # GPU access is required for the speed this image was built for; ort falls back to CPU if CUDA cannot register.
-    image: pustaka-ner:gpu
-    container_name: pustaka-ner
-    entrypoint: ["/usr/local/bin/ner_server"]
-    environment:
-      - NER_MODEL_ROOT=/models/ner
-      - LISTEN=0.0.0.0:8085
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    networks:
-      - caddy_net
-    mem_limit: 3g
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --max-time 5 http://localhost:8085/healthz/live || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 20s
   astro-frontend:
     build:
       context: ./frontend
