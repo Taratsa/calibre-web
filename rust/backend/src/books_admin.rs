@@ -12,12 +12,11 @@ use crate::twofa::{client_ip, csrf_ok, locale, now, page, parse_form, redirect};
 use crate::{AppState, auth_page, authdb, session, settings};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use rusqlite::{Connection, params_from_iter};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(crate) const ROLE_ADMIN: i64 = 1;
@@ -662,7 +661,7 @@ fn pager(locale: &str, query: &str, listing: &Listing, sort: Sort) -> String {
     let sort = sort.key();
     let button = |page: i64, label: &str| {
         format!(
-            "<button type=\"button\" hx-get=\"/admin/books/rows?page={page}&sort={sort}{q}\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{}</button>",
+            "<button type=\"button\" hx-get=\"/admin/books/rows?page={page}&sort={sort}{q}\" hx-include=\"this\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{}</button>",
             e(label)
         )
     };
@@ -725,7 +724,7 @@ pub(crate) fn rows_html(
     };
     let size_head = format!(
         "<th aria-sort=\"{aria_sort}\"><button type=\"button\" class=\"cell-edit\" title=\"{title}\" \
-         hx-get=\"/admin/books/rows?sort={next}{q_param}\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{label}{arrow}</button></th>",
+         hx-get=\"/admin/books/rows?sort={next}{q_param}\" hx-include=\"this\" hx-target=\"#booklist\" hx-swap=\"innerHTML\">{label}{arrow}</button></th>",
         title = e(text(locale, "sort_size")),
         next = sort.next().key(),
         label = e(text(locale, "size")),
@@ -810,16 +809,38 @@ pub(crate) fn read_connection(settings: &settings::Settings) -> rusqlite::Result
 
 // --- handlers -----------------------------------------------------------------------------------------------------------
 
-fn query_text(query: &HashMap<String, String>) -> String {
-    crate::filename::strip_whitespaces(query.get("q").map_or("", String::as_str)).to_owned()
+/// The query string with duplicate keys kept in order: the links this manager renders put the value they mean FIRST
+/// (in the URL) and let `hx-include` append the current search and order. The first value therefore wins, so a click
+/// cannot be overridden by the hidden `sort`/`page` field of the page it was made from.
+struct Params(Vec<(String, String)>);
+
+impl Params {
+    fn parse(raw: Option<&str>) -> Self {
+        Self(
+            form_urlencoded::parse(raw.unwrap_or("").as_bytes())
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect(),
+        )
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
-fn page_number(query: &HashMap<String, String>) -> i64 {
+fn query_text(query: &Params) -> String {
+    crate::filename::strip_whitespaces(query.get("q").unwrap_or("")).to_owned()
+}
+
+fn page_number(query: &Params) -> i64 {
     query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1)
 }
 
-fn sort_of(query: &HashMap<String, String>) -> Sort {
-    Sort::parse(query.get("sort").map_or("", String::as_str))
+fn sort_of(query: &Params) -> Sort {
+    Sort::parse(query.get("sort").unwrap_or(""))
 }
 
 pub(crate) fn csrf_value(editor: &Editor, headers: &HeaderMap) -> String {
@@ -896,8 +917,9 @@ pub(crate) async fn supported(state: &Arc<AppState>, editor: &Editor) -> Result<
 async fn manage(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RawQuery(raw): RawQuery,
 ) -> Response {
+    let query = Params::parse(raw.as_deref());
     let editor = match editor(&state, &headers, "/admin/books").await {
         Ok(editor) => editor,
         Err(response) => return *response,
@@ -949,8 +971,9 @@ async fn manage(
 async fn rows(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RawQuery(raw): RawQuery,
 ) -> Response {
+    let query = Params::parse(raw.as_deref());
     let editor = match editor(&state, &headers, "/admin/books").await {
         Ok(editor) => editor,
         Err(response) => return *response,
