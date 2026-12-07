@@ -4,6 +4,7 @@
 //! only wrote per-account read state and Kobo reading state, neither of which this public build keeps, and the bar no
 //! longer offers them. A library with custom columns is answered 501 (see `books_admin`). Set, delete and merge
 //! require confirmation; merge copies only missing formats, then deletes each source through the shared delete path.
+//! Delete also takes a pasted list of numeric IDs: a malformed or over-limit list is refused, never truncated.
 
 use crate::bookedit::Field;
 use crate::books_admin::{
@@ -53,6 +54,11 @@ pub fn bar(locale: &str, can_delete: bool) -> String {
         })
         .collect();
     let sel = "#booklist input[name=ids]:checked";
+    let by_ids = if can_delete {
+        format!("\n  {}", by_ids_html(locale))
+    } else {
+        String::new()
+    };
     let dangerous = if can_delete {
         format!(
             "\n    <button type=\"button\" hx-post=\"/admin/books/bulk/preview\" hx-vals='{{\"action\": \"merge\"}}' hx-include=\"{sel}\" hx-target=\"#bulk-result\" hx-swap=\"innerHTML\">{merge}</button>\n    \
@@ -72,13 +78,53 @@ pub fn bar(locale: &str, can_delete: bool) -> String {
          <button type=\"button\" hx-post=\"/admin/books/bulk/preview\" hx-vals='{{\"action\": \"set\"}}' hx-include=\"{sel}, #bulk-field, #bulk-value\" \
          hx-target=\"#bulk-result\" hx-swap=\"innerHTML\">{set}</button>\n    \
          <button type=\"button\" hx-post=\"/admin/books/bulk/preview\" hx-vals='{{\"action\": \"remove_tags\"}}' hx-include=\"{sel}, #bulk-value\" \
-         hx-target=\"#bulk-result\" hx-swap=\"innerHTML\">{remove_tags}</button>{dangerous}\n  </div>\n</fieldset>\n",
+         hx-target=\"#bulk-result\" hx-swap=\"innerHTML\">{remove_tags}</button>{dangerous}\n  </div>{by_ids}\n</fieldset>\n",
         selected = e(text(locale, "selected")),
         field = e(text(locale, "field")),
         value = e(text(locale, "new_value")),
         placeholder = e(text(locale, "new_value_ph")),
         set = e(text(locale, "set")),
         remove_tags = e(remove_tags_label(locale)),
+    )
+}
+
+fn delete_ids_label(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "Delete by book ID"
+    } else {
+        "Hapus berdasarkan ID buku"
+    }
+}
+
+fn delete_ids_action(locale: &str) -> &'static str {
+    if locale.starts_with("en") {
+        "Delete these IDs…"
+    } else {
+        "Hapus ID ini…"
+    }
+}
+
+fn delete_ids_hint(locale: &str) -> String {
+    if locale.starts_with("en") {
+        format!("Paste IDs separated by commas or spaces; at most {BULK_MAX_BOOKS} at once.")
+    } else {
+        format!("Tempel ID dipisah koma atau spasi; paling banyak {BULK_MAX_BOOKS} sekaligus.")
+    }
+}
+
+/// The pasted-ID row shown to deleters: a textarea and the preview button that opens the shared confirmation.
+fn by_ids_html(locale: &str) -> String {
+    format!(
+        "<div class=\"plain-actions\">\n    <label for=\"bulk-ids\">{label}</label>\n    \
+         <textarea id=\"bulk-ids\" name=\"ids_text\" rows=\"2\" placeholder=\"10, 11, 12\" \
+         aria-describedby=\"bulk-ids-hint\" autocomplete=\"off\" spellcheck=\"false\"></textarea>\n    \
+         <button type=\"button\" class=\"plain-danger\" hx-post=\"/admin/books/bulk/preview\" \
+         hx-vals='{{\"action\": \"delete_ids\"}}' hx-include=\"#bulk-ids\" hx-target=\"#bulk-result\" \
+         hx-swap=\"innerHTML\">{action}</button>\n    \
+         <span id=\"bulk-ids-hint\" class=\"plain-muted\">{hint}</span>\n  </div>",
+        label = e(delete_ids_label(locale)),
+        action = e(delete_ids_action(locale)),
+        hint = e(&delete_ids_hint(locale)),
     )
 }
 
@@ -112,6 +158,79 @@ fn ids_of(form: &[(String, String)]) -> Vec<i64> {
     }
     seen.truncate(BULK_MAX_BOOKS);
     seen
+}
+
+/// Why a pasted ID list was refused. Every bad input is reported: a delete never acts on part of a paste.
+enum IdListError {
+    Empty,
+    Malformed(String),
+    TooMany,
+}
+
+/// Parse comma/whitespace-separated numeric IDs from the delete-by-ID box.
+///
+/// The checkbox form keeps its own route (`ids_of`): a stale checkbox or an id past the cap is dropped there. A
+/// paste is different: a malformed token or a list over `BULK_MAX_BOOKS` is refused whole, because silently
+/// deleting a prefix could delete a book the user pasted by mistake.
+fn parse_pasted_ids(raw: &str) -> Result<Vec<i64>, IdListError> {
+    let mut ids: Vec<i64> = Vec::new();
+    for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        if token.is_empty() {
+            continue;
+        }
+        if !token.chars().all(|c| c.is_ascii_digit()) {
+            return Err(IdListError::Malformed(token.to_owned()));
+        }
+        let Ok(id) = token.parse::<i64>() else {
+            return Err(IdListError::Malformed(token.to_owned()));
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        if ids.len() > BULK_MAX_BOOKS {
+            return Err(IdListError::TooMany);
+        }
+    }
+    if ids.is_empty() {
+        return Err(IdListError::Empty);
+    }
+    Ok(ids)
+}
+
+/// A short, safe echo of a bad token for the error flash.
+fn token_preview(token: &str) -> String {
+    const MAX: usize = 24;
+    let mut preview: String = token.chars().take(MAX).collect();
+    if token.chars().nth(MAX).is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn id_list_error(locale: &str, error: &IdListError) -> String {
+    let english = locale.starts_with("en");
+    match error {
+        IdListError::Empty if english => "Paste at least one numeric book ID.".to_owned(),
+        IdListError::Empty => "Tempel setidaknya satu ID buku berupa angka.".to_owned(),
+        IdListError::Malformed(token) => {
+            let shown = token_preview(token);
+            if english {
+                format!(
+                    "“{shown}” is not a numeric book ID. Separate the IDs with commas or spaces."
+                )
+            } else {
+                format!("“{shown}” bukan ID buku berupa angka. Pisahkan ID dengan koma atau spasi.")
+            }
+        }
+        IdListError::TooMany if english => {
+            format!("Delete at most {BULK_MAX_BOOKS} books at once; paste a shorter list.")
+        }
+        IdListError::TooMany => {
+            format!(
+                "Hapus paling banyak {BULK_MAX_BOOKS} buku sekaligus; tempel daftar yang lebih pendek."
+            )
+        }
+    }
 }
 
 fn value_of<'a>(form: &'a [(String, String)], name: &str) -> &'a str {
@@ -172,18 +291,33 @@ pub async fn preview(
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
     let action = value_of(&form, "action").to_owned();
-    if !matches!(action.as_str(), "set" | "merge" | "delete" | "remove_tags") {
+    if !matches!(
+        action.as_str(),
+        "set" | "merge" | "delete" | "remove_tags" | "delete_ids"
+    ) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let l = editor.locale;
-    let (books, skipped) = match selection(&state, &editor, ids_of(&form)).await {
+    let pasted = action == "delete_ids";
+    if pasted && !editor.can_delete() {
+        return message(l, "error", missing_delete_permission(l));
+    }
+    let ids = if pasted {
+        match parse_pasted_ids(value_of(&form, "ids_text")) {
+            Ok(ids) => ids,
+            Err(error) => return message(l, "error", &id_list_error(l, &error)),
+        }
+    } else {
+        ids_of(&form)
+    };
+    let (books, skipped) = match selection(&state, &editor, ids).await {
         Ok(found) => found,
         Err(failure) => return failure.response(),
     };
     if books.is_empty() {
         return message(l, "error", select_one(l));
     }
-    if matches!(action.as_str(), "merge" | "delete") && !editor.can_delete() {
+    if matches!(action.as_str(), "merge" | "delete" | "delete_ids") && !editor.can_delete() {
         return message(l, "error", missing_delete_permission(l));
     }
     if action == "remove_tags" {
@@ -211,7 +345,7 @@ pub async fn preview(
             StatusCode::OK,
         );
     }
-    if action == "delete" {
+    if action == "delete" || pasted {
         return page(
             delete_confirm_html(&editor, &books, skipped),
             StatusCode::OK,

@@ -408,14 +408,17 @@ pub(crate) fn parse_xml(bytes: &[u8]) -> Option<Doc> {
                     // An unprefixed attribute has no namespace, so this returns Unbound for it.
                     let uri = if prefixed {
                         match reader.resolver().resolve_attribute(attr.key).0 {
-                            quick_xml::name::ResolveResult::Bound(ns) => Some(ns.as_ref().to_owned()),
+                            quick_xml::name::ResolveResult::Bound(ns) => {
+                                Some(ns.as_ref().to_owned())
+                            }
                             _ => None,
                         }
                     } else {
                         None
                     };
                     // XML attribute-value normalisation: every tab/newline becomes a space (lxml applies it too).
-                    let value = attr.value
+                    let value = attr
+                        .value
                         .chars()
                         .map(|ch| {
                             if matches!(ch, '\t' | '\n' | '\r') {

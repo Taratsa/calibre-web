@@ -954,6 +954,232 @@ async fn verify_delete_guards(f: &Fixture) {
     assert!(lib_file(f, "abc/Second (11)/Second.epub"));
 }
 
+/// The manager's CSRF token, as htmx reads it from `hx-headers`.
+async fn manager_csrf(f: &Fixture, cookie: &str) -> String {
+    let page = call(f, "GET", "/admin/books", Some(cookie), None).await;
+    page.body
+        .split("X-CSRFToken")
+        .nth(1)
+        .unwrap()
+        .split(['"', '\\'])
+        .find(|s| s.len() > 20)
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn pasting_ids_previews_the_visible_books_and_deletes_on_confirmation() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let page = call(&f, "GET", "/admin/books", Some(&admin), None).await;
+    assert!(page.body.contains("id=\"bulk-ids\""), "{}", page.body);
+    assert!(page.body.contains("name=\"ids_text\""), "{}", page.body);
+    assert!(
+        page.body.contains("hx-vals='{\"action\": \"delete_ids\"}'"),
+        "the paste button runs the delete preview: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("hx-vals='{\"action\": \"delete\"}'"),
+        "the checkbox delete button is unchanged: {}",
+        page.body
+    );
+
+    let preview = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/preview",
+        Some(&admin),
+        Some("action=delete_ids&ids_text=10%2C%2011%0A999".to_owned()),
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert!(preview.body.contains("name=\"action\" value=\"delete\""));
+    assert!(preview.body.contains("name=\"confirm\" value=\"yes\""));
+    assert!(preview.body.contains("name=\"ids\" value=\"10\""));
+    assert!(preview.body.contains("name=\"ids\" value=\"11\""));
+    assert!(
+        !preview.body.contains("value=\"999\""),
+        "an unknown id is left out of the confirmation: {}",
+        preview.body
+    );
+    assert!(preview.body.contains("Solo") && preview.body.contains("Second"));
+    assert!(
+        preview.body.contains("1 buku terpilih tidak tersedia"),
+        "{}",
+        preview.body
+    );
+
+    let token = manager_csrf(&f, &admin).await;
+    let bare = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!("action=delete&ids=10&ids=11&csrf_token={token}")),
+    )
+    .await;
+    assert!(bare.body.contains("dikonfirmasi"), "{}", bare.body);
+    assert!(lib_file(&f, "abc/Solo (10)/Solo.pdf"));
+    assert!(lib_file(&f, "abc/Second (11)/Second.epub"));
+
+    let run = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!(
+            "action=delete&confirm=yes&ids=10&ids=11&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert_eq!(run.status, StatusCode::OK, "{}", run.body);
+    assert!(run.body.contains("2 buku dihapus"), "{}", run.body);
+    assert_eq!(run.headers["hx-trigger"], "books-changed");
+    let conn = Connection::open(&f.metadata).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM books WHERE id IN (10,11)", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0,
+        "both pasted books are deleted"
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM books WHERE id = 12", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        1,
+        "the unlisted book stays"
+    );
+    drop(conn);
+    assert!(!lib_file(&f, "abc/Solo (10)/Solo.pdf"));
+    assert!(!lib_file(&f, "abc/Second (11)/Second.epub"));
+    let audits: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE action = 'delete'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 2, "one audit row per deleted book");
+}
+
+#[tokio::test]
+async fn a_pasted_delete_needs_the_delete_role_and_a_confirmation() {
+    let f = fixture();
+    let editor = login(&f, "editor").await;
+    let page = call(&f, "GET", "/admin/books", Some(&editor), None).await;
+    assert!(
+        !page.body.contains("id=\"bulk-ids\""),
+        "the paste box is hidden without the delete role: {}",
+        page.body
+    );
+    let preview = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/preview",
+        Some(&editor),
+        Some("action=delete_ids&ids_text=10%2C%2011".to_owned()),
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert!(preview.body.contains("izin"), "{}", preview.body);
+    assert!(
+        !preview.body.contains("name=\"confirm\""),
+        "no confirmation without the delete role: {}",
+        preview.body
+    );
+    let token = manager_csrf(&f, &editor).await;
+    let confirmed = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&editor),
+        Some(format!(
+            "action=delete&confirm=yes&ids=10&csrf_token={token}"
+        )),
+    )
+    .await;
+    assert!(confirmed.body.contains("izin"), "{}", confirmed.body);
+    assert!(lib_file(&f, "abc/Solo (10)/Solo.pdf"));
+
+    // A pasted preview's hidden ids still go through the normal confirmation gate.
+    let admin = login(&f, "adminzxc").await;
+    let token = manager_csrf(&f, &admin).await;
+    let bare = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/run",
+        Some(&admin),
+        Some(format!("action=delete&ids=10&csrf_token={token}")),
+    )
+    .await;
+    assert!(bare.body.contains("dikonfirmasi"), "{}", bare.body);
+    assert!(lib_file(&f, "abc/Solo (10)/Solo.pdf"));
+}
+
+#[tokio::test]
+async fn malformed_or_excess_pasted_ids_are_refused_instead_of_truncated() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    for (ids_text, expected) in [
+        ("10, abc", "bukan ID buku berupa angka"),
+        ("10; 11", "bukan ID buku berupa angka"),
+        ("10, -11", "bukan ID buku berupa angka"),
+        ("   ", "setidaknya satu ID buku"),
+    ] {
+        let mut body = form_urlencoded::Serializer::new(String::new());
+        body.append_pair("action", "delete_ids");
+        body.append_pair("ids_text", ids_text);
+        let reply = call(
+            &f,
+            "POST",
+            "/admin/books/bulk/preview",
+            Some(&admin),
+            Some(body.finish()),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{ids_text}");
+        assert!(reply.body.contains(expected), "{ids_text}: {}", reply.body);
+        assert!(
+            !reply.body.contains("name=\"confirm\""),
+            "{ids_text} never reaches a confirmation: {}",
+            reply.body
+        );
+    }
+    let excess: Vec<String> = (1..=201).map(|id| id.to_string()).collect();
+    let mut body = form_urlencoded::Serializer::new(String::new());
+    body.append_pair("action", "delete_ids");
+    body.append_pair("ids_text", &excess.join(", "));
+    let reply = call(
+        &f,
+        "POST",
+        "/admin/books/bulk/preview",
+        Some(&admin),
+        Some(body.finish()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply.body.contains("paling banyak 200"),
+        "the cap is reported, not silently applied: {}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("name=\"confirm\""),
+        "an over-limit paste is refused whole: {}",
+        reply.body
+    );
+    let books: i64 = Connection::open(&f.metadata)
+        .unwrap()
+        .query_row("SELECT count(*) FROM books", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(books, 3, "rejected previews delete nothing");
+}
+
 /// Post the editor form (urlencoded) as a signed-in editor and return the reply.
 async fn post_editor(f: &Fixture, cookie: &str, id: i64, pairs: &[(&str, &str)]) -> Reply {
     let page = call(f, "GET", &format!("/admin/book/{id}"), Some(cookie), None).await;

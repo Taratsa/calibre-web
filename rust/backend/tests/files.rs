@@ -910,9 +910,15 @@ async fn pdf_reader_renders_the_guest_page() {
     // the guest has the download role in this fixture, so the toolbar keeps print and download
     assert!(page.contains("id=\"downloadButton\"") && page.contains("id=\"printButton\""));
     assert!(!page.contains("{{") && !page.contains("{%"));
-    assert!(page.contains("id=\"backToBook\" class=\"readerLink\" href=\"/book/7/\""), "{page}");
+    assert!(
+        page.contains("id=\"backToBook\" class=\"readerLink\" href=\"/book/7/\""),
+        "{page}"
+    );
     assert!(page.contains("id=\"downloadPdfLink\""), "{page}");
-    assert!(page.contains("getElementById('downloadButton').click()"), "{page}");
+    assert!(
+        page.contains("getElementById('downloadButton').click()"),
+        "{page}"
+    );
     assert!(page.contains("window.umami.track(\"pdf-read\""));
 }
 

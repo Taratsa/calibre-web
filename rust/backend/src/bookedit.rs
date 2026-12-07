@@ -745,7 +745,10 @@ fn apply_field(
         }
         Field::Tags => {
             let inputs = uniq(
-                value.split([',', ';']).map(|tag| strip(tag).to_owned()).collect(),
+                value
+                    .split([',', ';'])
+                    .map(|tag| strip(tag).to_owned())
+                    .collect(),
             );
             Ok(set_linked(tx, TAGS, book_id, &inputs)?)
         }
@@ -930,7 +933,10 @@ fn apply_full(
 
     if let Some(value) = &edit.tags {
         let inputs = uniq(
-            value.split([',', ';']).map(|tag| strip(tag).to_owned()).collect(),
+            value
+                .split([',', ';'])
+                .map(|tag| strip(tag).to_owned())
+                .collect(),
         );
         changed |= set_linked(tx, TAGS, book_id, &inputs)?;
     }
