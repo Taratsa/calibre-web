@@ -843,21 +843,35 @@ Two live search systems (plus the legacy advanced-search form):
   comparable names (gazetteer-driven hits identical; it found Bedjo Untung / Bogor and dropped some noise, but lost
   Hatta/Kartini mentions). Not adopted; keep `cahya/bert-base-indonesian-NER` unless an accuracy study on labelled
   book OCR says otherwise.
-  **Remote mode (2026-12-07)**: the model can run out of process like TurboOCR. `rust/backend/src/bin/ner_server.rs`
-  and `ner_http.rs` serve `POST /v1/ner` (`{"sentences":[...]}` -> `{"mentions":[[{"start","end","category"}]]}`;
-  at most 256 sentences / 1 MB; 400 invalid, 503 without a model, 500 inference) from the same image, run as the
-  `ner` compose service (`entrypoint /usr/local/bin/ner_server`, port 8085, caddy_net only, `mem_limit: 2g`,
-  healthcheck on `/healthz/live`). The entity job calls it when `NER_URL` is set, one request per book, 300 s timeout,
-  and checkpoints finished books before a failure; the gazetteer and the aggregation stay in the app
+  **Remote mode (2026-12-07)**: the model runs out of process on the TurboOCR host, like TurboOCR. `ner_server`
+  (`rust/backend/src/bin/ner_server.rs`, `ner_http.rs`) serves `POST /v1/ner`
+  (`{"sentences":[...]}` -> `{"mentions":[[{"start","end","category"}]]}`; at most 256 sentences / 1 MB; 400 invalid, 503
+  without a model, 500 inference). The entity job calls it at `NER_URL`, one request per book, 300 s timeout, and
+  checkpoints finished books before a failure; the gazetteer and the aggregation stay in the app
   (`entities::spans` + `entities::summarize`), so any model with the same contract can be swapped without touching the
-  app. Production's `.env` sets `NER_URL=http://100.73.167.16:8085` (the TurboOCR host), so the local `ner` compose
-  service (the `http://ner:8085` default) stays idle; point the variable back at it to fall back. Without `NER_URL` the
-  job runs in-process as before. Checked live: a POST from the app container returned person Soekarno/Mohammad Hatta
-  and location Indonesia/Jakarta; the client contract is unit-tested against a stub server. A queued one-book run
-  (book 311) against the remote service succeeded on a copy of the databases with no local model present; nothing has
-  been run through a queued extraction on production yet (needs an admin session).
-  Change the rules/model -> bump `ENTITY_VERSION`, not `ANALYSIS_VERSION` (now 3; the data file is regenerated from the
-  index's public lists, keeping only sane names >= 3 letters, <= 6 words, no OCR/unknown annotations).
+  app. **`NER_URL` is required** (2026-12-08): production's `.env` sets `http://100.73.167.16:8085` and
+  `docker-compose.yml` refuses to start without it. The compose `ner` service was removed; the app image still bakes in
+  the old int8 `cahya` model and ONNX Runtime, which an unset `NER_URL` would silently use and write a store of the
+  wrong model, so the unset case is a startup error, not a fallback. `docker/Dockerfile.ner` is how the remote host's
+  image is built (CUDA, `indobert-ner-gold`); it is not built or run on this host (no GPU). A queued one-book run
+  (books 311, 492) against the remote service succeeded on a copy of the databases with no local model, from a build
+  that downloaded nothing for NER (every `models` stage step cached).
+  Change the rules/model -> bump `ENTITY_VERSION`, not `ANALYSIS_VERSION` (now 4: `indobert-ner-gold`; the data file is
+  regenerated from the index's public lists, keeping only sane names >= 3 letters, <= 6 words, no OCR/unknown annotations).
+  The v3 store written by `cahya` was copied to `analysis/entities.v3-cahya-2026-12-08.json` before the first v4 run.
+- **Homepage ranking "Tokoh, organisasi, dan tempat"** (2026-12-08, `components/EntityRanking.astro`, below "Daftar
+  Terbaru"): the ten most mentioned people, organisations and places across the books the entity job has processed.
+  `seed.mjs` writes `src/data/entity-index.json` through `scripts/entity-index.mjs` (`buildEntityIndex`, tested in
+  `entity-index.test.mjs`): rows are `[name, mentions, books]`, where `mentions` SUMS each book's sampled count (up to
+  `ENTITY_SAMPLE` = 120 sentences per book), so it ranks names and is NOT a count of occurrences in the texts, and `books`
+  is how many books list the name. A name must be listed by at least `ENTITY_MIN_BOOKS` (2) books, so one OCR-heavy
+  book cannot top the library. Names merge ignoring case and padding only: "Sukarno"/"Soekarno" and "Djakarta"/"Jakarta"
+  stay separate rows (the Rust job already applies the gazetteer's spelling per name). The seed rebuilds the file only
+  from a store whose version equals `ENTITY_VERSION`; a missing or other-version store keeps the previous file, so the
+  section never goes blank while the v4 job runs. The file carries `version`/`built_at`. **The data on the page right
+  now is the v3 `cahya` store (1,019 of 26,500 books), built with `node scripts/entity-index.mjs <snapshot>`**, because
+  the v4 store is empty until the explicit job has run; rerun the job, then `./build-frontend.sh`, to replace it. The page
+  states that the counts come from a sample of the books processed so far, not the whole library.
 - "Buku serupa" (book page, below the article, rendered with `BookGrid`): `profile.similar` = up to 10 `[book id, score]`
   from `CorpusBuilder._similar_books()`: cosine similarity of tf-idf vectors over each book's `BOOK_CANDIDATES` words
   (weight `(1 + ln count) x ln(books / books using the word)`; words in more than `SIMILAR_MAX_DOCUMENT_SHARE` of the
