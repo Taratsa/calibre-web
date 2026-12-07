@@ -847,12 +847,15 @@ Two live search systems (plus the legacy advanced-search form):
   and `ner_http.rs` serve `POST /v1/ner` (`{"sentences":[...]}` -> `{"mentions":[[{"start","end","category"}]]}`;
   at most 256 sentences / 1 MB; 400 invalid, 503 without a model, 500 inference) from the same image, run as the
   `ner` compose service (`entrypoint /usr/local/bin/ner_server`, port 8085, caddy_net only, `mem_limit: 2g`,
-  healthcheck on `/healthz/live`). The entity job calls it when `NER_URL` is set (`http://ner:8085` in compose),
-  one request per book, 300 s timeout, and checkpoints finished books before a failure; the gazetteer and the
-  aggregation stay in the app (`entities::spans` + `entities::summarize`), so any model with the same contract can be
-  swapped without touching the app. Without `NER_URL` the job runs in-process as before. Checked live: a POST from the
-  app container returned person Soekarno/Mohammad Hatta and location Indonesia/Jakarta; the client contract is
-  unit-tested against a stub server. NOT yet run through a queued extraction on production (needs an admin session).
+  healthcheck on `/healthz/live`). The entity job calls it when `NER_URL` is set, one request per book, 300 s timeout,
+  and checkpoints finished books before a failure; the gazetteer and the aggregation stay in the app
+  (`entities::spans` + `entities::summarize`), so any model with the same contract can be swapped without touching the
+  app. Production's `.env` sets `NER_URL=http://100.73.167.16:8085` (the TurboOCR host), so the local `ner` compose
+  service (the `http://ner:8085` default) stays idle; point the variable back at it to fall back. Without `NER_URL` the
+  job runs in-process as before. Checked live: a POST from the app container returned person Soekarno/Mohammad Hatta
+  and location Indonesia/Jakarta; the client contract is unit-tested against a stub server. A queued one-book run
+  (book 311) against the remote service succeeded on a copy of the databases with no local model present; nothing has
+  been run through a queued extraction on production yet (needs an admin session).
   Change the rules/model -> bump `ENTITY_VERSION`, not `ANALYSIS_VERSION` (now 3; the data file is regenerated from the
   index's public lists, keeping only sane names >= 3 letters, <= 6 words, no OCR/unknown annotations).
 - "Buku serupa" (book page, below the article, rendered with `BookGrid`): `profile.similar` = up to 10 `[book id, score]`

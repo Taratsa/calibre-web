@@ -24,7 +24,7 @@ services:
       - BOOK_SLUGS_PATH=/app/calibre-web/seed-data/book-slugs.json
       # Rust backend listens directly; Caddy reaches it on caddy_net. Never expose this port beyond localhost.
       - LISTEN=${RUST_BACKEND_LISTEN:-0.0.0.0:8084}
-      # Remote NER: the entity model runs in the `ner` service below instead of the web process.
+      # Remote NER: NER_URL in .env overrides this; the default runs the model in the `ner` service below.
       - NER_URL=${NER_URL:-http://ner:8085}
     volumes:
       - ./data:/config
