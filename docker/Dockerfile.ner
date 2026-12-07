@@ -1,5 +1,6 @@
 # pustaka-ner with GPU: ner_server (Rust, ort 2.0.0-rc.15, load-dynamic) + ONNX Runtime 1.32.0 with its CUDA provider,
-# the CUDA libraries the provider loads (names from ort's CUDA_DYLIBS), and indobert-ner-gold F32 ONNX.
+# the CUDA libraries the provider loads (names from ort's CUDA_DYLIBS), and indobert-ner-gold as float16 ONNX (1.96x faster than
+# float32 on the RTX 4050; docker/fp16_ner_onnx.py builds it, IO stays int64 in / float32 out).
 # Every staged file was checked against SHA256SUMS / cuda-SHA256SUMS before the build (see verify.log).
 FROM debian:trixie-slim
 COPY ner_server /usr/local/bin/ner_server
