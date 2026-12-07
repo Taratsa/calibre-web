@@ -29,6 +29,7 @@ export OCR_CACHE_DIR="${OCR_CACHE_DIR:-/config/ocr-cache/results}"
 export STATIC_DIR="${STATIC_DIR:-/app/calibre-web/assets/static}"
 export BOOK_SLUGS_PATH="${BOOK_SLUGS_PATH:-/app/calibre-web/book-slugs.json}"
 export SENTIMENT_MODEL_ROOT="${SENTIMENT_MODEL_ROOT:-/app/calibre-web/assets/sentiment_model}"
+export NER_MODEL_ROOT="${NER_MODEL_ROOT:-${SENTIMENT_MODEL_ROOT}/ner}"
 export LISTEN="${LISTEN:-0.0.0.0:8084}"
 
 if [[ ! -f /config/app.db ]]; then

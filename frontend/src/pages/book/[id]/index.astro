@@ -120,6 +120,11 @@ const text = detail?.text ?? null;
 const topWords = text?.top ?? [];
 const distinctWords = text?.distinct ?? [];
 const phraseList = text?.phrases ?? [];
+const entityGroups = text?.entities ? [
+  { label: 'Orang', entries: text.entities.person },
+  { label: 'Tempat', entries: text.entities.location },
+  { label: 'Organisasi', entries: text.entities.organization },
+].filter(group => group.entries.length > 0) : [];
 const countFormat = new Intl.NumberFormat('id-ID');
 // A book can carry only the sentence tone (no corpus profile yet), so the facts line needs the word count itself.
 const readingMinutes = text?.words ? Math.max(1, Math.round(text.words / 200)) : 0;
@@ -361,6 +366,22 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
                   </ol>
                 </div>
               )}
+            </div>
+          )}
+          {entityGroups.length > 0 && (
+            <div>
+              <h3>Nama dalam teks</h3>
+              <p class="book-text__note">Dikenali secara otomatis dari contoh hingga 120 kalimat, bukan seluruh buku. Nama dan jumlahnya dapat keliru.</p>
+              <div class="book-text__lists">
+                {entityGroups.map(group => (
+                  <div>
+                    <h4>{group.label}</h4>
+                    <ul class="book-text__rank">
+                      {group.entries.map(([name, count]) => <li><span>{name}</span><b>{countFormat.format(count)}</b></li>)}
+                    </ul>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
           {phraseList.length > 0 && (

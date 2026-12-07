@@ -794,7 +794,7 @@ Two live search systems (plus the legacy advanced-search form):
     was empty
 - Book page "Tentang teks" block (`pages/book/[id]/index.astro`, styles in `book.css`, replaced the word cloud): the
   corpus rebuild also writes `analysis/book_text.json` (`{version, built_at, books: {id: profile}}`; per-book data, so
-  it is a separate file from the public `corpus.json` and has no API route). `seed.mjs` (`loadBookText()`) merges the
+  it is a separate file from the public `corpus.json` and has no API route). `seed.mjs` (`loadAnalysis()`) merges the
   profile into `src/data/books/<id>.json` as `text` (type `BookText`); a file whose version differs from
   `ANALYSIS_VERSION` is ignored. Profile = `words` (tokens), `longer_than` (% of the library's books with fewer
   words), `top` (12 most FREQUENT non-stopwords), `distinct` (12 by count x log(books / books using the word): frequent
@@ -805,6 +805,56 @@ Two live search systems (plus the legacy advanced-search form):
   line). Only the top `BOOK_CANDIDATES` words of a book are scored for `distinct` (150 matched the full ranking in
   99.8% of 900 books). Reading time = words / 200 per minute. Repeated page headers show up as phrases. New OCR text
   appears only after the next corpus rebuild + `./build-frontend.sh`; changing a rule -> bump `ANALYSIS_VERSION`
+- Entity mentions (`text.entities`, optional; book page "Tentang teks"): a real NER model, not a lexicon, and a
+  **separate explicit job** (`POST /admin/entities/run`, Caddy-reachable through `/admin*`; the unprefixed alias is also served, dashboard "Extract entity mentions"),
+  `rust/backend/src/entity_job.rs` + `rust/taratsa_text/src/entities.rs`. It is NOT part of the corpus rebuild: it
+  writes its own `analysis/entities.json` store (`{version: ENTITY_VERSION, built_at, books: {id: {person: [...],
+  location: [...], organization: [...]}}, sources: {id: sha256(ocr markup)}}`) and leaves
+  `corpus.json`/`book_text.json`/`ANALYSIS_VERSION` untouched; the frontend seed merges a stored book's `books[id]`
+  object into `text.entities`, ignores `sources`, and checks only `ENTITY_VERSION`. A single book can be refreshed
+  on demand with `POST /admin/entities/book/<id>` (hidden task; it REPROCESSES the book even when the store already
+  holds it, unlike a full run, which skips records whose OCR fingerprint is unchanged). The full job is cancellable,
+  pausable and resumable: it reprocesses a book when its current cached OCR markup fingerprint differs from
+  `sources[id]`, skips only matching records at `ENTITY_VERSION` (1), checkpoints every `ENTITY_WRITE_EVERY` (50)
+  books and on pause/cancel/error, so a re-OCR is picked up and a re-triggered run continues. Model
+  `cahya/bert-base-indonesian-NER` (MIT, 19 Indonesian NER Grit tags) via the int8 ONNX conversion pinned in the
+  Dockerfile `models` stage (`hathappend/...` artifacts by SHA-256, 110 MB; `NER_MODEL_ROOT`, default
+  `<SENTIMENT_MODEL_ROOT>/ner`) and ONNX Runtime. A deterministic sample of at most `ENTITY_SAMPLE` (120) sentences of
+  40-600 chars per book is classified; `PER` -> `person`, `GPE`/`LOC`/`FAC` -> `location`, `ORG`/`NOR` ->
+  `organization`, other tags dropped. Names keep OCR/case surface form; case/whitespace variants merge,
+  all-lowercase spans and generic nouns (`pemerintah`, `polisi`, ...) are dropped. Arrays are `[display_name,
+  sampled_mention_count]`, sorted by count then name, at most `ENTITY_MAX_NAMES` (10) per category, names from
+  `ENTITY_MIN_MENTIONS` (2) mentions; counts are sampled mentions, not whole-book counts. A missing model fails this
+  explicit job with a clear error and cannot affect the corpus. Measured on real cached Indonesian books in the Rust
+  pipeline: 3-4 s per 120-sentence book on 4 threads in the deployed image (host bench ~1.7 s), so the ~25.8k-book
+  library is roughly a day for the explicit job. A built-in gazetteer of 11,863 names from the Pustaka Langka index
+  (`https://langka.logosid.app`, people/organisations/places; the site's Content-Signal is `use=reference, ai-train=no`,
+  so it is used only to match and type names, never for training) is embedded as
+  `rust/taratsa_text/src/entities_gazetteer.tsv`: a known name is typed and spelled by the reference and a known
+  name the model missed is counted from the same sampled sentences, except spans the model already reported. Matching
+  is case-folded, punctuation-stripped and old-spelling-folded (`oe->u dj->j tj->c nj->ny sj->sy ch->kh`, not `j->y`),
+  so "Soekarno" merges with the reference's "Sukarno"; a one-word match needs at least `ENTITY_GAZETTEER_MIN_DOCUMENTS`
+  (5) index documents and is never a stopword, else sentence-initial words inflate counts. On the same 10 books the
+  gazetteer corrected types and raised recall (e.g. "Indonesia" 58 mentions in book 311 vs 18 model-only); its residual
+  noise is the reference's own typing (Nasakom shown as an organisation) and OCR fragments the model still emits.
+  An A/B against `treamyracle/indobert-ner-gold` (IndoBERT-large, 334M, MIT; self-reported F1 79.91 NER_UI / 70.21
+  NER_UGM vs NusaBERT, nothing against this model) exported to int8 ONNX (335 MB) and run through the same Rust path
+  on the same 10 books: 8.94 s/book vs 2.18 s/book (4.1x slower, so ~4 days for the library in the image) with
+  comparable names (gazetteer-driven hits identical; it found Bedjo Untung / Bogor and dropped some noise, but lost
+  Hatta/Kartini mentions). Not adopted; keep `cahya/bert-base-indonesian-NER` unless an accuracy study on labelled
+  book OCR says otherwise.
+  **Remote mode (2026-12-07)**: the model can run out of process like TurboOCR. `rust/backend/src/bin/ner_server.rs`
+  and `ner_http.rs` serve `POST /v1/ner` (`{"sentences":[...]}` -> `{"mentions":[[{"start","end","category"}]]}`;
+  at most 256 sentences / 1 MB; 400 invalid, 503 without a model, 500 inference) from the same image, run as the
+  `ner` compose service (`entrypoint /usr/local/bin/ner_server`, port 8085, caddy_net only, `mem_limit: 2g`,
+  healthcheck on `/healthz/live`). The entity job calls it when `NER_URL` is set (`http://ner:8085` in compose),
+  one request per book, 300 s timeout, and checkpoints finished books before a failure; the gazetteer and the
+  aggregation stay in the app (`entities::spans` + `entities::summarize`), so any model with the same contract can be
+  swapped without touching the app. Without `NER_URL` the job runs in-process as before. Checked live: a POST from the
+  app container returned person Soekarno/Mohammad Hatta and location Indonesia/Jakarta; the client contract is
+  unit-tested against a stub server. NOT yet run through a queued extraction on production (needs an admin session).
+  Change the rules/model -> bump `ENTITY_VERSION`, not `ANALYSIS_VERSION` (now 3; the data file is regenerated from the
+  index's public lists, keeping only sane names >= 3 letters, <= 6 words, no OCR/unknown annotations).
 - "Buku serupa" (book page, below the article, rendered with `BookGrid`): `profile.similar` = up to 10 `[book id, score]`
   from `CorpusBuilder._similar_books()`: cosine similarity of tf-idf vectors over each book's `BOOK_CANDIDATES` words
   (weight `(1 + ln count) x ln(books / books using the word)`; words in more than `SIMILAR_MAX_DOCUMENT_SHARE` of the
@@ -851,6 +901,11 @@ Two live search systems (plus the legacy advanced-search form):
 
 - Strangler rewrite, not a big bang: Flask stays the live backend and Caddy switches routes one at a time. The crate
   is `rust/backend/` (axum + tokio + rusqlite), see its `README.md` for the design and the environment variables.
+- **The builder normalizes source mtimes before Cargo runs** (`find rust -type f -exec touch {} +` in `Dockerfile`).
+  `target/` lives in a BuildKit cache mount, and Docker copies sources with their own timestamps; when those are older
+  than the cached artifacts (git checkout/archive), Cargo skips the rebuild and the image silently ships an old binary.
+  That happened on 2026-12-07: image `fcf4ee` answered 404 on `/entities/run` while the source had the route. Verify a
+  backend deploy by curling a route the change added, never by the image tag or a successful build.
 - **Rust writes only on explicitly ported routes.** `app.db` and Calibre's `metadata.db` remain Flask-owned, but Rust
   writes the anonymous download counter (`downloads` user 0), authentication session/recovery state, book-manager
   delete/merge metadata and cleanup state, and book rows/files from `/api/webhook/upload`. It does not alter Calibre's

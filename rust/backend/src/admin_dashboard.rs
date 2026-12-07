@@ -173,7 +173,11 @@ async fn view(
         true,
     );
     page(
-        shell.replacen("<nav class=\"plain-nav\" aria-label=\"Main navigation\">", &format!("<nav class=\"plain-nav\" aria-label=\"Main navigation\">{upload}"), 1),
+        shell.replacen(
+            "<nav class=\"plain-nav\" aria-label=\"Main navigation\">",
+            &format!("<nav class=\"plain-nav\" aria-label=\"Main navigation\">{upload}"),
+            1,
+        ),
         StatusCode::OK,
     )
 }
@@ -220,22 +224,52 @@ struct Job {
     label: &'static str,
 }
 
-const JOBS: [Job; 6] = [
-    Job { path: "/ocr/scan", label: "Precompute OCR cache" },
-    Job { path: "/analysis/run", label: "Compute text analysis" },
-    Job { path: "/sentiment/run", label: "Compute sentence tone" },
-    Job { path: "/fulltext/run", label: "Rebuild full-text index" },
-    Job { path: "/ajax/updateThumbnails", label: "Refresh thumbnail cache" },
-    Job { path: "/metadata_backup", label: "Back up metadata" },
+const JOBS: [Job; 7] = [
+    Job {
+        path: "/ocr/scan",
+        label: "Precompute OCR cache",
+    },
+    Job {
+        path: "/analysis/run",
+        label: "Compute text analysis",
+    },
+    Job {
+        path: "/sentiment/run",
+        label: "Compute sentence tone",
+    },
+    Job {
+        path: "/admin/entities/run",
+        label: "Extract entity mentions",
+    },
+    Job {
+        path: "/fulltext/run",
+        label: "Rebuild full-text index",
+    },
+    Job {
+        path: "/ajax/updateThumbnails",
+        label: "Refresh thumbnail cache",
+    },
+    Job {
+        path: "/metadata_backup",
+        label: "Back up metadata",
+    },
 ];
 
 impl UserRow {
     fn admin_label(&self) -> &'static str {
-        if self.role & ROLE_ADMIN != 0 { "On" } else { "Off" }
+        if self.role & ROLE_ADMIN != 0 {
+            "On"
+        } else {
+            "Off"
+        }
     }
 
     fn upload_label(&self) -> &'static str {
-        if self.role & (1 << 2) != 0 { "On" } else { "Off" }
+        if self.role & (1 << 2) != 0 {
+            "On"
+        } else {
+            "Off"
+        }
     }
 }
 
@@ -249,9 +283,14 @@ struct DashboardTemplate<'a> {
 }
 
 fn dashboard_body(users: &[UserRow], csrf: &str, notice: &str) -> String {
-    DashboardTemplate { users, jobs: &JOBS, csrf, notice }
-        .render()
-        .expect("rendering dashboard into a string cannot fail")
+    DashboardTemplate {
+        users,
+        jobs: &JOBS,
+        csrf,
+        notice,
+    }
+    .render()
+    .expect("rendering dashboard into a string cannot fail")
 }
 
 #[cfg(test)]
@@ -261,8 +300,20 @@ mod tests {
     #[test]
     fn dashboard_escapes_user_data_and_csrf_and_renders_roles() {
         let users = [
-            UserRow { id: 42, name: "<script>alert('x')</script>".into(), email: "\" onmouseover=\"evil&@example.test".into(), role: ROLE_ADMIN, downloads: 3 },
-            UserRow { id: 7, name: "Uploader".into(), email: "u@example.test".into(), role: 1 << 2, downloads: 0 },
+            UserRow {
+                id: 42,
+                name: "<script>alert('x')</script>".into(),
+                email: "\" onmouseover=\"evil&@example.test".into(),
+                role: ROLE_ADMIN,
+                downloads: 3,
+            },
+            UserRow {
+                id: 7,
+                name: "Uploader".into(),
+                email: "u@example.test".into(),
+                role: 1 << 2,
+                downloads: 0,
+            },
         ];
         let html = dashboard_body(&users, "\"/><script>evil&</script>", "<notice>");
         assert!(!html.contains("<script>alert('x')</script>"));

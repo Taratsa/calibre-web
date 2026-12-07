@@ -64,3 +64,30 @@ pub const SENTENCE_WRITE_EVERY: usize = 200;
 pub const EMOTION_SAMPLE: usize = 40;
 /// A book needs this many emotionally loaded sentences (by the tone model) before its emotions are shown.
 pub const EMOTION_MIN_SENTENCES: usize = 5;
+
+/// Version of the separate entity store (`analysis/entities.json`). Independent of `ANALYSIS_VERSION`: entity
+/// extraction is its own job and never invalidates the existing corpus files.
+pub const ENTITY_VERSION: u32 = 3;
+/// Entity mentions per book: a deterministic sample of at most this many sentences is run through the NER model.
+/// Counts in `text.entities` are mentions in this sample, not whole-book counts. Measured in the deployed image:
+/// about 3-4 s per 120-sentence book on 4 threads, so the ~25.8k-book library is roughly a day for the explicit job.
+pub const ENTITY_SAMPLE: usize = 120;
+/// An entity name is shown from this many sampled mentions; one mention is mostly OCR noise or a passing reference.
+pub const ENTITY_MIN_MENTIONS: u32 = 2;
+/// Names kept per category (person, location, organization).
+pub const ENTITY_MAX_NAMES: usize = 10;
+pub const ENTITY_MAX_NAME_CHARS: usize = 60;
+pub const ENTITY_MAX_NAME_WORDS: usize = 6;
+/// A token starts an entity at this softmax probability; continuation tokens need less because the model is often less
+/// sure of `I-` pieces.
+pub const ENTITY_MIN_CONFIDENCE: f32 = 0.55;
+pub const ENTITY_CONTINUATION_CONFIDENCE: f32 = 0.33;
+/// Books processed between whole-store rewrites (the store is a few MB; checkpoints are what makes a resume useful).
+pub const ENTITY_WRITE_EVERY: usize = 50;
+/// Gazetteer matching: names from the Pustaka Langka index are matched on these word counts, and a candidate needs
+/// this many letters. The gazetteer types and spells a known name from an independent reference.
+pub const ENTITY_GAZETTEER_MAX_WORDS: usize = 6;
+pub const ENTITY_GAZETTEER_MIN_CHARS: usize = 3;
+/// A single-word reference name needs this many documents in the index, otherwise sentence-initial common words and
+/// OCR fragments that happen to share a rare name inflate the counts. Multi-word names are specific enough.
+pub const ENTITY_GAZETTEER_MIN_DOCUMENTS: u32 = 5;

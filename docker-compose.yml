@@ -24,6 +24,8 @@ services:
       - BOOK_SLUGS_PATH=/app/calibre-web/seed-data/book-slugs.json
       # Rust backend listens directly; Caddy reaches it on caddy_net. Never expose this port beyond localhost.
       - LISTEN=${RUST_BACKEND_LISTEN:-0.0.0.0:8084}
+      # Remote NER: the entity model runs in the `ner` service below instead of the web process.
+      - NER_URL=${NER_URL:-http://ner:8085}
     volumes:
       - ./data:/config
       - ./library:/calibre-library
@@ -49,6 +51,27 @@ services:
       retries: 4
       start_period: 30s
 
+
+  # Remote NER service (same image, second entrypoint). Extracting entity mentions for a book sends its sampled
+  # sentences here; the gazetteer and the aggregation stay in the app. No published port: only the app reaches it,
+  # like TurboOCR's model server.
+  ner:
+    image: calibre-web:local
+    container_name: pustaka-ner
+    entrypoint: ["/usr/local/bin/ner_server"]
+    environment:
+      - NER_MODEL_ROOT=/app/calibre-web/assets/sentiment_model/ner
+      - LISTEN=0.0.0.0:8085
+    networks:
+      - caddy_net
+    mem_limit: 2g
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 5 http://localhost:8085/healthz/live || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
   astro-frontend:
     build:
       context: ./frontend

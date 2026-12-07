@@ -242,6 +242,31 @@ async fn the_buttons_need_admin_and_csrf_and_queue_the_jobs() {
     .await;
     assert_eq!(odd.status, StatusCode::NOT_FOUND);
 
+    let entities = request(&fixture, "POST", "/entities/run", Some(&admin), Some(&csrf)).await;
+    assert_eq!(entities.status, StatusCode::OK, "{}", entities.body);
+    let value: serde_json::Value = serde_json::from_str(&entities.body).unwrap();
+    assert_eq!(value["message"], "Entity extraction queued");
+
+    let one = request(
+        &fixture,
+        "POST",
+        "/entities/book/12",
+        Some(&admin),
+        Some(&csrf),
+    )
+    .await;
+    let value: serde_json::Value = serde_json::from_str(&one.body).unwrap();
+    assert_eq!(value["message"], "Entity extraction queued for this book");
+    let odd = request(
+        &fixture,
+        "POST",
+        "/entities/book/%C2%B2",
+        Some(&admin),
+        Some(&csrf),
+    )
+    .await;
+    assert_eq!(odd.status, StatusCode::NOT_FOUND);
+
     let names: Vec<String> = fixture
         .state
         .queue()

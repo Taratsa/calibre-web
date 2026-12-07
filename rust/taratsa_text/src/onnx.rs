@@ -32,7 +32,7 @@ static ENVIRONMENT: LazyLock<Result<Environment, String>> = LazyLock::new(|| {
 
 /// Intra-op threads: `SENTIMENT_THREADS` (default 4). The web loop shares the machine, so this stays well under the
 /// core count.
-fn threads() -> usize {
+pub(crate) fn threads() -> usize {
     std::env::var("SENTIMENT_THREADS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -40,7 +40,7 @@ fn threads() -> usize {
         .unwrap_or(4)
 }
 
-fn environment() -> Result<&'static Environment, String> {
+pub(crate) fn environment() -> Result<&'static Environment, String> {
     ENVIRONMENT.as_ref().map_err(Clone::clone)
 }
 

@@ -43,9 +43,8 @@ export interface BookDetail extends BookSummary {
 }
 
 /**
- * Everything the corpus rebuild and the tone pass know about one book. The two sources are merged by `seed.mjs`, so a
- * book can carry only `tone` (no corpus profile yet: 630 books in 2026-11) or only the corpus fields. Every corpus field
- * is therefore optional; read it with `?.` and a default.
+ * Corpus, sentence-tone and entity profiles are merged by `seed.mjs`. A book can have only one of them, so every
+ * field is optional; read it with `?.` and a default.
  */
 export interface BookText {
   /** Words in the book (all tokens, stopwords included). */
@@ -58,6 +57,12 @@ export interface BookText {
   distinct?: [string, number][];
   /** [phrase, count]: key two- and three-word phrases. */
   phrases?: [string, number][];
+  /** Model-detected mentions in a sample of up to 120 sentences, not whole-book counts. */
+  entities?: {
+    person: [string, number][];
+    location: [string, number][];
+    organization: [string, number][];
+  };
   /** [book id, similarity 0-1]: the most similar books by distinctive words, best first; empty when none is close enough. */
   similar?: [number, number][];
   /**

@@ -5,6 +5,7 @@ pub mod constants;
 pub mod corpus;
 pub mod data;
 pub mod emotions;
+pub mod entities;
 mod onnx;
 mod orthography;
 mod sentiment;

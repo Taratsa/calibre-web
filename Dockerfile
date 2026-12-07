@@ -26,6 +26,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app/calibre-web
 COPY rust/ /app/calibre-web/rust/
+# Cargo decides what to rebuild from mtimes, and the copied sources can come out OLDER than the artifacts kept in the
+# target cache mount below (a git checkout or archive gives them older timestamps). That silently shipped a binary
+# without the newest modules: /entities/run answered 404 while the source had it. Normalize every input's mtime so
+# cargo fingerprints the current tree.
+RUN find /app/calibre-web/rust -type f -exec touch {} +
 # The registry and target dir live in BuildKit cache mounts, so a source change recompiles only the crates that moved
 # (about 75 s) instead of all ~380 (about 250-285 s). The binary is copied out because a cache mount is not part of the
 # layer. `--locked` still pins every dependency.
@@ -33,27 +38,32 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/app/calibre-web/rust/backend/target \
     cargo build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml && \
-    cp /app/calibre-web/rust/backend/target/release/taratsa_backend /usr/local/bin/taratsa_backend
+    cp /app/calibre-web/rust/backend/target/release/taratsa_backend /usr/local/bin/ && \
+    cp /app/calibre-web/rust/backend/target/release/ner_server /usr/local/bin/
 
 # Model stage: downloads the pinned checkpoints, exports the two emotion RoBERTas to int8 ONNX and verifies every
 # result against a SHA-256. torch and transformers live only here; the runtime stage copies the finished files.
 #   sentiment/  Horizon-Labs/multilingual-sentiment-small  Apache-2.0  ModernBERT, 3-way sentiment, ships int8 ONNX
 #   emotion_id/ StevenLimcorn/indonesian-roberta-base-emotion-classifier  MIT  RoBERTa, EmoT 5 emotions
-#   emotion_en/ SamLowe/roberta-base-go_emotions  MIT  RoBERTa, GoEmotions 28 emotions
+#   ner/        cahya/bert-base-indonesian-NER via hathappend/cahya-bert-base-indonesian-ner-onnx  MIT  BERT NER, int8
 FROM python:${MODELS_PYTHON_VERSION}-slim-bookworm AS models
 ARG SENTIMENT_MODEL_REPO=Horizon-Labs/multilingual-sentiment-small
 ARG EMOTION_ID_MODEL_REPO=StevenLimcorn/indonesian-roberta-base-emotion-classifier
 ARG EMOTION_EN_MODEL_REPO=SamLowe/roberta-base-go_emotions
+ARG NER_MODEL_REPO=hathappend/cahya-bert-base-indonesian-ner-onnx
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 # Versions as measured: the exported int8 files are pinned by SHA-256 below, so a tool upgrade that changes them
 # fails the build instead of moving every book's emotions.
 RUN python3 -m venv /export && /export/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 && \
     /export/bin/pip install --no-cache-dir transformers==4.57.1 onnx==1.23.2 onnxscript==0.7.2 onnxruntime==1.32.0
-RUN set -e; mkdir -p /models/sentiment/onnx /models/emotion_id /models/emotion_en /raw/emotion_id /raw/emotion_en; \
+RUN set -e; mkdir -p /models/sentiment/onnx /models/ner/onnx /models/emotion_id /models/emotion_en /raw/emotion_id /raw/emotion_en; \
     get() { curl -fsSL -o "$3" "https://huggingface.co/$1/resolve/main/$2"; }; \
     get "$SENTIMENT_MODEL_REPO" onnx/model_quantized.onnx /models/sentiment/onnx/model_quantized.onnx; \
     get "$SENTIMENT_MODEL_REPO" tokenizer.json /models/sentiment/tokenizer.json; \
     get "$SENTIMENT_MODEL_REPO" config.json /models/sentiment/config.json; \
+    get "$NER_MODEL_REPO" onnx/model_quantized.onnx /models/ner/onnx/model_quantized.onnx; \
+    get "$NER_MODEL_REPO" tokenizer.json /models/ner/tokenizer.json; \
+    get "$NER_MODEL_REPO" config.json /models/ner/config.json; \
     for pair in "emotion_id $EMOTION_ID_MODEL_REPO" "emotion_en $EMOTION_EN_MODEL_REPO"; do \
       set -- $pair; \
       for f in model.safetensors tokenizer.json config.json vocab.json merges.txt tokenizer_config.json special_tokens_map.json; do \
@@ -69,7 +79,10 @@ RUN set -e; /export/bin/python /export_emotion_onnx.py /raw/emotion_id /models/e
       '6ec7630763facc42817d19f5ffcf826feb6d1b2692143227cd388c79806aade4  emotion_id/model_quantized.onnx' \
       '4cae32a9b97d0215cbbf409b1996e541729405dfc13becf37fd3bd08b8ba8991  emotion_id/tokenizer.json' \
       '4cbb063047d0b314c6d8c592c697b5aaa4e1859174055f1be725b98b724b2178  emotion_en/model_quantized.onnx' \
-      '90e2336a1cdacffe5d4328ab323aa9e5c33889026e4e4881323bebdeeb0e179d  emotion_en/tokenizer.json' | sha256sum -c -
+      '90e2336a1cdacffe5d4328ab323aa9e5c33889026e4e4881323bebdeeb0e179d  emotion_en/tokenizer.json' \
+      '5b8956e8743f27e4010cde307907aa8d720f5c1013e3be4fec60fa93feab9e23  ner/onnx/model_quantized.onnx' \
+      '0a32aac97ad2d4a1fe0652d1db9cc8454f56bceec287808133c050a252c8046b  ner/tokenizer.json' \
+      '7a1d2b5d22e8b80da4b405f551746467396351ba153e38bdfda25786d10f0b4a  ner/config.json' | sha256sum -c -
 # ONNX Runtime, taken from the wheel that matches the `ort` crate's expectations (the crate loads it at run time).
 RUN mkdir -p /ort && cp "$(/export/bin/python -c 'import onnxruntime,os;d=os.path.join(os.path.dirname(onnxruntime.__file__),"capi");print([os.path.join(d,f) for f in os.listdir(d) if f.startswith("libonnxruntime.so.")][0])')" /ort/libonnxruntime.so
 
@@ -134,19 +147,20 @@ RUN curl -fsSL -o /usr/bin/kepubify \
     https://github.com/pgaskin/kepubify/releases/download/${KEPUBIFY_RELEASE}/kepubify-linux-64bit && \
     chmod +x /usr/bin/kepubify
 
-# Rust sentence-tone and emotion models; no Python runtime is present.
+# Rust sentence-tone, emotion and entity models; no Python runtime is present.
 COPY --from=models /ort/libonnxruntime.so /usr/local/lib/libonnxruntime.so
 COPY --from=models /models /app/calibre-web/assets/sentiment_model
 ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so
 # Calibre's PDF output renders through QtWebEngine, which refuses to start as root without this (docker exec as root).
 ENV QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox
-COPY --from=builder /usr/local/bin/taratsa_backend /usr/local/bin/taratsa_backend
+COPY --from=builder /usr/local/bin/taratsa_backend /usr/local/bin/ner_server /usr/local/bin/
 COPY rust/backend/assets/ /app/calibre-web/assets/
 
 # Rust backend owns the HTTP surface and binds on the container network; Caddy is the only ingress.
 ENV APP_DB_PATH=/config/app.db LISTEN=0.0.0.0:8084 \
     STATIC_DIR=/app/calibre-web/assets/static \
-    SENTIMENT_MODEL_ROOT=/app/calibre-web/assets/sentiment_model
+    SENTIMENT_MODEL_ROOT=/app/calibre-web/assets/sentiment_model \
+    NER_MODEL_ROOT=/app/calibre-web/assets/sentiment_model/ner
 COPY frontend/src/data/book-slugs.json /app/calibre-web/book-slugs.json
 
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh

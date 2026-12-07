@@ -189,7 +189,7 @@ pub(crate) fn analysis_directory(cache_directory: &Path) -> Result<PathBuf, Stri
 }
 
 /// Write `<name>` through a temporary file in the same directory, so a reader never sees half a file.
-fn write_atomically(directory: &Path, name: &str, content: &str) -> Result<(), String> {
+pub(crate) fn write_atomically(directory: &Path, name: &str, content: &str) -> Result<(), String> {
     let path = directory.join(name);
     let temporary = directory.join(format!(".{name}.{}.tmp", std::process::id()));
     fs::write(&temporary, content).map_err(|error| format!("{}: {error}", temporary.display()))?;

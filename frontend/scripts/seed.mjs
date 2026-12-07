@@ -246,7 +246,25 @@ async function loadSentenceTone() {
   return new Map(Object.entries(payload.books).map(([id, tone]) => [Number(id), tone]));
 }
 
-async function loadBooks(db, bookText, sentenceTone) {
+// Entity mentions are built independently of the corpus and may cover only part of the library.
+async function loadEntities() {
+  const source = readFileSync(join(ROOT, '..', 'rust', 'taratsa_text', 'src', 'constants.rs'), 'utf8');
+  const version = Number(source.match(/pub const ENTITY_VERSION: u32 = (\d+);/)?.[1]);
+  let payload;
+  try {
+    payload = JSON.parse(await readFile(join(OCR_CACHE_DIR, '..', 'analysis', 'entities.json'), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return new Map();
+    throw error;
+  }
+  if (payload.version !== version) {
+    console.warn(`[seed] entities.json is version ${payload.version}, expected ${version}; no entities`);
+    return new Map();
+  }
+  return new Map(Object.entries(payload.books).map(([id, entities]) => [Number(id), entities]));
+}
+
+async function loadBooks(db, bookText, sentenceTone, entities) {
   const stmt = db.prepare(`
     SELECT
       b.id            AS id,
@@ -434,11 +452,12 @@ async function loadBooks(db, bookText, sentenceTone) {
       ...summary,
       comment,
       data: formats.map(f => ({ format: f.format, size: f.size, name: f.name })),
-      ...((bookText.has(book.id) || sentenceTone.has(book.id))
+      ...((bookText.has(book.id) || sentenceTone.has(book.id) || entities.has(book.id))
         ? {
             text: {
               ...(bookText.get(book.id) ?? {}),
               ...(sentenceTone.has(book.id) ? { tone: sentenceTone.get(book.id) } : {}),
+              ...(entities.has(book.id) ? { entities: entities.get(book.id) } : {}),
             },
           }
         : {}),
@@ -470,7 +489,8 @@ async function main() {
   try {
     const bookText = await loadAnalysis('book_text.json', 'books', 'book pages get no text profile');
     const sentenceTone = await loadSentenceTone();
-    const index = await loadBooks(db, bookText, sentenceTone);
+    const entities = await loadEntities();
+    const index = await loadBooks(db, bookText, sentenceTone, entities);
     await writeJson('books.json', index);
     console.log(`[seed] wrote ${index.length} books`);
     const readyOcr = await loadReadyOcr(db);
