@@ -56,15 +56,24 @@ services:
   # sentences here; the gazetteer and the aggregation stay in the app. No published port: only the app reaches it,
   # like TurboOCR's model server.
   ner:
-    image: calibre-web:local
+    # Standalone NER image (Dockerfile.ner): ner_server + ONNX Runtime with the CUDA provider + indobert-ner-gold.
+    # GPU access is required for the speed this image was built for; ort falls back to CPU if CUDA cannot register.
+    image: pustaka-ner:gpu
     container_name: pustaka-ner
     entrypoint: ["/usr/local/bin/ner_server"]
     environment:
-      - NER_MODEL_ROOT=/app/calibre-web/assets/sentiment_model/ner
+      - NER_MODEL_ROOT=/models/ner
       - LISTEN=0.0.0.0:8085
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     networks:
       - caddy_net
-    mem_limit: 2g
+    mem_limit: 3g
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS --max-time 5 http://localhost:8085/healthz/live || exit 1"]

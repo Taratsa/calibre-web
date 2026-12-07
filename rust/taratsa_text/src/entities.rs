@@ -20,6 +20,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
+use ort::ep::CUDA;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
@@ -33,8 +34,10 @@ use crate::constants::{
 };
 use crate::onnx::{environment, softmax, threads};
 
-/// The model file inside the configured directory; the tokenizer and config sit beside it.
-const MODEL_FILE: &str = "onnx/model_quantized.onnx";
+/// The model file inside the configured directory; the tokenizer and config sit beside it. This is
+/// `treamyracle/indobert-ner-gold` exported to F32 ONNX by `docker/export_ner_onnx.py`, with `token_type_ids` as an
+/// input. It replaced the int8 `cahya` model (ENTITY_VERSION 4), after a PyTorch-vs-ONNX agreement check.
+const MODEL_FILE: &str = "onnx/model.onnx";
 /// BERT's `<pad>` and `<unk>` share the same index in this tokenizer (0); padding uses the pad id.
 const PAD_ID: u32 = 0;
 /// BERT's limit is 512; book sentences are short, and 256 keeps a batch small without cutting real names.
@@ -240,6 +243,8 @@ fn load() -> Result<Loaded, String> {
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|error| error.to_string())?
         .with_intra_threads(threads())
+        .map_err(|error| error.to_string())?
+        .with_execution_providers([CUDA::default().build()])
         .map_err(|error| error.to_string())?
         .commit_from_file(directory.join(MODEL_FILE))
         .map_err(|error| format!("{MODEL_FILE}: {error}"))?;

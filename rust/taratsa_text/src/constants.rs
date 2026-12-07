@@ -67,7 +67,7 @@ pub const EMOTION_MIN_SENTENCES: usize = 5;
 
 /// Version of the separate entity store (`analysis/entities.json`). Independent of `ANALYSIS_VERSION`: entity
 /// extraction is its own job and never invalidates the existing corpus files.
-pub const ENTITY_VERSION: u32 = 3;
+pub const ENTITY_VERSION: u32 = 4;
 /// Entity mentions per book: a deterministic sample of at most this many sentences is run through the NER model.
 /// Counts in `text.entities` are mentions in this sample, not whole-book counts. Measured in the deployed image:
 /// about 3-4 s per 120-sentence book on 4 threads, so the ~25.8k-book library is roughly a day for the explicit job.

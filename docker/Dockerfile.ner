@@ -1,0 +1,15 @@
+# pustaka-ner with GPU: ner_server (Rust, ort 2.0.0-rc.15, load-dynamic) + ONNX Runtime 1.32.0 with its CUDA provider,
+# the CUDA libraries the provider loads (names from ort's CUDA_DYLIBS), and indobert-ner-gold F32 ONNX.
+# Every staged file was checked against SHA256SUMS / cuda-SHA256SUMS before the build (see verify.log).
+FROM debian:trixie-slim
+COPY ner_server /usr/local/bin/ner_server
+COPY libonnxruntime.so libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so /usr/local/lib/
+COPY cuda/ /usr/local/cuda-libs/
+COPY models/ner /models/ner
+RUN chmod 755 /usr/local/bin/ner_server
+ENV LD_LIBRARY_PATH=/usr/local/cuda-libs:/usr/local/lib \
+    ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so \
+    NER_MODEL_ROOT=/models/ner \
+    LISTEN=0.0.0.0:8085
+EXPOSE 8085
+ENTRYPOINT ["/usr/local/bin/ner_server"]
