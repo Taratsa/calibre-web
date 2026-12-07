@@ -1273,4 +1273,17 @@ mod tests {
             assert_eq!(Sort::parse(sort.key()), sort, "the key round-trips");
         }
     }
+
+    #[test]
+    fn the_first_value_of_a_repeated_query_parameter_wins() {
+        let params = Params::parse(Some("sort=size_desc&q=&page=2&sort=newest&page=1"));
+        assert_eq!(sort_of(&params), Sort::SizeDesc);
+        assert_eq!(page_number(&params), 2);
+        assert_eq!(query_text(&params), "");
+        assert_eq!(
+            Params::parse(Some("q=rumah+adat")).get("q"),
+            Some("rumah adat")
+        );
+        assert_eq!(Params::parse(None).get("q"), None);
+    }
 }

@@ -1843,6 +1843,81 @@ async fn the_manager_shows_the_total_size_of_all_formats_and_sorts_by_it() {
         "the next click goes smallest first"
     );
 
+    // The page a click is made from also carries the CURRENT order in a hidden field, and htmx appends it after the
+    // URL: the click's own value comes first and must win (the deployed page sent sort=size_desc&...&sort=newest).
+    let inherited = call(
+        &f,
+        "GET",
+        "/admin/books/rows?sort=size_desc&q=&page=1&sort=newest",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(
+        order(&inherited.body),
+        vec![12, 10, 11],
+        "the URL's sort wins over the inherited hidden field"
+    );
+
+    // Two rows a page: largest-first takes the top of the WHOLE catalogue on page 1 and the next global rows on page
+    // 2, instead of reordering whatever page happened to be loaded.
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute("UPDATE settings SET config_books_per_page = 2", [])
+        .unwrap();
+    let first_page = call(
+        &f,
+        "GET",
+        "/admin/books/rows?sort=size_desc&q=&page=1&sort=newest",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert!(
+        first_page.body.contains("id=\"book-12\""),
+        "{}",
+        first_page.body
+    );
+    assert!(
+        first_page.body.contains("id=\"book-10\""),
+        "{}",
+        first_page.body
+    );
+    assert!(
+        !first_page.body.contains("id=\"book-11\""),
+        "{}",
+        first_page.body
+    );
+    let second_page = call(
+        &f,
+        "GET",
+        "/admin/books/rows?page=2&sort=size_desc&q=&page=1&sort=newest",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert!(
+        second_page.body.contains("id=\"book-11\""),
+        "{}",
+        second_page.body
+    );
+    assert!(
+        !second_page.body.contains("id=\"book-10\""),
+        "{}",
+        second_page.body
+    );
+    assert!(
+        second_page
+            .body
+            .contains("name=\"sort\" value=\"size_desc\""),
+        "{}",
+        second_page.body
+    );
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute("UPDATE settings SET config_books_per_page = 30", [])
+        .unwrap();
+
     let smallest = call(
         &f,
         "GET",
