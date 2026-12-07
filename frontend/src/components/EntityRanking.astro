@@ -1,0 +1,97 @@
+---
+import { getEntityIndex, getAllBooks } from '~/data';
+
+interface Props {
+  /** `id` of the section heading, referenced by `aria-labelledby`. */
+  headingId?: string;
+}
+const { headingId = 'home-entitas' } = Astro.props;
+
+const index = getEntityIndex();
+const totalBooks = getAllBooks().length;
+const number = new Intl.NumberFormat('id-ID');
+const columns = [
+  { key: 'person', title: 'Tokoh', rows: index.person },
+  { key: 'organization', title: 'Organisasi', rows: index.organization },
+  { key: 'location', title: 'Tempat', rows: index.location },
+] as const;
+const hasData = columns.some((column) => column.rows.length > 0);
+---
+
+{hasData && (
+  <section aria-labelledby={headingId} class="entities">
+    <div class="entities-head">
+      <h2 id={headingId}>Tokoh, organisasi, dan tempat</h2>
+    </div>
+    <p class="entities-note">
+      Nama yang dikenali model dalam contoh kalimat dari {number.format(index.books)} dari {number.format(totalBooks)} buku
+      yang sudah diproses. <strong>Sebutan</strong> adalah jumlah kemunculan dalam contoh itu (paling banyak 120 kalimat per
+      buku), bukan jumlah di seluruh teks; <strong>Buku</strong> adalah banyaknya buku yang memuat nama tersebut. Nama
+      muncul bila terdapat di sedikitnya dua buku, dan ejaan lama serta baru dihitung terpisah.
+    </p>
+    <div class="entities-grid">
+      {columns.map((column) => (
+        <div class="entities-col">
+          <h3>{column.title}</h3>
+          {column.rows.length === 0 ? (
+            <p class="entities-empty">Belum ada data.</p>
+          ) : (
+            <table>
+              <caption class="sr-only">{column.title} yang paling sering disebut</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Nama</th>
+                  <th scope="col" class="num">Sebutan</th>
+                  <th scope="col" class="num">Buku</th>
+                </tr>
+              </thead>
+              <tbody>
+                {column.rows.map(([name, mentions, books]) => (
+                  <tr>
+                    <th scope="row">{name}</th>
+                    <td class="num">{number.format(mentions)}</td>
+                    <td class="num">{number.format(books)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ))}
+    </div>
+  </section>
+)}
+
+<style>
+  .entities-head {
+    margin: 2rem 0 0.25rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .entities-head h2 { margin: 0; font-size: 1.1rem; }
+  .entities-note {
+    max-width: 52rem;
+    margin: 0.75rem 0 1rem;
+    font-size: 0.85rem;
+    color: var(--muted-strong);
+  }
+  .entities-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+    gap: 1.5rem;
+  }
+  .entities-col h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
+  .entities-col table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .entities-col th,
+  .entities-col td { padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border-subtle); text-align: left; }
+  .entities-col thead th {
+    font-size: 0.72rem;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-soft);
+  }
+  .entities-col tbody th { font-weight: 500; overflow-wrap: anywhere; }
+  .entities-col .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .entities-empty { margin: 0; color: var(--muted-strong); font-size: 0.9rem; }
+</style>

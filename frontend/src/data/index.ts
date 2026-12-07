@@ -1,4 +1,4 @@
-import type { BookSummary, BookDetail, Author, AuthorText, SeriesEntry, Publisher, Category, Language, RatingBucket } from './types';
+import type { BookSummary, BookDetail, Author, AuthorText, EntityIndex, SeriesEntry, Publisher, Category, Language, RatingBucket } from './types';
 
 import booksIndex from '~/data/books.json';
 import authorsIndex from '~/data/authors.json';
@@ -10,6 +10,7 @@ import ratingsIndex from '~/data/ratings.json';
 import shelvesIndex from '~/data/shelves.json';
 import popularIndex from '~/data/popular.json';
 import authorTextIndex from '~/data/author-text.json';
+import entityIndex from '~/data/entity-index.json';
 
 export function getAllBooks(): BookSummary[] {
   return booksIndex as BookSummary[];
@@ -39,6 +40,11 @@ export function authorText(authorId: number): AuthorText | null {
 
 export function getAllSeries(): SeriesEntry[] {
   return seriesIndex as SeriesEntry[];
+}
+
+/** Most mentioned people, organisations and places of the books the entity job has processed. */
+export function getEntityIndex(): EntityIndex {
+  return entityIndex as EntityIndex;
 }
 
 export function getAllPublishers(): Publisher[] {

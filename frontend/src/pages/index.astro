@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import EntityRanking from '~/components/EntityRanking.astro';
 import { getAllAuthors, getAllBooks, getAllCategories, getAllPublishers, getPopularBooks, paginate } from '~/data';
 
 const books = getAllBooks();
@@ -53,6 +54,8 @@ const formatCount = new Intl.NumberFormat('id-ID');
       <BookGrid books={items} level={3} />
     </div>
   </section>
+
+  <EntityRanking />
 </BaseLayout>
 
 <style>

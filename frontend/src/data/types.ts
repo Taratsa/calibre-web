@@ -107,6 +107,22 @@ export interface AuthorText {
   cloud: [string, number, number][];
 }
 
+/**
+ * Library-wide ranking of the names the entity job found (`entity-index.json`, built by `scripts/entity-index.mjs`).
+ * Rows are `[name, mentions, books]`: `mentions` sums each book's sampled count, so it ranks names and is not a count of
+ * occurrences in the texts; `books` is how many books list the name. `version` is the entity store's `ENTITY_VERSION`,
+ * i.e. which model the names came from.
+ */
+export interface EntityIndex {
+  /** Books the entity job has processed. */
+  books: number;
+  version: number | null;
+  built_at: string | null;
+  person: [string, number, number][];
+  organization: [string, number, number][];
+  location: [string, number, number][];
+}
+
 export interface SeriesEntry { id: number; name: string; sort: string | null }
 
 export interface Publisher { id: number; name: string; sort: string | null }

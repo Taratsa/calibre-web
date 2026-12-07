@@ -29,6 +29,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedClippings } from './seed-clippings.mjs';
+import { buildEntityIndex } from './entity-index.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -254,14 +255,18 @@ async function loadEntities() {
   try {
     payload = JSON.parse(await readFile(join(OCR_CACHE_DIR, '..', 'analysis', 'entities.json'), 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT') return new Map();
+    if (error.code === 'ENOENT') return { books: new Map(), version, builtAt: null };
     throw error;
   }
   if (payload.version !== version) {
     console.warn(`[seed] entities.json is version ${payload.version}, expected ${version}; no entities`);
-    return new Map();
+    return { books: new Map(), version, builtAt: null };
   }
-  return new Map(Object.entries(payload.books).map(([id, entities]) => [Number(id), entities]));
+  return {
+    books: new Map(Object.entries(payload.books).map(([id, entities]) => [Number(id), entities])),
+    version,
+    builtAt: payload.built_at ?? null,
+  };
 }
 
 async function loadBooks(db, bookText, sentenceTone, entities) {
@@ -489,10 +494,20 @@ async function main() {
   try {
     const bookText = await loadAnalysis('book_text.json', 'books', 'book pages get no text profile');
     const sentenceTone = await loadSentenceTone();
-    const entities = await loadEntities();
+    const entityStore = await loadEntities();
+    const entities = entityStore.books;
     const index = await loadBooks(db, bookText, sentenceTone, entities);
     await writeJson('books.json', index);
     console.log(`[seed] wrote ${index.length} books`);
+    // Homepage ranking of names. A store that is missing or of another version gives no new ranking, and the previous
+    // file stays (like ocr-ready.json): the section keeps showing the last good data until the job rebuilds the store.
+    if (entities.size > 0) {
+      const entityIndex = buildEntityIndex(entities, { version: entityStore.version, builtAt: entityStore.builtAt });
+      await writeJson('entity-index.json', entityIndex);
+      console.log(`[seed] wrote entity ranking from ${entities.size} books`);
+    } else {
+      console.warn('[seed] no matching entity store; kept the existing entity-index.json');
+    }
     const readyOcr = await loadReadyOcr(db);
     if (readyOcr) {
       await writeJson('ocr-ready.json', readyOcr);
