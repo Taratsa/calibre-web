@@ -1,0 +1,72 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import BookGrid from '~/components/BookGrid.astro';
+import { getAllBooks, getEntityPage } from '~/data';
+import { kindCategory } from '~/utils/entities';
+
+// One name's page under /entitas/<kind>/<slug>/: exactly the books whose sampled text the model found the name in,
+// most mentioned first. Server-rendered from entity-pages.json, so a name added by the next extraction needs no code.
+const { kind, slug } = Astro.params;
+const category = kind ? kindCategory(kind) : null;
+const entry = category && slug ? getEntityPage(category, slug) : null;
+if (!category || !entry) return new Response(null, { status: 404 });
+
+const PER_PAGE = 48;
+const pageParam = Number(Astro.url.searchParams.get('page') ?? '1');
+const totalPages = Math.max(1, Math.ceil(entry.books.length / PER_PAGE));
+const page = Number.isInteger(pageParam) && pageParam >= 1 && pageParam <= totalPages ? pageParam : 1;
+const slice = entry.books.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+
+const byId = new Map(getAllBooks().map((book) => [book.id, book]));
+const books = slice.map(([id]) => byId.get(id)).filter((book) => book !== undefined);
+const number = new Intl.NumberFormat('id-ID');
+const hits = new Map(entry.books);
+
+const label = { tokoh: 'Tokoh', organisasi: 'Organisasi', tempat: 'Tempat', peristiwa: 'Peristiwa', hukum: 'Hukum dan peraturan', tahun: 'Tahun' }[kind ?? ''] ?? 'Entitas';
+const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/${slug}/` : `/entitas/${kind}/${slug}/?page=${n}`);
+---
+
+<BaseLayout
+  title={`${entry.name} — ${label}`}
+  description={`Buku di Pustaka Taratsa yang menyebut ${entry.name}: ${number.format(entry.books.length)} buku.`}
+  noindex
+>
+  <p class="entity-kicker"><a href="/#home-entitas">{label}</a></p>
+  <h1 class="entity-name">{entry.name}</h1>
+  <p class="entity-note">
+    Model mengenali nama ini di <strong>{number.format(entry.books.length)} buku</strong>, dengan
+    {number.format(entry.mentions)} sebutan dalam contoh kalimatnya (paling banyak 120 kalimat per buku). Jumlahnya
+    berasal dari contoh itu, bukan seluruh teks, dan hanya buku yang sudah diproses yang tercantum.
+  </p>
+
+  {books.length === 0 ? (
+    <p>Buku untuk nama ini tidak ada di katalog saat ini.</p>
+  ) : (
+    <BookGrid books={books} level={2} />
+  )}
+
+  {totalPages > 1 && (
+    <nav class="entity-pager" aria-label="Halaman">
+      {page > 1 ? <a href={hrefFor(page - 1)} rel="prev">← Sebelumnya</a> : <span aria-disabled="true">← Sebelumnya</span>}
+      <span>Halaman {page} dari {totalPages}</span>
+      {page < totalPages ? <a href={hrefFor(page + 1)} rel="next">Berikutnya →</a> : <span aria-disabled="true">Berikutnya →</span>}
+    </nav>
+  )}
+</BaseLayout>
+
+<style>
+  .entity-kicker { margin: 0; font-size: 0.85rem; }
+  .entity-kicker a { color: var(--muted-strong); }
+  .entity-name { margin: 0.25rem 0 0.5rem; }
+  .entity-note { max-width: 46rem; margin: 0 0 1.25rem; color: var(--muted-strong); font-size: 0.9rem; }
+  .entity-pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+    font-size: 0.9rem;
+  }
+  .entity-pager span[aria-disabled='true'] { color: var(--muted-soft); }
+</style>

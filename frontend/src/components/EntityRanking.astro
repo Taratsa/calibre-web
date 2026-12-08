@@ -1,5 +1,7 @@
 ---
 import { getEntityIndex, getAllBooks } from '~/data';
+import { entityHref } from '~/utils/entities';
+import type { EntityRow } from '~/data/types';
 
 interface Props {
   /** `id` of the section heading, referenced by `aria-labelledby`. */
@@ -11,7 +13,7 @@ const index = getEntityIndex();
 const totalBooks = getAllBooks().length;
 const number = new Intl.NumberFormat('id-ID');
 // Years read best in order, not by mention count; every other list is already ranked by the seed.
-const byYear = (a: [string, number, number], b: [string, number, number]) => Number(a[0]) - Number(b[0]);
+const byYear = (a: EntityRow, b: EntityRow) => Number(a[0]) - Number(b[0]);
 const columns = [
   { key: 'person', title: 'Tokoh', rows: index.person },
   { key: 'organization', title: 'Organisasi', rows: index.organization },
@@ -34,6 +36,7 @@ const hasData = columns.length > 0;
       buku), bukan jumlah di seluruh teks; <strong>Buku</strong> adalah banyaknya buku yang memuat nama tersebut. Nama
       muncul bila terdapat di sedikitnya dua buku, dan ejaan lama serta baru dihitung terpisah. Daftar peristiwa, hukum
       dan tahun paling kasar: model kerap menandai kata umum, dan jenis itu belum diukur terhadap data berlabel.
+      Klik nama untuk melihat buku-buku yang menyebutnya.
     </p>
     <div class="entities-grid">
       {columns.map((column) => (
@@ -52,13 +55,16 @@ const hasData = columns.length > 0;
                 </tr>
               </thead>
               <tbody>
-                {column.rows.map(([name, mentions, books]) => (
+                {column.rows.map(([name, mentions, books, slug]) => {
+                  const href = entityHref(column.key, slug);
+                  return (
                   <tr>
-                    <th scope="row">{name}</th>
+                    <th scope="row">{href ? <a href={href}>{name}</a> : name}</th>
                     <td class="num">{number.format(mentions)}</td>
                     <td class="num">{number.format(books)}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}

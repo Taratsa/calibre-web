@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import BookLayout from '~/layouts/BookLayout.astro';
 import Cover from '~/components/Cover.astro';
 import BookGrid from '~/components/BookGrid.astro';
-import { getAllBooks, getAllCategories, formatBytes, getShelves } from '~/data';
+import { entityPath, getAllBooks, getAllCategories, formatBytes, getShelves } from '~/data';
 import type { BookDetail } from '~/data/types';
 import { authorPath } from '~/utils/author-url';
 import { escapeHtml } from '~/utils/authors';
@@ -381,7 +381,10 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
                   <div>
                     <h4>{group.label}</h4>
                     <ul class="book-text__rank">
-                      {group.entries.map(([name, count]) => <li><span>{name}</span><b>{countFormat.format(count)}</b></li>)}
+                      {group.entries.map(([name, count]) => {
+                        const href = entityPath(group.key, name);
+                        return <li><span>{href ? <a href={href}>{name}</a> : name}</span><b>{countFormat.format(count)}</b></li>;
+                      })}
                     </ul>
                   </div>
                 ))}

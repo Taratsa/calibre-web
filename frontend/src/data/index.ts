@@ -1,5 +1,5 @@
-import type { BookSummary, BookDetail, Author, AuthorText, EntityIndex, SeriesEntry, Publisher, Category, Language, RatingBucket } from './types';
-
+import type { BookSummary, BookDetail, Author, AuthorText, EntityIndex, EntityPage, SeriesEntry, Publisher, Category, Language, RatingBucket } from './types';
+import { kindPath } from '~/utils/entities';
 import booksIndex from '~/data/books.json';
 import authorsIndex from '~/data/authors.json';
 import seriesIndex from '~/data/series.json';
@@ -11,6 +11,7 @@ import shelvesIndex from '~/data/shelves.json';
 import popularIndex from '~/data/popular.json';
 import authorTextIndex from '~/data/author-text.json';
 import entityIndex from '~/data/entity-index.json';
+import entityPages from '~/data/entity-pages.json';
 
 export function getAllBooks(): BookSummary[] {
   return booksIndex as BookSummary[];
@@ -45,6 +46,30 @@ export function getAllSeries(): SeriesEntry[] {
 /** Most mentioned people, organisations and places of the books the entity job has processed. */
 export function getEntityIndex(): EntityIndex {
   return entityIndex as EntityIndex;
+}
+
+/** One name's page entry, or null when no such page exists (a name below the two-book threshold has none). */
+export function getEntityPage(category: string, slug: string): EntityPage | null {
+  return (entityPages as unknown as Record<string, EntityPage>)[`${category}/${slug}`] ?? null;
+}
+
+let entityByName: Map<string, string> | null = null;
+
+/**
+ * The path of a name's page, e.g. `/entitas/tokoh/sukarno/`, or null when the name has no page. Looked up by
+ * `<category>:<lower-case name>`, the same merge the seed applies, so a book page can link the names it lists.
+ */
+export function entityPath(category: string, name: string): string | null {
+  if (!entityByName) {
+    entityByName = new Map();
+    for (const [key, page] of Object.entries(entityPages as unknown as Record<string, EntityPage>)) {
+      entityByName.set(`${key.split('/')[0]}:${page.name.toLowerCase()}`, key);
+    }
+  }
+  const key = entityByName.get(`${category}:${name.trim().toLowerCase()}`);
+  if (!key) return null;
+  const [categoryKey, slug] = key.split('/');
+  return `/entitas/${kindPath(categoryKey)}/${slug}/`;
 }
 
 export function getAllPublishers(): Publisher[] {

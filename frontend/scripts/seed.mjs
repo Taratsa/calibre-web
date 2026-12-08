@@ -30,6 +30,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedClippings } from './seed-clippings.mjs';
 import { buildEntityIndex, storeIsUsable } from './entity-index.mjs';
+import { slugBase } from './slug.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -132,16 +133,6 @@ function cleanAuthorName(name) {
   return (name || '').replace(/\|/g, ', ').trim();
 }
 
-const SLUG_TRANSLITERATIONS = {
-  'ı': 'i', 'ł': 'l', 'đ': 'd', 'ð': 'd', 'þ': 'th', 'ß': 'ss',
-  'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'ħ': 'h', 'ŋ': 'n', 'ƒ': 'f', 'ə': 'e',
-};
-
-function slugBase(value) {
-  let normalized = value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  normalized = [...normalized].map(char => SLUG_TRANSLITERATIONS[char] || char).join('');
-  return normalized.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'book';
-}
 
 function buildSlugMap(allBooks, authorsByBook) {
   const maxBaseLength = 120;
@@ -509,11 +500,17 @@ async function main() {
     // Homepage ranking of names. A store that is missing or of another version gives no new ranking, and the previous
     // file stays (like ocr-ready.json): the section keeps showing the last good data until the job rebuilds the store.
     if (entities.size > 0) {
-      const entityIndex = buildEntityIndex(entities, { version: entityStore.version, builtAt: entityStore.builtAt });
+      const { index: entityIndex, pages: entityPages } = buildEntityIndex(entities, {
+        version: entityStore.version,
+        builtAt: entityStore.builtAt,
+      });
       await writeJson('entity-index.json', entityIndex);
-      console.log(`[seed] wrote entity ranking from ${entities.size} books`);
+      await writeJson('entity-pages.json', entityPages);
+      console.log(
+        `[seed] wrote entity ranking from ${entities.size} books (${Object.keys(entityPages).length} name pages)`,
+      );
     } else {
-      console.warn('[seed] no matching entity store; kept the existing entity-index.json');
+      console.warn('[seed] no matching entity store; kept the existing entity-index.json and entity-pages.json');
     }
     const readyOcr = await loadReadyOcr(db);
     if (readyOcr) {

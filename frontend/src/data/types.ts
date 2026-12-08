@@ -112,24 +112,35 @@ export interface AuthorText {
   cloud: [string, number, number][];
 }
 
+/** One homepage ranking row: `[name, mentions, books, slug]` (see `EntityIndex`). */
+export type EntityRow = [string, number, number, string];
+
 /**
  * Library-wide ranking of the names the entity job found (`entity-index.json`, built by `scripts/entity-index.mjs`).
- * Rows are `[name, mentions, books]`: `mentions` sums each book's sampled count, so it ranks names and is not a count of
- * occurrences in the texts; `books` is how many books list the name. `version` is the entity store's `ENTITY_VERSION`,
- * i.e. which model the names came from.
+ * `mentions` sums each book's sampled count, so it ranks names and is not a count of occurrences in the texts; `books`
+ * is how many books list the name; `slug` addresses the name's own page under `/entitas/`. `version` is the entity
+ * store's `ENTITY_VERSION`, i.e. which model the names came from.
  */
 export interface EntityIndex {
   /** Books the entity job has processed. */
   books: number;
   version: number | null;
   built_at: string | null;
-  person: [string, number, number][];
-  organization: [string, number, number][];
-  location: [string, number, number][];
-  event: [string, number, number][];
-  law: [string, number, number][];
+  person: EntityRow[];
+  organization: EntityRow[];
+  location: EntityRow[];
+  event: EntityRow[];
+  law: EntityRow[];
   /** Years rank in mention order like the rest, but the homepage lists them chronologically. */
-  year: [string, number, number][];
+  year: EntityRow[];
+}
+
+/** A name page's entry in `entity-pages.json`, keyed `<category>/<slug>` there. */
+export interface EntityPage {
+  name: string;
+  mentions: number;
+  /** `[book id, mentions in that book]`, most mentioned first. */
+  books: [number, number][];
 }
 
 export interface SeriesEntry { id: number; name: string; sort: string | null }
