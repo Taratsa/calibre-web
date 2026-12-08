@@ -21,9 +21,9 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use ort::ep::{ExecutionProviderDispatch, CUDA};
 #[cfg(feature = "tensorrt")]
 use ort::ep::TensorRT;
+use ort::ep::{CUDA, ExecutionProviderDispatch};
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
