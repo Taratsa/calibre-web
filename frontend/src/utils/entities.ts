@@ -24,3 +24,16 @@ export function kindCategory(kind: string): string | null {
   return Object.entries(ENTITY_KINDS).find(([, path]) => path === kind)?.[0] ?? null;
 }
 
+/** Display titles per URL segment, in the order the pages list them. */
+export const ENTITY_KIND_LABELS: Record<string, string> = {
+  tokoh: 'Tokoh',
+  organisasi: 'Organisasi',
+  tempat: 'Tempat',
+  peristiwa: 'Peristiwa',
+  hukum: 'Hukum dan peraturan',
+  tahun: 'Tahun',
+};
+
+/** The six kinds in display order. */
+export const ENTITY_KIND_ORDER = ['tokoh', 'organisasi', 'tempat', 'peristiwa', 'hukum', 'tahun'];
+

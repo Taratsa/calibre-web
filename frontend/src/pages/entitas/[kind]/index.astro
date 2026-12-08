@@ -1,0 +1,84 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { getEntityNames } from '~/data';
+import { ENTITY_KIND_LABELS, kindCategory } from '~/utils/entities';
+
+// Full, paginated list of one kind: every name with a page under /entitas/<jenis>/<slug>/, most mentioned first.
+// Years are listed chronologically; the other kinds by mentions (the order the seed ranks them in).
+const { kind } = Astro.params;
+const category = kind ? kindCategory(kind) : null;
+if (!kind || !category || !ENTITY_KIND_LABELS[kind]) return new Response(null, { status: 404 });
+
+const all = getEntityNames(category);
+if (all.length === 0) return new Response(null, { status: 404 });
+const rows = kind === 'tahun' ? [...all].sort((a, b) => Number(a.name) - Number(b.name)) : all;
+const label = ENTITY_KIND_LABELS[kind];
+
+const PER_PAGE = 100;
+const totalPages = Math.max(1, Math.ceil(rows.length / PER_PAGE));
+const requested = Number(Astro.url.searchParams.get('page') ?? '1');
+const page = Number.isInteger(requested) && requested >= 1 && requested <= totalPages ? requested : 1;
+const slice = rows.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+const number = new Intl.NumberFormat('id-ID');
+const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/` : `/entitas/${kind}/?page=${n}`);
+---
+
+<BaseLayout
+  title={`${label} — Entitas`}
+  description={`Daftar ${label.toLowerCase()} yang disebut dalam buku-buku Pustaka Taratsa.`}
+>
+  <p class="kind-kicker"><a href="/entitas/">Entitas</a> › {label}</p>
+  <h1>{label}</h1>
+  <p class="kind-note">
+    {number.format(rows.length)} nama, masing-masing menautkan ke buku-buku yang menyebutnya. Jumlah sebutan berasal dari
+    contoh kalimat (paling banyak 120 kalimat per buku), bukan seluruh teks.
+  </p>
+
+  <table class="kind-table">
+    <thead>
+      <tr>
+        <th scope="col">{kind === 'tahun' ? 'Tahun' : 'Nama'}</th>
+        <th scope="col" class="num">Sebutan</th>
+        <th scope="col" class="num">Buku</th>
+      </tr>
+    </thead>
+    <tbody>
+      {slice.map((row) => (
+        <tr>
+          <th scope="row"><a href={`/entitas/${kind}/${row.slug}/`}>{row.name}</a></th>
+          <td class="num">{number.format(row.mentions)}</td>
+          <td class="num">{number.format(row.books)}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+
+  {totalPages > 1 && (
+    <nav class="kind-pager" aria-label="Halaman">
+      {page > 1 ? <a href={hrefFor(page - 1)} rel="prev">← Sebelumnya</a> : <span aria-disabled="true">← Sebelumnya</span>}
+      <span>Halaman {page} dari {totalPages}</span>
+      {page < totalPages ? <a href={hrefFor(page + 1)} rel="next">Berikutnya →</a> : <span aria-disabled="true">Berikutnya →</span>}
+    </nav>
+  )}
+</BaseLayout>
+
+<style>
+  .kind-kicker { margin: 0; font-size: 0.85rem; color: var(--muted-strong); }
+  .kind-kicker a { color: var(--muted-strong); }
+  .kind-note { max-width: 46rem; margin: 0.5rem 0 1.25rem; font-size: 0.9rem; color: var(--muted-strong); }
+  .kind-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .kind-table th,
+  .kind-table td { padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--border-subtle); text-align: left; }
+  .kind-table thead th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-soft); }
+  .kind-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .kind-pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+    font-size: 0.9rem;
+  }
+  .kind-pager span[aria-disabled='true'] { color: var(--muted-soft); }
+</style>

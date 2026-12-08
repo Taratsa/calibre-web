@@ -72,6 +72,36 @@ export function entityPath(category: string, name: string): string | null {
   return `/entitas/${kindPath(categoryKey)}/${slug}/`;
 }
 
+/** One row of a browse list: enough to render a link and its counts. */
+export interface EntityNameEntry {
+  name: string;
+  mentions: number;
+  books: number;
+  slug: string;
+}
+
+let entityNamesByCategory: Map<string, EntityNameEntry[]> | null = null;
+
+/**
+ * Every name with a page in `category`, most mentioned first. Built once from `entity-pages.json`, which already holds
+ * every name (the ten-per-category cut applies to the homepage index only).
+ */
+export function getEntityNames(category: string): EntityNameEntry[] {
+  if (!entityNamesByCategory) {
+    entityNamesByCategory = new Map();
+    for (const [key, page] of Object.entries(entityPages as unknown as Record<string, EntityPage>)) {
+      const [categoryKey, slug] = key.split('/');
+      const list = entityNamesByCategory.get(categoryKey) ?? [];
+      list.push({ name: page.name, mentions: page.mentions, books: page.books.length, slug });
+      entityNamesByCategory.set(categoryKey, list);
+    }
+    for (const list of entityNamesByCategory.values()) {
+      list.sort((a, b) => b.mentions - a.mentions || a.name.localeCompare(b.name, 'id'));
+    }
+  }
+  return entityNamesByCategory.get(category) ?? [];
+}
+
 export function getAllPublishers(): Publisher[] {
   return publishersIndex as Publisher[];
 }
