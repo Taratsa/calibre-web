@@ -71,25 +71,6 @@ labels AND disgust/surprise ranked above chance on BRIGHTER. Otherwise keep the 
 **Time:** GPU fine-tune is minutes to an hour; on this CPU box it would have been about 4-7 hours, which is why it
 moved to the GPU machine. Integration here is about 40 minutes plus the pass restart.
 
-## Homepage entity ranking: where a name should link (undecided)
-
-**Status (2026-12-08):** the names in "Tokoh, organisasi, dan tempat" (`components/EntityRanking.astro`) are plain
-text. Two links are kept as candidates; **the owner decides later**, nothing is built for either.
-
-1. **Full-text phrase search**, `/search/text/?q="<name>"`. Searches inside every book, highlights the name and links to
-   the reader. Needs no new data, page or Caddy rule. Its numbers are far larger than the table's, because the table
-   only covers the books the entity job has processed (1,719 of 26,500 on 2026-12-08): Sukarno 102 books in the table
-   against ~1,683 in full-text, Munir 27 against ~439, PKI 97 against ~2,613 (full-text counts read off the results page's
-   "N buku", approximate). If chosen, add one sentence under the table saying the link searches the whole library.
-2. **Catalog search**, `/search/?q=<name>`. Closer to the table's numbers (Sukarno 168, Munir 33, PKI 531) but it only
-   matches titles, authors and tags, so for a person it mostly finds books with the name in the title, not books about them.
-
-A third idea, a page per name listing exactly the books the model found it in, was **not** kept: it needs book ids per
-name in the seed, new pages and sitemap entries, and would look incomplete until the v4 run covers the library.
-
-A spelling variant links to its own spelling under either option ("Djakarta" misses "Jakarta"), because the ranking does
-not fold old and new spelling.
-
 ## Related open items
 
 - **Sentence-tone pass is running** (started 2026-11-26 17:3x, about 22 hours at ~970 books/hour, tone version 5).

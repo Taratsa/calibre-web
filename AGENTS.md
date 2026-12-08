@@ -869,24 +869,34 @@ Two live search systems (plus the legacy advanced-search form):
   Change the rules/model -> bump `ENTITY_VERSION`, not `ANALYSIS_VERSION` (now 4: `indobert-ner-gold`; the data file is
   regenerated from the index's public lists, keeping only sane names >= 3 letters, <= 6 words, no OCR/unknown annotations).
   The v3 store written by `cahya` was copied to `analysis/entities.v3-cahya-2026-12-08.json` before the first v4 run.
-- **Homepage ranking "Tokoh, organisasi, tempat, peristiwa, dan hukum"** (2026-12-08, `components/EntityRanking.astro`,
-  below "Daftar Terbaru"): the ten most mentioned people, organisations, places, events, laws and years across the books
-  the entity job has processed. `seed.mjs` writes `src/data/entity-index.json` through `scripts/entity-index.mjs`
-  (`buildEntityIndex`, tested in `entity-index.test.mjs`): rows are `[name, mentions, books]`, where `mentions` SUMS each
-  book's sampled count (up to `ENTITY_SAMPLE` = 120 sentences per book), so it ranks names and is NOT a count of
-  occurrences in the texts, and `books` is how many books list the name. A name must be listed by at least
-  `ENTITY_MIN_BOOKS` (2) books, so one OCR-heavy book cannot top the library. Names merge ignoring case and padding
-  only: "Sukarno"/"Soekarno" and "Djakarta"/"Jakarta" stay separate rows (the Rust job already applies the gazetteer's
-  spelling per name). A column with no rows is not rendered, so a store written before `event`/`law`/`year` existed
-  (v3, `cahya`) shows the old three lists unchanged; the year table is sorted chronologically, not by mentions. The page
-  says the event, law and year lists are the roughest: a local probe (2,780 sentences from 160 books, `cahya`, confidence >= 0.55) found
+- **Homepage ranking "Tokoh, organisasi, tempat, peristiwa, dan hukum" and the name pages** (2026-12-08,
+  `components/EntityRanking.astro`, below "Daftar Terbaru"): the ten most mentioned people, organisations, places,
+  events, laws and years across the books the entity job has processed. `seed.mjs` writes `src/data/entity-index.json`
+  and `src/data/entity-pages.json` through `scripts/entity-index.mjs` (`buildEntityIndex`, tested in
+  `entity-index.test.mjs`); the shared `scripts/slug.mjs` is the one slug implementation (book and name URLs).
+  Index rows are `[name, mentions, books, slug]`: `mentions` SUMS each book's sampled count (up to `ENTITY_SAMPLE` = 120
+  sentences per book), so it ranks names and is NOT a count of occurrences in the texts; `books` is how many books list
+  the name. A name must be listed by at least `ENTITY_MIN_BOOKS` (2) books, so one OCR-heavy book cannot top the library
+  and every link from a book page has a target. Names merge ignoring case and padding only: "Sukarno"/"Soekarno" and
+  "Djakarta"/"Jakarta" stay separate rows (the Rust job already applies the gazetteer's spelling per name); the spelling
+  shown is the variant with the most mentions, a capitalised one winning a close call ("Revolusi Indonesia", never
+  "revolusi Indonesia" alone). Slugs are assigned per category in rank order, collisions get `-2`, `-3`.
+  A column with no rows is not rendered, so a store written before `event`/`law`/`year` existed (v3, `cahya`) shows
+  the old three lists unchanged; the year table is sorted chronologically, not by mentions. The page says the event,
+  law and year lists are the roughest: a local probe (2,780 sentences from 160 books, `cahya`, confidence >= 0.55) found
   EVT mixing events with places and book titles, LAW mostly bare article numbers, and DAT usable only as the year
-  inside a span; none of it is measured against labelled data. The seed rebuilds the file from a store of
-  `ENTITY_VERSION` or older (a missing store keeps the previous file, so the section never goes blank while the job runs).
-  The file carries `version`/`built_at`. **The data on the page right now is the v3 `cahya` store (1,719 of 26,500
-  books), built with `node scripts/entity-index.mjs <snapshot>`**; rerun the v5 job, then `./build-frontend.sh`, to
-  replace it. The page states that the counts come from a sample of the books processed
-  so far, not the whole library.
+  inside a span; none of it is measured against labelled data.
+- **Name pages (`/entitas/<jenis>/<slug>/`, 2026-12-08)**: `pages/entitas/[kind]/[slug].astro` renders one name from
+  `entity-pages.json` (`<category>/<slug>` -> `{name, mentions, books: [[book id, mentions], ...]}`): the books whose
+  sampled text the model found the name in, most mentioned first, 48 per page with `?page=N`. `jenis` is
+  `tokoh|organisasi|tempat|peristiwa|hukum|tahun` (`utils/entities.ts`); an unknown kind or name is a 404. Every
+  homepage name links there, and so does every book-page entity name that has a page (`entityPath()` in `src/data`,
+  looked up by lower-case name, which matches the seed's merge). The pages are `noindex,follow` and NOT in the sitemap:
+  11,750 of them exist (2026-12-08, 25,695-book store) and crawl budget/thin-page value has not been assessed; revisit
+  that decision after search performance for the linked pages is known. The pages file is ~1.9 MB and baked into the
+  image like the other snapshots; a reseed is required after each entity run.
+  The seed rebuilds both files from a store of `ENTITY_VERSION` or older (a missing store keeps the previous files, so
+  the section never goes blank while the job runs). The files carry `version`/`built_at`.
 - "Buku serupa" (book page, below the article, rendered with `BookGrid`): `profile.similar` = up to 10 `[book id, score]`
   from `CorpusBuilder._similar_books()`: cosine similarity of tf-idf vectors over each book's `BOOK_CANDIDATES` words
   (weight `(1 + ln count) x ln(books / books using the word)`; words in more than `SIMILAR_MAX_DOCUMENT_SHARE` of the
