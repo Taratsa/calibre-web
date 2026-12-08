@@ -3,6 +3,11 @@ name = "taratsa_text"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["tensorrt"]
+# TensorRT execution provider for the NER session; off only for builds without NVIDIA's runtime.
+tensorrt = ["ort/tensorrt"]
+
 [dependencies]
 text_html = { path = "../text_html" }
 caseless = "0.2.2"
