@@ -890,8 +890,10 @@ Two live search systems (plus the legacy advanced-search form):
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
   homepage ten), each linking to its name page, with "Semua N →" to the full list. `pages/entitas/[kind]/index.astro` is
   that full list, 100 names a page with `?page=N` (years chronological, the rest by mentions); an unknown kind is a 404.
-  The homepage section links "Lihat semua entitas →" and each column title to its kind page. `/entitas/` and the six
-  kind pages are indexable and in the sitemap; the individual name pages stay `noindex,follow` (see below).
+  The homepage section links "Lihat semua entitas →" and each column title to its kind page. The sidebar's Koleksi group
+  links `/entitas/` (after Bahasa). The Rak disclosure is CLOSED by default and opens only on a `/shelf/` page, so it cannot
+  hide the page the reader is on. `/entitas/` and the six kind pages are indexable and in the sitemap; the individual name
+  pages stay `noindex,follow` (see below).
 - **Name pages (`/entitas/<jenis>/<slug>/`, 2026-12-08)**: `pages/entitas/[kind]/[slug].astro` renders one name from
   `entity-pages.json` (`<category>/<slug>` -> `{name, mentions, books: [[book id, mentions], ...]}`): the books whose
   sampled text the model found the name in, most mentioned first, 48 per page with `?page=N`. `jenis` is

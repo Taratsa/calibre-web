@@ -50,6 +50,7 @@ const collectionNav: NavLink[] = [
   { href: '/publisher/', label: 'Penerbit', count: getAllPublishers().length },
   { href: '/category/', label: 'Kategori', count: getAllCategories().length },
   { href: '/language/', label: 'Bahasa', count: getAllLanguages().length },
+  { href: '/entitas/', label: 'Entitas' },
 ];
 const shelfNav: NavLink[] = getShelves().map((shelf) => ({
   href: `/shelf/${shelf.id}/`,
@@ -281,7 +282,7 @@ const moreNav: NavLink[] = [
         </nav>
         {shelfNav.length > 0 && (
           <nav class="side-section" aria-labelledby="side-rak">
-            <details open>
+            <details open={isActive('/shelf/')}>
               <summary class="side-label" id="side-rak">Rak</summary>
               <a class="side-link" href="/shelf/">Semua rak</a>
               {shelfNav.map((link) => (
