@@ -1,16 +1,25 @@
-# pustaka-ner with GPU: ner_server (Rust, ort 2.0.0-rc.15, load-dynamic) + ONNX Runtime 1.32.0 with its CUDA provider,
-# the CUDA libraries the provider loads (names from ort's CUDA_DYLIBS), and indobert-ner-gold as float16 ONNX (1.96x faster than
-# float32 on the RTX 4050; docker/fp16_ner_onnx.py builds it, IO stays int64 in / float32 out).
-# Every staged file was checked against SHA256SUMS / cuda-SHA256SUMS before the build (see verify.log).
+# pustaka-ner with GPU: ner_server (Rust, ort 2.0.0-rc.15, load-dynamic) + ONNX Runtime 1.32.0 with its
+# TensorRT and CUDA providers, the libraries those providers load, and indobert-ner-gold as float16 ONNX.
+#
+# The TensorRT provider is ~1.7x the CUDA provider's throughput on this model (676 vs 403 sentences/s in
+# ner_server's own path, same process), and its engine is shipped pre-built for sm89 so the first request
+# does not pay a ~75 s build. The entrypoint copies it to a writable directory because a driver or
+# TensorRT change invalidates an engine and it must be rebuildable; when TensorRT cannot be registered at
+# all, entities.rs falls back to CUDA.
 FROM debian:trixie-slim
 COPY ner_server /usr/local/bin/ner_server
-COPY libonnxruntime.so libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so /usr/local/lib/
-COPY cuda/ /usr/local/cuda-libs/
+COPY libonnxruntime.so libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so libonnxruntime_providers_tensorrt.so /usr/local/lib/
+COPY cuda/ /opt/ner/cuda/
+COPY cudnn/ /opt/ner/cudnn/
+COPY trt/ /opt/ner/trt/
+COPY trt-engines/ /opt/ner/trt-engines/
 COPY models/ner /models/ner
-RUN chmod 755 /usr/local/bin/ner_server
-ENV LD_LIBRARY_PATH=/usr/local/cuda-libs:/usr/local/lib \
+COPY ner-entrypoint.sh /usr/local/bin/ner-entrypoint.sh
+RUN chmod 755 /usr/local/bin/ner_server /usr/local/bin/ner-entrypoint.sh
+ENV LD_LIBRARY_PATH=/usr/local/lib:/opt/ner/cuda:/opt/ner/cudnn:/opt/ner/trt \
     ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so \
     NER_MODEL_ROOT=/models/ner \
+    NER_TRT_ENGINE_DIR=/var/tmp/ner-trt \
     LISTEN=0.0.0.0:8085
 EXPOSE 8085
-ENTRYPOINT ["/usr/local/bin/ner_server"]
+ENTRYPOINT ["/usr/local/bin/ner-entrypoint.sh"]
