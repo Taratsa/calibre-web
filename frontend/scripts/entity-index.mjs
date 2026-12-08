@@ -48,10 +48,11 @@ export function buildEntityIndex(
 ) {
   const index = { books: entities.size, version, built_at: builtAt };
   for (const category of CATEGORIES) {
-    /** @type {Map<string, {mentions: number, books: number, best: string, bestCount: number}>} */
+    /** @type {Map<string, {mentions: number, books: number, variants: Map<string, {mentions: number, books: number}>}>} */
     const names = new Map();
     for (const record of entities.values()) {
       const seen = new Set();
+      const seenVariants = new Set();
       for (const row of record?.[category] ?? []) {
         const name = String(row?.[0] ?? '').trim();
         const count = Number(row?.[1]);
@@ -59,7 +60,7 @@ export function buildEntityIndex(
         const key = name.toLowerCase();
         let total = names.get(key);
         if (!total) {
-          total = { mentions: 0, books: 0, best: name, bestCount: 0 };
+          total = { mentions: 0, books: 0, variants: new Map() };
           names.set(key, total);
         }
         total.mentions += count;
@@ -67,20 +68,39 @@ export function buildEntityIndex(
           seen.add(key);
           total.books += 1;
         }
-        // The spelling shown is the most mentioned one, so "KONTRAS" and "KontraS" do not depend on file order.
-        if (count > total.bestCount || (count === total.bestCount && name < total.best)) {
-          total.best = name;
-          total.bestCount = count;
+        const variant = total.variants.get(name) ?? { mentions: 0, books: 0 };
+        variant.mentions += count;
+        if (!seenVariants.has(name)) {
+          seenVariants.add(name);
+          variant.books += 1;
         }
+        total.variants.set(name, variant);
       }
     }
     index[category] = [...names.values()]
       .filter((total) => total.books >= minBooks)
+      .map((total) => ({ ...total, best: preferredDisplay(total.variants) }))
       .sort((a, b) => b.mentions - a.mentions || b.books - a.books || (a.best < b.best ? -1 : a.best > b.best ? 1 : 0))
       .slice(0, top)
       .map((total) => [total.best, total.mentions, total.books]);
   }
   return index;
+}
+
+/**
+ * The spelling to show for one merged name: the variant with the most mentions across the processed books, then a
+ * capitalised one (the model emits both "Revolusi Indonesia" and "revolusi Indonesia"; the lowercase form must not
+ * head a table), then more books, then alphabetical so the result never depends on file order.
+ */
+function preferredDisplay(variants) {
+  const capitalised = (name) => (/^\p{Lu}/u.test(name) ? 1 : 0);
+  return [...variants.entries()].sort(
+    (a, b) =>
+      b[1].mentions - a[1].mentions ||
+      capitalised(b[0]) - capitalised(a[0]) ||
+      b[1].books - a[1].books ||
+      (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0),
+  )[0][0];
 }
 
 async function main() {

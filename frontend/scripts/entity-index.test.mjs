@@ -77,6 +77,23 @@ describe('buildEntityIndex', () => {
     expect(index.year).toEqual([['1965', 5, 2]]);
     expect(index.person).toEqual([]);
   });
+
+  test('the shown spelling is the most mentioned one, and a capitalised one wins a close call', () => {
+    const close = buildEntityIndex(
+      new Map([
+        [1, book([], [], [], [['Revolusi Indonesia', 4]])],
+        [2, book([], [], [], [['revolusi Indonesia', 3]])],
+      ]),
+    );
+    expect(close.event).toEqual([['Revolusi Indonesia', 7, 2]]);
+    const lowerWins = buildEntityIndex(
+      new Map([
+        [1, book([], [], [], [['Revolusi Indonesia', 1]])],
+        [2, book([], [], [], [['revolusi Indonesia', 9]])],
+      ]),
+    );
+    expect(lowerWins.event).toEqual([['revolusi Indonesia', 10, 2]]);
+  });
 });
 
 describe('storeIsUsable', () => {

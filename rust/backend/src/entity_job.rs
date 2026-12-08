@@ -609,6 +609,38 @@ mod remote_tests {
     }
 
     #[test]
+    fn a_service_that_only_knows_the_three_original_categories_is_accepted() {
+        // Backward compatibility: a NER service built before `event`/`law`/`date` existed sends only these three
+        // categories, and the job then simply finds no event, law or year.
+        let body = r#"{"mentions":[[{"start":0,"end":8,"category":"person"},{"start":13,"end":17,"category":"organization"},{"start":22,"end":30,"category":"location"}]]}"#;
+        let (server, base) = serve(body);
+        let spans = Remote::at(base)
+            .spans(&["Soekarno dari PKI di Jakarta".to_string()])
+            .unwrap();
+        server.join().unwrap();
+        let categories: Vec<_> = spans[0].iter().map(|mention| mention.category).collect();
+        assert_eq!(
+            categories,
+            vec![
+                entities::Category::Person,
+                entities::Category::Organization,
+                entities::Category::Location
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_category_is_refused_rather_than_silently_dropped() {
+        // The other direction is NOT compatible: an app build that predates `event`/`law`/`date` rejects a newer
+        // service's spans, so rolling the app back while the remote service stays new breaks entity runs.
+        let body = r#"{"mentions":[[{"start":0,"end":4,"category":"quantity"}]]}"#;
+        let (server, base) = serve(body);
+        let error = Remote::at(base).spans(&["1000".to_string()]).unwrap_err();
+        server.join().unwrap();
+        assert!(error.contains("unknown category"), "{error}");
+    }
+
+    #[test]
     fn a_row_count_mismatch_is_an_error() {
         let (server, base) = serve(r#"{"mentions":[]}"#);
         let error = Remote::at(base)
