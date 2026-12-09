@@ -32,6 +32,7 @@ pub mod duplicate_index;
 pub mod duplicates_admin;
 pub mod duplicates_resolve;
 pub mod entity_job;
+pub mod entity_stats;
 pub mod epub_page;
 pub mod export;
 pub mod filename;

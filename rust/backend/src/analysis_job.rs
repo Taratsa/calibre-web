@@ -256,6 +256,10 @@ pub(crate) fn build_corpus(
         if let Value::Map(ocr) = crate::ocr_stats::summarize(cache_directory) {
             map.set("ocr", ocr);
         }
+        // Entity extraction is its own job; its log lives beside the store and is summarized the same way.
+        if let Value::Map(entities) = crate::entity_stats::summary(cache_directory) {
+            map.set("entities", entities);
+        }
         map
     });
     let files = [

@@ -19,6 +19,7 @@ use crate::analysis_job::{
     Entry, analysis_directory, authorize, cached_markup, json_response, load_entries,
     write_atomically,
 };
+use crate::entity_stats;
 use crate::jobs::{Ctx, Job, JobResult};
 use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::StatusCode;
@@ -31,6 +32,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use taratsa_text::constants::{ENTITY_VERSION, ENTITY_WRITE_EVERY};
 use taratsa_text::entities::{self, Counts};
 use taratsa_text::tone::timestamp_now;
@@ -216,7 +218,7 @@ impl Remote {
 
     /// Spans for `sentences` in the request order.
     pub fn spans(&self, sentences: &[String]) -> Result<Vec<Vec<entities::Mention>>, String> {
-        self.spans_many(&[sentences])
+        self.spans_many(&[sentences], &mut Vec::new())
             .pop()
             .unwrap_or_else(|| Ok(Vec::new()))
     }
@@ -228,6 +230,7 @@ impl Remote {
     pub fn spans_many(
         &self,
         books: &[&[String]],
+        timing: &mut Vec<(u64, i64)>,
     ) -> Vec<Result<Vec<Vec<entities::Mention>>, String>> {
         type Rows = Vec<Vec<entities::Mention>>;
         let tasks: Vec<(usize, Range<usize>)> = books
@@ -243,6 +246,11 @@ impl Remote {
         let failed = AtomicBool::new(false);
         let done: Mutex<Vec<Option<Result<Rows, String>>>> =
             Mutex::new((0..tasks.len()).map(|_| None).collect());
+        // Per book: requests sent and the span from the first request's start to the last answer (the statistic
+        // `entity_stats` records). The span covers the remote queue and the network, not GPU time.
+        let starts: Mutex<Vec<Option<Instant>>> = Mutex::new(vec![None; books.len()]);
+        let sent: Mutex<Vec<u64>> = Mutex::new(vec![0; books.len()]);
+        let finished: Mutex<Vec<Option<Instant>>> = Mutex::new(vec![None; books.len()]);
         std::thread::scope(|scope| {
             for _ in 0..REQUEST_WORKERS.min(tasks.len()) {
                 scope.spawn(|| {
@@ -252,7 +260,17 @@ impl Remote {
                             break;
                         }
                         let (book, range) = &tasks[at];
+                        starts
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[*book]
+                            .get_or_insert_with(Instant::now);
+                        sent.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[*book] += 1;
                         let outcome = self.request(&books[*book][range.clone()]);
+                        finished
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[*book] =
+                            Some(Instant::now());
                         if outcome.is_err() {
                             failed.store(true, Ordering::SeqCst);
                         }
@@ -262,11 +280,31 @@ impl Remote {
                 });
             }
         });
-        let mut results: Vec<Result<Rows, String>> = books.iter().map(|_| Ok(Vec::new())).collect();
-        let outcomes = done
+        let starts = starts
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for ((book, _), outcome) in tasks.iter().zip(outcomes) {
+        let sent = sent
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let finished = finished
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *timing = books
+            .iter()
+            .enumerate()
+            .map(|(book, _)| {
+                let span = match (starts[book], finished[book]) {
+                    (Some(start), Some(end)) => end.saturating_duration_since(start),
+                    _ => Duration::ZERO,
+                };
+                (sent[book], span.as_millis() as i64)
+            })
+            .collect();
+        let done = done
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut results: Vec<Result<Rows, String>> = books.iter().map(|_| Ok(Vec::new())).collect();
+        for ((book, _), outcome) in tasks.iter().zip(done) {
             let outcome =
                 outcome.unwrap_or_else(|| Err("not sent after an earlier failure".to_owned()));
             match (&mut results[*book], outcome) {
@@ -463,11 +501,36 @@ impl EntityExtraction {
                 Some(remote) => {
                     let books: Vec<&[String]> =
                         window.iter().map(|book| book.3.as_slice()).collect();
-                    remote.spans_many(&books)
+                    let mut timing = Vec::new();
+                    let results = remote.spans_many(&books, &mut timing);
+                    Some((results, timing))
                 }
-                None => window.iter().map(|book| entities::spans(&book.3)).collect(),
+                None => Some((
+                    window.iter().map(|book| entities::spans(&book.3)).collect(),
+                    Vec::new(),
+                )),
             };
-            for ((index, id, fingerprint, sentences), result) in window.iter().zip(results) {
+            let (results, timing) = results.expect("results gathered above");
+            for (at, ((index, id, fingerprint, sentences), result)) in
+                window.iter().zip(results).enumerate()
+            {
+                let (requests, wall_ms) = timing.get(at).copied().unwrap_or((0, 0));
+                let attempt = |outcome: entity_stats::Outcome, reason: Option<String>| {
+                    entity_stats::record(
+                        &self.cache_directory,
+                        &entity_stats::Attempt {
+                            at: timestamp_now(),
+                            book: *id,
+                            version: ENTITY_VERSION,
+                            outcome,
+                            sentences: sentences.len() as u64,
+                            chars: sentences.iter().map(|s| s.len() as u64).sum(),
+                            requests,
+                            wall_ms,
+                            reason,
+                        },
+                    );
+                };
                 match result {
                     Ok(mentions) => {
                         store.insert(
@@ -475,8 +538,13 @@ impl EntityExtraction {
                             &entities::summarize(sentences, &mentions),
                             fingerprint.clone(),
                         );
+                        attempt(entity_stats::Outcome::Done, None);
                     }
                     Err(error) => {
+                        attempt(
+                            entity_stats::Outcome::Failed,
+                            Some(error.chars().take(120).collect()),
+                        );
                         // Keep every book finished before the failing one; a retry resumes from here.
                         store.checkpoint()?;
                         self.next = *index;
@@ -830,7 +898,8 @@ mod remote_tests {
         let (base, sizes) = serve_counting();
         let book = sentences(600);
         let books: Vec<&[String]> = vec![&book];
-        let mut results = Remote::at(base).spans_many(&books);
+        let mut timing = Vec::new();
+        let mut results = Remote::at(base).spans_many(&books, &mut timing);
         let rows = results.remove(0).unwrap();
         assert_eq!(
             rows.len(),
@@ -851,7 +920,8 @@ mod remote_tests {
         let (base, _) = serve_counting();
         let (first, second, third) = (sentences(3), vec!["boom".to_owned()], sentences(2));
         let books: Vec<&[String]> = vec![&first, &second, &third];
-        let mut results = Remote::at(base).spans_many(&books);
+        let mut timing = Vec::new();
+        let mut results = Remote::at(base).spans_many(&books, &mut timing);
         assert_eq!(results.len(), 3);
         assert_eq!(results.remove(0).unwrap().len(), 3);
         assert!(results.remove(0).unwrap_err().contains("HTTP 500"));

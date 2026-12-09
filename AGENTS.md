@@ -907,6 +907,18 @@ Two live search systems (plus the legacy advanced-search form):
   run replaces it, but its counts and the new ones must never be mixed: the job starts over when the version differs, and its
   first checkpoint OVERWRITES `entities.json` with a v6 file that holds only the books done so far, so copy the v5 file aside first
   (`entities.v5-sampled-2026-12-09.json`) and do not reseed mid-run unless book pages losing their lists until the run ends is acceptable
+- **Entity extraction statistics (2026-12-09, written: deploy pending)**: like OCR, the job now logs one line per book it
+  actually read to `<OCR_CACHE_DIR>/../analysis/entity_attempts.jsonl`
+  (`{at, book, version, outcome, sentences, chars, requests, wall_ms[, reason]}`, `crate::entity_stats`); a book skipped
+  because its stored record is current is not logged. `wall_ms` is the caller's span from a book's first request to its last
+  answer (remote queue and network included), not GPU time. `analysis_job::build_corpus` attaches a summary as the `entities`
+  object of `corpus.json` beside `ocr`: books, failed, sentences, million_chars, requests, per-book means,
+  book_seconds_median/p90, busy_hours (sum of per-book spans, which on the parallel run exceeds the elapsed time, so it is NOT
+  server time the way `ocr.busy_hours` is), sentences_per_second (sentences over that sum), failure causes (server unreachable /
+  refused / unreadable / other) and a per-day series `[day, books, sentences, busy_hours]`. GPU utilisation on the NER host is not
+  observable from this process and is deliberately not estimated. An `entities` key is absent until a run logs something; the
+  panel is not built yet.
+
 - **Entity directory (`/entitas/`, 2026-12-08)**: `pages/entitas/index.astro` lists the top 20 of each of the six kinds
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
   homepage ten), each linking to its name page, with "Semua N →" to the full list. `pages/entitas/[kind]/index.astro` is
