@@ -375,7 +375,7 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
           {entityGroups.length > 0 && (
             <div>
               <h3>Entitas dalam teks</h3>
-              <p class="book-text__note">Dikenali secara otomatis dari contoh hingga 120 kalimat, bukan seluruh buku. Nama dan jumlahnya dapat keliru.</p>
+              <p class="book-text__note">Dikenali secara otomatis dari seluruh teks buku. Nama dan jumlahnya dapat keliru, terutama bila hasil OCR kurang baik.</p>
               <div class="book-text__lists">
                 {entityGroups.map(group => (
                   <div>

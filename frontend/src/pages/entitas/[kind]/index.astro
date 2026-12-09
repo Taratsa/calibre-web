@@ -30,8 +30,8 @@ const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/` : `/entitas/${kind
   <p class="kind-kicker"><a href="/entitas/">Entitas</a> › {label}</p>
   <h1>{label}</h1>
   <p class="kind-note">
-    {number.format(rows.length)} nama, masing-masing menautkan ke buku-buku yang menyebutnya. Jumlah sebutan berasal dari
-    contoh kalimat (paling banyak 120 kalimat per buku), bukan seluruh teks.
+    {number.format(rows.length)} nama, masing-masing menautkan ke buku-buku yang menyebutnya. Jumlah sebutan adalah
+    kemunculan di seluruh teks buku yang sudah diproses.
   </p>
 
   <table class="kind-table">

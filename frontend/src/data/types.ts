@@ -117,7 +117,7 @@ export type EntityRow = [string, number, number, string];
 
 /**
  * Library-wide ranking of the names the entity job found (`entity-index.json`, built by `scripts/entity-index.mjs`).
- * `mentions` sums each book's sampled count, so it ranks names and is not a count of occurrences in the texts; `books`
+ * `mentions` sums each book's count (the whole text, as the model read it); `books`
  * is how many books list the name; `slug` addresses the name's own page under `/entitas/`. `version` is the entity
  * store's `ENTITY_VERSION`, i.e. which model the names came from.
  */

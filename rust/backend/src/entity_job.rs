@@ -1,7 +1,7 @@
 //! Explicit, resumable entity extraction for the Rust queue: `POST /entities/run` and the job behind it.
 //!
-//! This is deliberately separate from the corpus rebuild. NER is far slower than token counting (about 9-11 s per
-//! 120-sentence book on the dev host), so running it inside `analysis_job` would make every OCR-triggered corpus rebuild
+//! This is deliberately separate from the corpus rebuild. NER is far slower than token counting (the whole text of a
+//! book goes through the model, at about 700 sentences/s on the remote GPU service), so running it inside `analysis_job` would make every OCR-triggered corpus rebuild
 //! take a day and would bump `ANALYSIS_VERSION`, hiding the existing corpus until it finished. Instead this job writes
 //! its own store, `<OCR_CACHE_DIR>/../analysis/entities.json`:
 //!
@@ -27,9 +27,11 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::ErrorKind;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use taratsa_text::constants::{ENTITY_SAMPLE, ENTITY_VERSION, ENTITY_WRITE_EVERY};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use taratsa_text::constants::{ENTITY_VERSION, ENTITY_WRITE_EVERY};
 use taratsa_text::entities::{self, Counts};
 use taratsa_text::tone::timestamp_now;
 
@@ -147,6 +149,36 @@ fn source_fingerprint(markup: &str) -> String {
     hex::encode(Sha256::digest(markup.as_bytes()))
 }
 
+/// The service refuses more than 256 sentences or 1 MB per request (`ner_http.rs`); a book is cut into requests of at
+/// most this many sentences and [`REQUEST_BYTES`] of text.
+const REQUEST_SENTENCES: usize = 256;
+const REQUEST_BYTES: usize = 900_000;
+/// Requests in flight. Measured against the GPU service: 1 request 264 sentences/s, 4 701, 8 772, 12 775.
+const REQUEST_WORKERS: usize = 8;
+/// A batch of books is gathered until it holds this many books or sentences, then sent together.
+const WINDOW_BOOKS: usize = 16;
+const WINDOW_SENTENCES: usize = 4096;
+
+/// The index ranges of `sentences` that go into one request each, in order.
+fn chunk_ranges(sentences: &[String]) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let (mut start, mut bytes) = (0usize, 0usize);
+    for (index, sentence) in sentences.iter().enumerate() {
+        if index > start
+            && (index - start == REQUEST_SENTENCES || bytes + sentence.len() > REQUEST_BYTES)
+        {
+            ranges.push(start..index);
+            start = index;
+            bytes = 0;
+        }
+        bytes += sentence.len();
+    }
+    if start < sentences.len() {
+        ranges.push(start..sentences.len());
+    }
+    ranges
+}
+
 /// HTTP client for the remote NER service (`NER_URL`, `POST /v1/ner`). The service returns raw model spans; the
 /// gazetteer and the aggregation stay here, so the service can run any model with the same contract.
 pub struct Remote {
@@ -184,6 +216,70 @@ impl Remote {
 
     /// Spans for `sentences` in the request order.
     pub fn spans(&self, sentences: &[String]) -> Result<Vec<Vec<entities::Mention>>, String> {
+        self.spans_many(&[sentences])
+            .pop()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    /// Spans for every sentence of several books, one result per book. Each book is cut into requests the service
+    /// accepts ([`chunk_ranges`]) and all requests of the batch are sent by [`REQUEST_WORKERS`] threads, so a long book
+    /// keeps the GPU busy and a run of short books is not paid for one round trip at a time. A failed request fails
+    /// its book (and stops new requests); the books before it in the batch keep their results.
+    pub fn spans_many(
+        &self,
+        books: &[&[String]],
+    ) -> Vec<Result<Vec<Vec<entities::Mention>>, String>> {
+        type Rows = Vec<Vec<entities::Mention>>;
+        let tasks: Vec<(usize, Range<usize>)> = books
+            .iter()
+            .enumerate()
+            .flat_map(|(book, sentences)| {
+                chunk_ranges(sentences)
+                    .into_iter()
+                    .map(move |range| (book, range))
+            })
+            .collect();
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let done: Mutex<Vec<Option<Result<Rows, String>>>> =
+            Mutex::new((0..tasks.len()).map(|_| None).collect());
+        std::thread::scope(|scope| {
+            for _ in 0..REQUEST_WORKERS.min(tasks.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let at = next.fetch_add(1, Ordering::SeqCst);
+                        if at >= tasks.len() || failed.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let (book, range) = &tasks[at];
+                        let outcome = self.request(&books[*book][range.clone()]);
+                        if outcome.is_err() {
+                            failed.store(true, Ordering::SeqCst);
+                        }
+                        done.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[at] = Some(outcome);
+                    }
+                });
+            }
+        });
+        let mut results: Vec<Result<Rows, String>> = books.iter().map(|_| Ok(Vec::new())).collect();
+        let outcomes = done
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for ((book, _), outcome) in tasks.iter().zip(outcomes) {
+            let outcome =
+                outcome.unwrap_or_else(|| Err("not sent after an earlier failure".to_owned()));
+            match (&mut results[*book], outcome) {
+                (Ok(all), Ok(rows)) => all.extend(rows),
+                (slot @ Ok(_), Err(error)) => *slot = Err(error),
+                (Err(_), _) => {}
+            }
+        }
+        results
+    }
+
+    /// One `POST /v1/ner` for at most [`REQUEST_SENTENCES`] sentences.
+    fn request(&self, sentences: &[String]) -> Result<Vec<Vec<entities::Mention>>, String> {
         if sentences.is_empty() {
             return Ok(Vec::new());
         }
@@ -347,33 +443,51 @@ impl EntityExtraction {
                 ctx.message(format!("Paused at {} of {total} books", self.next));
                 return Ok(Step::Paused);
             }
-            let entry = &self.entries.as_ref().expect("entries loaded")[self.next];
-            if let Some(markup) = cached_markup(&self.book_path, &self.cache_directory, entry) {
-                let fingerprint = source_fingerprint(&markup);
-                if !(skip_stored && store.fresh(entry.id, &fingerprint)) {
-                    let sentences = entities::sample_sentences(&markup, entry.id, ENTITY_SAMPLE);
-                    let mentions = match &self.remote {
-                        Some(remote) => remote.spans(&sentences),
-                        None => entities::spans(&sentences),
+            // Gather the next books that need work. Books already stored for this exact text are passed over.
+            let mut window: Vec<(usize, i64, String, Vec<String>)> = Vec::new();
+            let mut queued = 0usize;
+            let mut scanned = self.next;
+            while scanned < total && window.len() < WINDOW_BOOKS && queued < WINDOW_SENTENCES {
+                let entry = &self.entries.as_ref().expect("entries loaded")[scanned];
+                if let Some(markup) = cached_markup(&self.book_path, &self.cache_directory, entry) {
+                    let fingerprint = source_fingerprint(&markup);
+                    if !(skip_stored && store.fresh(entry.id, &fingerprint)) {
+                        let sentences = entities::book_sentences(&markup);
+                        queued += sentences.len();
+                        window.push((scanned, entry.id, fingerprint, sentences));
                     }
-                    .map_err(|error| {
+                }
+                scanned += 1;
+            }
+            let results = match &self.remote {
+                Some(remote) => {
+                    let books: Vec<&[String]> =
+                        window.iter().map(|book| book.3.as_slice()).collect();
+                    remote.spans_many(&books)
+                }
+                None => window.iter().map(|book| entities::spans(&book.3)).collect(),
+            };
+            for ((index, id, fingerprint, sentences), result) in window.iter().zip(results) {
+                match result {
+                    Ok(mentions) => {
+                        store.insert(
+                            *id,
+                            &entities::summarize(sentences, &mentions),
+                            fingerprint.clone(),
+                        );
+                    }
+                    Err(error) => {
                         // Keep every book finished before the failing one; a retry resumes from here.
-                        format!("entities for book {}: {error}", entry.id)
-                    });
-                    let counts = match mentions {
-                        Ok(mentions) => entities::summarize(&sentences, &mentions),
-                        Err(error) => {
-                            store.checkpoint()?;
-                            return Err(error);
-                        }
-                    };
-                    store.insert(entry.id, &counts, fingerprint);
-                    if store.dirty >= ENTITY_WRITE_EVERY {
                         store.checkpoint()?;
+                        self.next = *index;
+                        return Err(format!("entities for book {id}: {error}"));
                     }
                 }
             }
-            self.next += 1;
+            if store.dirty >= ENTITY_WRITE_EVERY {
+                store.checkpoint()?;
+            }
+            self.next = scanned;
             ctx.progress(self.next as f64 / total.max(1) as f64);
             ctx.message(format!(
                 "Extracting entity mentions: {} of {total} books",
@@ -648,5 +762,119 @@ mod remote_tests {
             .unwrap_err();
         server.join().unwrap();
         assert!(error.contains("mention rows"), "{error}");
+    }
+
+    /// A service that answers every connection (one thread each) with one empty mention row per sentence, records the
+    /// size of each request and fails the request whose first sentence is "boom".
+    fn serve_counting() -> (String, Arc<Mutex<Vec<usize>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let sizes: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = sizes.clone();
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let seen = seen.clone();
+                std::thread::spawn(move || {
+                    let mut data = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    let (head_end, length) = loop {
+                        let n = socket.read(&mut chunk).unwrap();
+                        data.extend_from_slice(&chunk[..n]);
+                        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&data[..at]).to_ascii_lowercase();
+                            let length = head
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length: "))
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                                .unwrap();
+                            break (at + 4, length);
+                        }
+                    };
+                    while data.len() < head_end + length {
+                        let n = socket.read(&mut chunk).unwrap();
+                        data.extend_from_slice(&chunk[..n]);
+                    }
+                    let request: Value = serde_json::from_slice(&data[head_end..]).unwrap();
+                    let sentences = request["sentences"].as_array().unwrap();
+                    seen.lock().unwrap().push(sentences.len());
+                    let (status, body) = if sentences[0] == "boom" {
+                        ("500 Internal Server Error", "{}".to_owned())
+                    } else {
+                        let rows = vec![
+                            json!([{"start": 0, "end": 3, "category": "person"}]);
+                            sentences.len()
+                        ];
+                        ("200 OK", json!({"mentions": rows}).to_string())
+                    };
+                    write!(
+                        socket,
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        (format!("http://{address}"), sizes)
+    }
+
+    fn sentences(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("Soekarno {index}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_long_book_is_cut_into_requests_the_service_accepts_and_every_sentence_comes_back() {
+        let (base, sizes) = serve_counting();
+        let book = sentences(600);
+        let books: Vec<&[String]> = vec![&book];
+        let mut results = Remote::at(base).spans_many(&books);
+        let rows = results.remove(0).unwrap();
+        assert_eq!(
+            rows.len(),
+            600,
+            "one row per sentence, none dropped or repeated"
+        );
+        let mut sizes = sizes.lock().unwrap().clone();
+        sizes.sort_unstable();
+        assert_eq!(
+            sizes,
+            vec![88, 256, 256],
+            "600 sentences in 256-sentence requests"
+        );
+    }
+
+    #[test]
+    fn books_in_one_batch_keep_their_own_rows_and_one_failing_book_spares_the_earlier_ones() {
+        let (base, _) = serve_counting();
+        let (first, second, third) = (sentences(3), vec!["boom".to_owned()], sentences(2));
+        let books: Vec<&[String]> = vec![&first, &second, &third];
+        let mut results = Remote::at(base).spans_many(&books);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results.remove(0).unwrap().len(), 3);
+        assert!(results.remove(0).unwrap_err().contains("HTTP 500"));
+        // The third book is after the failure: it either finished or was not sent, never silently wrong.
+        match results.remove(0) {
+            Ok(rows) => assert_eq!(rows.len(), 2),
+            Err(error) => assert!(
+                error.contains("not sent") || error.contains("HTTP"),
+                "{error}"
+            ),
+        }
+    }
+
+    #[test]
+    fn chunk_ranges_respect_the_sentence_and_byte_limits() {
+        assert!(chunk_ranges(&[]).is_empty());
+        assert_eq!(chunk_ranges(&sentences(256)), vec![0..256]);
+        assert_eq!(chunk_ranges(&sentences(257)), vec![0..256, 256..257]);
+        let heavy: Vec<String> = (0..5).map(|_| "x".repeat(400_000)).collect();
+        let ranges = chunk_ranges(&heavy);
+        assert_eq!(ranges, vec![0..2, 2..4, 4..5], "900 kB per request at most");
+        for range in chunk_ranges(&sentences(1000)) {
+            assert!(range.len() <= REQUEST_SENTENCES);
+        }
     }
 }

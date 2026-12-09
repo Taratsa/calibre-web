@@ -829,15 +829,19 @@ Two live search systems (plus the legacy advanced-search form):
   books and on pause/cancel/error, so a re-OCR is picked up and a re-triggered run continues. Model
   `cahya/bert-base-indonesian-NER` (MIT, 19 Indonesian NER Grit tags) via the int8 ONNX conversion pinned in the
   Dockerfile `models` stage (`hathappend/...` artifacts by SHA-256, 110 MB; `NER_MODEL_ROOT`, default
-  `<SENTIMENT_MODEL_ROOT>/ner`) and ONNX Runtime. A deterministic sample of at most `ENTITY_SAMPLE` (120) sentences of
-  40-600 chars per book is classified; `PER` -> `person`, `GPE`/`LOC`/`FAC` -> `location`, `ORG`/`NOR` ->
+  `<SENTIMENT_MODEL_ROOT>/ner`) and ONNX Runtime. EVERY sentence of 40-600 chars of the book goes through the model (version 6,
+  2026-12-09; versions 1-5 read a deterministic sample of 120, which left a long book's lists to a ~10% slice and missed
+  names a book mentions once or twice; a book over 120 such sentences is 36% of the library, p90 about 1,100, the longest
+  tens of thousands). Pieces under 40 chars (page references, running heads, bibliography fragments, ~10% of the
+  characters) and over 600 (~1.5%) are not read; `PER` -> `person`, `GPE`/`LOC`/`FAC` -> `location`, `ORG`/`NOR` ->
   `organization`, other tags dropped. Names keep OCR/case surface form; case/whitespace variants merge,
   all-lowercase spans and generic nouns (`pemerintah`, `polisi`, ...) are dropped. Arrays are `[display_name,
-  sampled_mention_count]`, sorted by count then name, at most `ENTITY_MAX_NAMES` (10) per category, names from
-  `ENTITY_MIN_MENTIONS` (2) mentions; counts are sampled mentions, not whole-book counts. A missing model fails this
+  mention_count]`, sorted by count then name, at most `ENTITY_MAX_NAMES` (10) per category, names from
+  `ENTITY_MIN_MENTIONS` (2) mentions; counts are mentions in the book's text as the model read it (`ENTITY_VERSION` 6;
+  an older store's counts are sampled and not comparable with these). A missing model fails this
   explicit job with a clear error and cannot affect the corpus. Measured on real cached Indonesian books in the Rust
   pipeline: 3-4 s per 120-sentence book on 4 threads in the deployed image (host bench ~1.7 s), so the ~25.8k-book
-  library is roughly a day for the explicit job. A built-in gazetteer of 11,863 names from the Pustaka Langka index
+  library was roughly a day for the explicit job with the local CPU model and a 120-sentence sample. A built-in gazetteer of 11,863 names from the Pustaka Langka index
   (`https://langka.logosid.app`, people/organisations/places; the site's Content-Signal is `use=reference, ai-train=no`,
   so it is used only to match and type names, never for training) is embedded as
   `rust/taratsa_text/src/entities_gazetteer.tsv`: a known name is typed and spelled by the reference and a known
@@ -874,8 +878,9 @@ Two live search systems (plus the legacy advanced-search form):
   events, laws and years across the books the entity job has processed. `seed.mjs` writes `src/data/entity-index.json`
   and `src/data/entity-pages.json` through `scripts/entity-index.mjs` (`buildEntityIndex`, tested in
   `entity-index.test.mjs`); the shared `scripts/slug.mjs` is the one slug implementation (book and name URLs).
-  Index rows are `[name, mentions, books, slug]`: `mentions` SUMS each book's sampled count (up to `ENTITY_SAMPLE` = 120
-  sentences per book), so it ranks names and is NOT a count of occurrences in the texts; `books` is how many books list
+  Index rows are `[name, mentions, books, slug]`: `mentions` SUMS each book's count (whole text as the model read it, from
+  `ENTITY_VERSION` 6; a store of version 1-5 holds sampled counts), so it is not a plain string count (OCR damage, old and new
+  spellings); `books` is how many books list
   the name. A name must be listed by at least `ENTITY_MIN_BOOKS` (2) books, so one OCR-heavy book cannot top the library
   and every link from a book page has a target. Names merge ignoring case and padding only: "Sukarno"/"Soekarno" and
   "Djakarta"/"Jakarta" stay separate rows (the Rust job already applies the gazetteer's spelling per name); the spelling
@@ -886,6 +891,22 @@ Two live search systems (plus the legacy advanced-search form):
   law and year lists are the roughest: a local probe (2,780 sentences from 160 books, `cahya`, confidence >= 0.55) found
   EVT mixing events with places and book titles, LAW mostly bare article numbers, and DAT usable only as the year
   inside a span; none of it is measured against labelled data.
+- **Whole-text entity extraction (2026-12-09, `ENTITY_VERSION` 6, written: run pending approval)**: `entities::book_sentences()`
+  returns every 40-600-character sentence in text order (the sampler and `ENTITY_SAMPLE` are gone). The job
+  (`entity_job.rs`) gathers up to `WINDOW_BOOKS` (16) books or `WINDOW_SENTENCES` (4,096) sentences, and
+  `Remote::spans_many` cuts each book into requests of at most 256 sentences and 900 kB (the service refuses more:
+  `ner_http.rs` `MAX_SENTENCES`/`MAX_BYTES`) and sends them on `REQUEST_WORKERS` (8) threads; results are put back per book
+  in request order, a failed request fails its book and stops new requests, the books before it in the window are stored and the
+  run resumes at the failed one. Measured against `100.73.167.16:8085` on 2026-12-09: 1 request in flight 264
+  sentences/s, 4 -> 701, 8 -> 772, 12 -> 775 (the GPU saturates near 8; a 20-sentence request costs ~430 ms, which is why a
+  one-request-per-book loop was slow for short books). Three long real books ran through the Rust path (one book at a time,
+  its own requests on the 8 threads) at 497-748 sentences/s (15,601 / 11,191 / 21,456 sentences in 31 / 19 / 29 s) and their lists changed
+  from 1-6 sampled mentions to hundreds (book 6978: Nahdlatul Ulama 618, Wahid Hasyim 199). The library is ~10.3M
+  sentences (estimated from 400 books: mean 400 a book, 6.7x the sampled 1.5M), so the full run is about 4-6 h at ~700
+  sentences/s; it was NOT run when this was written. A store of version 5 stays readable by the seed (`storeIsUsable`) until the new
+  run replaces it, but its counts and the new ones must never be mixed: the job starts over when the version differs, and its
+  first checkpoint OVERWRITES `entities.json` with a v6 file that holds only the books done so far, so copy the v5 file aside first
+  (`entities.v5-sampled-2026-12-09.json`) and do not reseed mid-run unless book pages losing their lists until the run ends is acceptable
 - **Entity directory (`/entitas/`, 2026-12-08)**: `pages/entitas/index.astro` lists the top 20 of each of the six kinds
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
   homepage ten), each linking to its name page, with "Semua N →" to the full list. `pages/entitas/[kind]/index.astro` is

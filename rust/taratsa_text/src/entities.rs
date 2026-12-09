@@ -16,8 +16,6 @@
 //! `libonnxruntime.so`, and `SENTIMENT_THREADS` (default 4) sets the intra-op threads.
 
 use std::cell::RefCell;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -33,7 +31,7 @@ use tokenizers::{Encoding, PaddingParams, Tokenizer, TruncationParams};
 use crate::constants::{
     ENTITY_CONTINUATION_CONFIDENCE, ENTITY_GAZETTEER_MAX_WORDS, ENTITY_GAZETTEER_MIN_CHARS,
     ENTITY_GAZETTEER_MIN_DOCUMENTS, ENTITY_MAX_NAME_CHARS, ENTITY_MAX_NAME_WORDS, ENTITY_MAX_NAMES,
-    ENTITY_MIN_CONFIDENCE, ENTITY_MIN_MENTIONS, ENTITY_SAMPLE, ENTITY_YEAR_MAX, ENTITY_YEAR_MIN,
+    ENTITY_MIN_CONFIDENCE, ENTITY_MIN_MENTIONS, ENTITY_YEAR_MAX, ENTITY_YEAR_MIN,
 };
 use crate::onnx::{environment, softmax, threads};
 
@@ -370,9 +368,9 @@ fn parse_label(label: &str) -> Label {
     }
 }
 
-/// Entity names with sampled mention counts for one book. Starts the model on first use.
-pub fn counts(markup: &str, book_id: i64) -> Result<Counts, String> {
-    let sentences = sample_sentences(markup, book_id, ENTITY_SAMPLE);
+/// Entity names with mention counts over the whole text of one book. Starts the model on first use.
+pub fn counts(markup: &str) -> Result<Counts, String> {
+    let sentences = book_sentences(markup);
     let mentions = spans(&sentences)?;
     Ok(summarize(&sentences, &mentions))
 }
@@ -411,33 +409,20 @@ pub fn summarize(sentences: &[String], mentions: &[Vec<Mention>]) -> Counts {
     names.finish()
 }
 
-/// Uniform random sample of raw sentences (`limit`), in the same reservoir order as the tone sample.
+/// Every sentence of the book that the model should read, in text order: the raw sentences of 40-600 characters.
 ///
-/// The choice is a hash of `(book id, sentence index)`, so a repeated rebuild scores the same sample. Unlike the tone
-/// sample this keeps the original case and spelling: `Soekarno` stays searchable instead of becoming `Sukarno`.
-pub fn sample_sentences(markup: &str, book_id: i64, limit: usize) -> Vec<String> {
-    let blocks = crate::text::html_to_blocks(markup);
-    let mut kept: Vec<(u64, String)> = Vec::with_capacity(limit + 1);
-    for (index, sentence) in blocks
+/// Unlike the tone sample this keeps the original case and spelling (`Soekarno` stays searchable instead of becoming
+/// `Sukarno`) and it does not sample: counts are mentions in the whole text. Shorter pieces are page references,
+/// running headers and bibliography fragments (about 10% of the characters of a typical book); longer ones are
+/// paragraphs the splitter missed (about 1.5%).
+pub fn book_sentences(markup: &str) -> Vec<String> {
+    crate::text::html_to_blocks(markup)
         .iter()
         .flat_map(|block| crate::text::split_sentences(block))
-        .enumerate()
-    {
-        let length = sentence.chars().count();
-        if !(MIN_SENTENCE_CHARS..=MAX_SENTENCE_CHARS).contains(&length) {
-            continue;
-        }
-        let mut hasher = DefaultHasher::new();
-        book_id.hash(&mut hasher);
-        index.hash(&mut hasher);
-        let key = hasher.finish();
-        let at = kept.partition_point(|entry| entry.0 < key);
-        kept.insert(at, (key, sentence));
-        if kept.len() > limit {
-            kept.pop();
-        }
-    }
-    kept.into_iter().map(|entry| entry.1).collect()
+        .filter(|sentence| {
+            (MIN_SENTENCE_CHARS..=MAX_SENTENCE_CHARS).contains(&sentence.chars().count())
+        })
+        .collect()
 }
 
 /// One decoded entity span, in byte offsets of its sentence.
@@ -1133,20 +1118,24 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_is_deterministic_and_skips_short_or_very_long_sentences() {
+    fn every_sentence_is_read_in_order_and_short_or_very_long_ones_are_skipped() {
         let mut markup = String::new();
-        for index in 0..30 {
+        for index in 0..300 {
             markup.push_str(&format!(
                 "<p>Soekarno berbicara tentang kemerdekaan Indonesia pada tahun 1945 di Jakarta nomor {index}.</p>"
             ));
             markup.push_str("<p>Pendek.</p>");
         }
-        let first = sample_sentences(&markup, 42, 10);
-        let second = sample_sentences(&markup, 42, 10);
-        assert_eq!(first, second);
-        assert_eq!(first.len(), 10);
-        assert!(first.iter().all(|sentence| !sentence.starts_with("Pendek")));
-        assert_ne!(sample_sentences(&markup, 43, 10), first);
+        markup.push_str(&format!("<p>{}.</p>", "kata ".repeat(200)));
+        let sentences = book_sentences(&markup);
+        assert_eq!(sentences.len(), 300, "no sampling: all of them, once");
+        assert!(sentences[0].ends_with("nomor 0."));
+        assert!(sentences[299].ends_with("nomor 299."));
+        assert!(
+            sentences
+                .iter()
+                .all(|sentence| sentence.starts_with("Soekarno"))
+        );
     }
 
     /// End-to-end model check, gated on files that only the Docker build provides:
@@ -1163,7 +1152,7 @@ mod tests {
         let markup = "<p>Soekarno dan Mohammad Hatta memproklamasikan kemerdekaan Indonesia di Jakarta pada 1945.</p>\
                       <p>Soekarno kembali ke Jakarta dan Partai Komunis Indonesia dibentuk di Semarang.</p>\
                       <p>Partai Komunis Indonesia tumbuh saat Soekarno memimpin Indonesia dari Jakarta.</p>";
-        let counts = counts(markup, 7).expect("entity model ran");
+        let counts = counts(markup).expect("entity model ran");
         assert!(
             counts.person.iter().any(|(name, _)| name == "Soekarno"),
             "{counts:?}"

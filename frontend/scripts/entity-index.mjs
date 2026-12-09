@@ -2,7 +2,7 @@
 /**
  * Library-wide entity ranking and the per-name pages.
  *
- * Input: the per-book records of analysis/entities.json, each a list of `[name, sampled mention count]` per category
+ * Input: the per-book records of analysis/entities.json, each a list of `[name, mention count]` per category
  * (`person`, `location`, `organization`, `event`, `law`, `year`; see rust/backend/src/entity_job.rs). A store written
  * before ENTITY_VERSION 5 has only the first three.
  *
@@ -10,8 +10,8 @@
  *   src/data/entity-index.json  { books, version, built_at, person: [[name, mentions, books, slug], ...], ... }
  *   src/data/entity-pages.json  { "<category>/<slug>": { name, mentions, books: [[book id, mentions], ...] } }
  *
- * `mentions` is the sum of the per-book sampled counts (up to 120 sentences per book), so it ranks names; it is not a
- * count of occurrences in the texts. `books` is how many books list the name. Names are merged ignoring case and
+ * `mentions` is the sum of the per-book counts (mentions in each book's whole text as the model read it, so it can differ
+ * from a plain string count: OCR damage, spelling variants). `books` is how many books list the name. Names are merged ignoring case and
  * surrounding white space only: spelling variants ("Sukarno", "Soekarno") stay separate rows, because folding them
  * would need the reference spelling the Rust job already applied. Years rank like the rest; the page sorts them.
  *
