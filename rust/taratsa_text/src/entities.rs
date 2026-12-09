@@ -15,7 +15,6 @@
 //! Like the tone models this uses ONNX Runtime through `onnx.rs`: `ORT_DYLIB_PATH` must point at
 //! `libonnxruntime.so`, and `SENTIMENT_THREADS` (default 4) sets the intra-op threads.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -227,9 +226,39 @@ struct Loaded {
     labels: Vec<Label>,
 }
 
-thread_local! {
-    /// One session per thread: loading costs a second and the int8 weights are 110 MB.
-    static MODEL: RefCell<Option<Loaded>> = const { RefCell::new(None) };
+/// One session for the whole process.
+///
+/// This used to be a `thread_local!`, which tied the session's life to the thread that first used it. The remote
+/// NER service runs inference on tokio's `spawn_blocking` pool, and those threads exit after 10 s idle; the session
+/// went with the thread, so the first request after every quiet spell reloaded the model (about 1.6 s with the
+/// TensorRT engine already built) while the traffic in between ran in 8 ms. A process-wide session survives the
+/// pool, and `preload` can build it before the first request. The mutex serialises inference, which the service
+/// already does with its own permit.
+static MODEL: LazyLock<Mutex<Option<Loaded>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Lock the session slot. A panic inside inference poisons the mutex but leaves the session intact, so the next
+/// request takes the guard back instead of failing for the rest of the process's life.
+fn model_slot() -> std::sync::MutexGuard<'static, Option<Loaded>> {
+    MODEL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// True once the model session exists, i.e. the next `spans` call does not have to load anything.
+pub fn loaded() -> bool {
+    model_slot().is_some()
+}
+
+/// Build the model session now and run one short sentence through it, so the first real request pays for neither the
+/// load nor the engine's first execution. Safe to call more than once; a second call only runs the warm-up sentence.
+pub fn preload() -> Result<(), String> {
+    let mut slot = model_slot();
+    if slot.is_none() {
+        *slot = Some(load()?);
+    }
+    predict(
+        slot.as_mut().expect("entity model loaded"),
+        &["Soekarno memproklamasikan kemerdekaan di Jakarta.".to_string()],
+    )
+    .map(|_| ())
 }
 
 /// Execution providers for the model session: TensorRT first, CUDA always behind it.
@@ -381,13 +410,11 @@ pub fn spans(sentences: &[String]) -> Result<Vec<Vec<Mention>>, String> {
     if sentences.is_empty() {
         return Ok(Vec::new());
     }
-    MODEL.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(load()?);
-        }
-        predict(slot.as_mut().expect("entity model loaded"), sentences)
-    })
+    let mut slot = model_slot();
+    if slot.is_none() {
+        *slot = Some(load()?);
+    }
+    predict(slot.as_mut().expect("entity model loaded"), sentences)
 }
 
 /// Aggregate raw model spans into the per-book profile: model spans are typed and spelled by the reference where it

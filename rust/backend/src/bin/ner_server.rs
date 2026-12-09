@@ -29,6 +29,15 @@ async fn main() {
         "ner_server listening on {listen}, model {}",
         model_root.display()
     );
+    // Build the session (and the TensorRT engine, if there is none yet) now instead of on the first request, which
+    // otherwise waits 2-4 s for it. A failure is only logged: the first request retries the load and reports the error.
+    tokio::task::spawn_blocking(|| {
+        let started = std::time::Instant::now();
+        match taratsa_text::entities::preload() {
+            Ok(()) => tracing::info!("ner model ready in {:.1}s", started.elapsed().as_secs_f32()),
+            Err(error) => tracing::warn!("ner model preload failed, will retry on the first request: {error}"),
+        }
+    });
     if let Err(error) = axum::serve(listener, taratsa_backend::ner_http::router(model_root)).await {
         tracing::error!("server stopped: {error}");
         std::process::exit(1);

@@ -54,7 +54,12 @@ pub fn router(model_root: PathBuf) -> Router {
 
 async fn ready(State(state): State<NerState>) -> Response {
     if entities::available(&state.model_root) {
-        (StatusCode::OK, "ready\n").into_response()
+        // The files being there is not enough: until the session exists the next request still waits for it.
+        if entities::loaded() {
+            (StatusCode::OK, "ready\n").into_response()
+        } else {
+            (StatusCode::SERVICE_UNAVAILABLE, "model loading\n").into_response()
+        }
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
