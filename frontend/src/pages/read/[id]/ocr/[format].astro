@@ -47,7 +47,7 @@ let payload: {
     pages_routed_to_ocr: number;
     processing_time_ms: number;
   };
-  state?: { status: string; pages_done?: number; pages_total?: number };
+  state?: { status: string; pages_done?: number; pages_total?: number; reason?: string };
 } = {};
 try {
   payload = await apiResponse.json();
@@ -66,7 +66,10 @@ const pendingMessage =
   jobState?.status === 'queued' ? 'Dokumen sedang menunggu giliran diproses…'
   : jobState?.status === 'processing'
     ? jobState.pages_total ? `Sedang diproses: ${jobState.pages_done} dari ${jobState.pages_total} halaman…` : 'Sedang diproses…'
-  : jobState?.status === 'failed' ? 'Pemrosesan gagal. Server OCR mungkin sedang tidak tersedia; coba lagi sebentar lagi.'
+  : jobState?.status === 'failed'
+    ? jobState.reason === 'server_unreachable'
+      ? 'Server OCR tidak dapat dihubungi saat ini, jadi dokumen belum diproses. Coba lagi nanti.'
+      : 'Pemrosesan gagal. Coba lagi sebentar lagi; jika tetap gagal, berkas ini mungkin tidak dapat dibaca oleh server OCR.'
   : 'Dokumen ini belum diproses OCR. Untuk dokumen besar, prosesnya bisa memakan beberapa menit.';
 const bookUrl = `${bookPath(book)}/`;
 const originalUrl = `/read/${book.id}/${requestedFormat}`;
@@ -249,7 +252,7 @@ const ocrDescription = document && plainText
     const message = pending.querySelector<HTMLElement>('[data-ocr-message]')!;
     const bar = pending.querySelector<HTMLProgressElement>('[data-ocr-progress]')!;
     const start = pending.querySelector<HTMLButtonElement>('[data-ocr-start]')!;
-    type State = { status: string; pages_done?: number; pages_total?: number } | null;
+    type State = { status: string; pages_done?: number; pages_total?: number; reason?: string } | null;
     let timer: number | undefined;
 
     // A plain reload could return the cached "not processed" page again; a unique query string cannot be cached.
@@ -273,7 +276,10 @@ const ocrDescription = document && plainText
         status === 'queued' ? 'Dokumen sedang menunggu giliran diproses…'
         : status === 'processing'
           ? state?.pages_total ? `Sedang diproses: ${state.pages_done} dari ${state.pages_total} halaman…` : 'Sedang diproses…'
-        : status === 'failed' ? 'Pemrosesan gagal. Server OCR mungkin sedang tidak tersedia; coba lagi sebentar lagi.'
+        : status === 'failed'
+          ? state?.reason === 'server_unreachable'
+            ? 'Server OCR tidak dapat dihubungi saat ini, jadi dokumen belum diproses. Coba lagi nanti.'
+            : 'Pemrosesan gagal. Coba lagi sebentar lagi; jika tetap gagal, berkas ini mungkin tidak dapat dibaca oleh server OCR.'
         : 'Dokumen ini belum diproses OCR. Untuk dokumen besar, prosesnya bisa memakan beberapa menit.';
     };
 

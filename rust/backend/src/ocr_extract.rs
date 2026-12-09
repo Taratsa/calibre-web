@@ -55,7 +55,16 @@ impl OcrError {
     pub fn is_unavailable(&self) -> bool {
         matches!(self, Self::Unavailable(_) | Self::NoText(_))
     }
+
+    /// The TurboOCR request itself never got an answer (connection refused, timed out, DNS): the server is down or
+    /// unreachable, as opposed to a file it could not read. This is what a reader and the scan can act on.
+    pub fn is_server_unreachable(&self) -> bool {
+        matches!(self, Self::Unavailable(message) if message.starts_with(REQUEST_FAILED))
+    }
 }
+
+/// Prefix of the error for a TurboOCR request that got no answer; [`OcrError::is_server_unreachable`] matches on it.
+const REQUEST_FAILED: &str = "TurboOCR request failed";
 
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -355,7 +364,9 @@ fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed,
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(idle))
             .build()
-            .map_err(|e| OcrError::Unavailable(format!("TurboOCR request failed: {e}")))?;
+            .map_err(|e| {
+                OcrError::Unavailable(format!("TurboOCR client could not be built: {e}"))
+            })?;
         let file = tokio::fs::File::open(pdf)
             .await
             .map_err(|e| OcrError::Unavailable(e.to_string()))?;
@@ -372,7 +383,7 @@ fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed,
             .body(body)
             .send()
             .await
-            .map_err(|e| OcrError::Unavailable(format!("TurboOCR request failed: {e}")))?;
+            .map_err(|e| OcrError::Unavailable(format!("{REQUEST_FAILED}: {e}")))?;
         if response.status() != reqwest::StatusCode::OK {
             let status = response.status().as_u16();
             let text = response.text().await.unwrap_or_default();

@@ -2087,6 +2087,16 @@ Two live search systems (plus the legacy advanced-search form):
   server's page limit (`PDF_TOO_LARGE`, default `MAX_PDF_PAGES` 2000: 17326 has 3,053 pages, 17813 has 2,595). Raise
   that limit on the server (a RAGFlow deployment at `TURBOOCR_URL`) before retrying those two. Queue work through
   `POST /api/read/<id>/ocr/<fmt>` (cap 5 pending), never many at once: the server is the bottleneck
+- **An unreachable TurboOCR server is an outage, not a skipped book** (2026-12-09): on 2026-12-09 03:28 UTC port 8020 on the GPU
+  host stopped answering, and the scheduled scan "completed" with `0 ready, 1275 skipped, 0 failed` in under 8 s, because every
+  request failed in ~200 ms and `Unavailable` counted as a skip. `OcrError::is_server_unreachable()` (the request got no answer:
+  `TurboOCR request failed`, now only the `.send()` error; a client-build fault has its own text) tells it apart from a file
+  the server could not read. `OcrScan` now FAILS after `MAX_UNREACHABLE_RUN` (3) such answers in a row with "OCR server
+  unreachable: ... Start TurboOCR and run the scan again" (visible on `/tasks`), and the books it did not reach stay unattempted
+  and are retried by the next scan. A reader-queue job that failed this way reports `reason: "server_unreachable"` in its
+  state JSON, and `/read/<id>/ocr/<fmt>/` says the OCR server cannot be reached instead of the generic failure text. HTTP
+  errors, an interrupted stream and incomplete pages are NOT in this class. Test: `rust/backend/tests/ocr_outage.rs` (own binary,
+  because `TURBOOCR_URL` is process-wide); with the guard disabled it reproduces the "8 skipped, Success" result
 - **TurboOCR `feat/pp-doclayout-v4` compatibility checked 2026-12-04**: the running server advertises GPU/layout/tables/autorotate, and the branch keeps the same `/ocr/stream` NDJSON protocol (`meta`/`page`/`page_error`/`error`/`end`), page fields, `blocks` `{class, content, order_index, bounding_box}` and the same 25 class labels. Our Rust parser therefore remains wire-compatible. Not tested on that feature branch's actual candidate image with a real PDF. Its V4 model/decoder is claimed as default; output differences/quality still need corpus validation before switching the server image.
 - The Flask viewer shells (`/read/<id>/<fmt>` -> epub.js/pdf.js/etc.) send `X-Robots-Tag: noindex`
   (`add_security_headers` in `cps/web.py`); do not also `Disallow` them in robots.txt or crawlers never see it

@@ -30,6 +30,8 @@ use tokio::sync::mpsc;
 pub const MAX_PENDING_JOBS: usize = 5;
 /// How long a failed job stays visible to the reader page before it is forgotten.
 pub const FAILED_VISIBLE_SECONDS: u64 = 600;
+/// A scan stops after this many TurboOCR requests in a row that got no answer at all.
+pub const MAX_UNREACHABLE_RUN: usize = 3;
 
 // ------------------------------------------------------------------------------------------------ reader queue
 
@@ -58,6 +60,8 @@ struct Record {
     pages_done: u64,
     pages_total: u64,
     finished_at: Option<Instant>,
+    /// Set on a failed job whose TurboOCR request got no answer, so the reader page can say the server is down.
+    server_unreachable: bool,
 }
 
 type Key = (i64, String);
@@ -82,6 +86,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The queue and failure state of a job, as the reader page reads it. Keys sort like Flask's `jsonify`.
 fn snapshot(record: &Record) -> serde_json::Value {
+    if record.server_unreachable {
+        return json!({"pages_done": record.pages_done, "pages_total": record.pages_total, "reason": "server_unreachable", "status": record.status.name()});
+    }
     json!({"pages_done": record.pages_done, "pages_total": record.pages_total, "status": record.status.name()})
 }
 
@@ -139,6 +146,7 @@ pub fn queue_book_ocr(
         pages_done: 0,
         pages_total: 0,
         finished_at: None,
+        server_unreachable: false,
     }));
     jobs.insert(key.clone(), record.clone());
     let state = snapshot(&lock(&record));
@@ -194,6 +202,7 @@ fn run_queued(work: &Work) {
                 work.key.1
             );
             record.status = Status::Failed;
+            record.server_unreachable = error.is_server_unreachable();
         }
     }
     record.finished_at = Some(Instant::now());
@@ -288,6 +297,7 @@ impl Job for OcrScan {
             return Ok(());
         }
         let (mut ready, mut skipped, mut failed) = (0usize, 0usize, 0usize);
+        let mut unreachable_run = 0usize;
         for (index, row) in rows.iter().enumerate() {
             if ctx.cancelled() {
                 return Ok(());
@@ -298,7 +308,22 @@ impl Job for OcrScan {
                 path: row.path.clone(),
                 name: row.name.clone(),
             };
-            match ocr_extract::scan_book_ocr(&self.config, &book, &row.format, None) {
+            let outcome = ocr_extract::scan_book_ocr(&self.config, &book, &row.format, None);
+            // A books-long run of refused connections is an outage, not a bad file: stop and say so, instead of
+            // skipping the rest of the library and reporting "complete" (2026-12-09: 1,272 books in 3 s).
+            if outcome.as_ref().is_err_and(OcrError::is_server_unreachable) {
+                unreachable_run += 1;
+                if unreachable_run >= MAX_UNREACHABLE_RUN {
+                    return Err(format!(
+                        "OCR server unreachable: {unreachable_run} requests in a row got no answer \
+                         (stopped at book {} after {ready} ready, {skipped} skipped). Start TurboOCR and run the scan again.",
+                        row.book
+                    ));
+                }
+            } else {
+                unreachable_run = 0;
+            }
+            match outcome {
                 Ok(()) => ready += 1,
                 Err(
                     error
