@@ -313,16 +313,23 @@ library is the real defect, so `do_calibre_export()` (`cps/embed_helper.py`, als
 for the lock the same way (12 tries, 500 ms apart) instead of falling through to the stored file. Flask's loop is not
 monkey-patched, so that sleep blocks it for as long as it waits; the export itself already blocked it the same way.
 
-### Related project: `Taratsa/calibre` (read 2026-11-28, not used)
+### Rust Calibre crates (evaluated 2026-12-10, not adopted)
 
-`github.com/Taratsa/calibre` is a fork of `kteal/calibre`: a pre-release (0.1.0) Rust crate that reads and writes Calibre
-libraries without Calibre or Python (Apache-2.0 and MIT, "do not publish until the owner reviews licensing and provenance").
-What matters here: it supports ONLY `PRAGMA user_version = 27` and refuses other versions, and this library is **28**
-(`application_id` 0x63616c69 matches; no custom columns, no `full-text-search.db`), so the crate would not open it today. It also
-says locale-aware sort generation, exact filename parity, custom-column writes, preferences, notes and annotations are
-unsupported, and it does not embed metadata into an exported file, which is what `calibredb export` does for `/files` (about
-0.94 s of CPU per call, ~10% of one core). So it does not replace that export, and nothing here depends on it. Where it could
-help later: read-only listing and audit (`books().query`, `audit`) once a schema-28 policy exists, and trash handling.
+Two crates read/write a Calibre library without Calibre or Python. Our library is schema 28
+(`application_id` 0x63616c69), so both can open it.
+
+- **`taratsa/calibre`** (fork of `kteal/calibre`, 0.1.0, `MIT OR Apache-2.0`): schema 27 and 28, compatible with Calibre
+  9.11/9.19 in both write directions; typed queries, format/cover I/O, recovery journals, trash, read-only audit.
+  Missing: custom-column writes, FTS, locale-aware sorts, exact filename parity and **metadata embedding**, so it cannot
+  replace `calibredb export`. It also carries a "do not publish until licensing/provenance review" note.
+- **`libcalibre`** (from `everydaythingssoftware/citadel`, 0.1.0, MIT): schemas 25-28 (writable open upgrades to 28),
+  Diesel-based typed API, custom-column reads, recovery, trash, EPUB/MOBI metadata. Missing: custom-column writes, FTS
+  maintenance, metadata embedding. Read-only handles are safe beside Calibre; writable handles warn against concurrent
+  Calibre writes and switch the database to WAL.
+
+Neither is a drop-in replacement for the export path, and both are pre-1.0. Our SQL is parity-tested against Calibre
+triggers/sorts and does not need a second query layer. Revisit `libcalibre` only if we port library writes (it is the
+more complete of the two) behind a branch with the existing parity tests.
 
 ### `/files/*` checks
 
