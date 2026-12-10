@@ -89,6 +89,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        let _ = taratsa_backend::appdb_init::ensure_wal(&app_db);
         return;
     }
     let app_db =
@@ -106,6 +107,9 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if let Err(error) = taratsa_backend::appdb_init::ensure_wal(&app_db) {
+        tracing::warn!("cannot enable WAL on {}: {error}", app_db.display());
     }
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8084".into());
     // `calibredb` takes an exclusive lock on the library, so concurrent exports just fail on each other: one at a time.

@@ -216,34 +216,54 @@ fn duplicate_key(parts: &[String; 6], criteria: &Criteria) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
+/// Rows per write transaction. A single transaction over the whole library held the app.db write lock for ~23 s on
+/// this host, blocking logins and download counters past their busy timeouts; the index is a cache, so committing in
+/// batches is safe (a failed scan leaves `scan_pending=1` and the next run deletes and rebuilds).
+const WRITE_BATCH: usize = 500;
+
 fn write_keys(app_db: &Path, metadata_db: &Path, ids: Option<&[i64]>) -> Result<usize, String> {
     let (criteria, enabled, method) = settings(app_db).map_err(|e| e.to_string())?;
     let fp = fingerprint(&criteria);
     let books = load_books(metadata_db, ids).map_err(|e| e.to_string())?;
     let mut conn = crate::authdb::open(app_db).map_err(|e| e.to_string())?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
-    if ids.is_none() {
-        tx.execute("DELETE FROM duplicate_book_key", [])
-            .map_err(|e| e.to_string())?;
-    }
-    for book in &books {
-        if !enabled {
-            continue;
-        }
-        let parts = key_parts(book);
-        let key = duplicate_key(&parts, &criteria);
+    // Mark the scan in progress and clear the old index in one short transaction.
+    {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
-            "INSERT INTO duplicate_book_key (book_id,normalized_title,normalized_author,normalized_language,
-                    normalized_series,normalized_publisher,format_signature,duplicate_key,criteria_fingerprint,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,datetime('now'))
-             ON CONFLICT(book_id) DO UPDATE SET normalized_title=excluded.normalized_title,
-                normalized_author=excluded.normalized_author, normalized_language=excluded.normalized_language,
-                normalized_series=excluded.normalized_series, normalized_publisher=excluded.normalized_publisher,
-                format_signature=excluded.format_signature, duplicate_key=excluded.duplicate_key,
-                criteria_fingerprint=excluded.criteria_fingerprint, updated_at=excluded.updated_at",
-            params![book.id,parts[0],parts[1],parts[2],parts[3],parts[4],parts[5],key,fp],
-        ).map_err(|e| e.to_string())?;
+            "INSERT INTO duplicate_index_cache (id,scan_pending) VALUES (1,1)
+             ON CONFLICT(id) DO UPDATE SET scan_pending=1",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        if ids.is_none() {
+            tx.execute("DELETE FROM duplicate_book_key", [])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
     }
+    for chunk in books.chunks(WRITE_BATCH) {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for book in chunk {
+            if !enabled {
+                continue;
+            }
+            let parts = key_parts(book);
+            let key = duplicate_key(&parts, &criteria);
+            tx.execute(
+                "INSERT INTO duplicate_book_key (book_id,normalized_title,normalized_author,normalized_language,
+                        normalized_series,normalized_publisher,format_signature,duplicate_key,criteria_fingerprint,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,datetime('now'))
+                 ON CONFLICT(book_id) DO UPDATE SET normalized_title=excluded.normalized_title,
+                    normalized_author=excluded.normalized_author, normalized_language=excluded.normalized_language,
+                    normalized_series=excluded.normalized_series, normalized_publisher=excluded.normalized_publisher,
+                    format_signature=excluded.format_signature, duplicate_key=excluded.duplicate_key,
+                    criteria_fingerprint=excluded.criteria_fingerprint, updated_at=excluded.updated_at",
+                params![book.id,parts[0],parts[1],parts[2],parts[3],parts[4],parts[5],key,fp],
+            ).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute("INSERT INTO duplicate_index_cache (id,scan_pending,scan_method_used,criteria_fingerprint,max_book_id) VALUES (1,0,?1,?2,COALESCE((SELECT max(id) FROM books),0)) ON CONFLICT(id) DO UPDATE SET scan_pending=0,scan_method_used=excluded.scan_method_used,criteria_fingerprint=excluded.criteria_fingerprint,max_book_id=excluded.max_book_id", params![method,fp]).map_err(|e| e.to_string())?;
     crate::authdb::touch_external(&tx).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;

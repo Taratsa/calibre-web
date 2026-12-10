@@ -623,3 +623,13 @@ pub fn ensure_app_db(path: &Path, options: &Options) -> Result<Report, InitError
         session_key_created,
     })
 }
+
+/// Put `app.db` in WAL mode (idempotent, persistent). Rollback-journal mode makes every commit block readers and
+/// lets a slow reader delay a writer; WAL keeps readers running during writes. A no-op when another connection already
+/// set it.
+pub fn ensure_wal(path: &Path) -> rusqlite::Result<()> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    Ok(())
+}

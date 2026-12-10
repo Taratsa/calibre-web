@@ -24,6 +24,30 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(serve_named),
         )
 }
+/// Search-engine crawlers get the stored bytes without the per-request `calibredb export`. That export is serialized
+/// (one library lock) and takes seconds per file; crawler bursts were timing out in the export queue, so Googlebot
+/// received 499s and could not index the files. Their responses are `no-store`, so the stored bytes never replace an
+/// embedded-metadata copy in the CDN cache.
+fn is_crawler(user_agent: &str) -> bool {
+    let ua = user_agent.to_ascii_lowercase();
+    [
+        "googlebot",
+        "bingbot",
+        "duckduckbot",
+        "yandexbot",
+        "baiduspider",
+        "applebot",
+        "ahrefsbot",
+        "semrushbot",
+        "petalbot",
+        "bytespider",
+        "gptbot",
+        "ccbot",
+        "claudebot",
+    ]
+    .iter()
+    .any(|name| ua.contains(name))
+}
 
 async fn serve_named(
     state: State<Arc<AppState>>,
@@ -126,6 +150,10 @@ async fn serve_inner(
         Ok(settings) => settings,
         Err(error) => return server_error(&format!("settings unavailable: {error}")),
     };
+    let crawler = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_crawler);
     if !signing::signature_matches(
         &state.secret(&settings),
         book_id,
@@ -216,7 +244,7 @@ async fn serve_inner(
     // Embedded metadata: the file is re-exported with the book's current metadata written in.
     let mut staged = None;
     let mut path: PathBuf = disk.clone();
-    if book_format != "kepub" && settings.embed_metadata {
+    if book_format != "kepub" && settings.embed_metadata && !crawler {
         if let Some(dir) = settings.binaries_dir.as_deref() {
             let calibredb = std::path::Path::new(dir).join("calibredb");
             let permit = state
@@ -313,7 +341,11 @@ async fn serve_inner(
         }
         out.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=31536000, immutable"),
+            HeaderValue::from_static(if crawler {
+                "private, no-store"
+            } else {
+                "public, max-age=31536000, immutable"
+            }),
         );
         let canonical = format!(
             "<https://{host}/files/{book_id}/{book_format}/{version}/{}>; rel=\"canonical\"",
@@ -324,4 +356,22 @@ async fn serve_inner(
         }
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_crawler;
+
+    #[test]
+    fn crawler_user_agents_are_recognised() {
+        assert!(is_crawler(
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+        ));
+        assert!(is_crawler("Mozilla/5.0 (compatible; bingbot/2.0)"));
+        assert!(is_crawler("GPTBot/1.0"));
+        assert!(!is_crawler(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/152.0.0.0 Safari/537.36"
+        ));
+        assert!(!is_crawler("Hermes-Upload/1.0"));
+    }
 }

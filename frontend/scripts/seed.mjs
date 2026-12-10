@@ -25,7 +25,7 @@
 import { createHmac } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { mkdir, open, readdir, readFile, writeFile } from 'node:fs/promises';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants as fsConstants, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -227,21 +227,43 @@ function openDb() {
  * WAL before the database means a checkpoint between the two copies leaves the database no older than the WAL, and
  * SQLite's WAL salts/checksums ignore frames from an earlier generation.
  */
+function snapshotReadOnly(path) {
+  const directory = mkdtempSync(join(tmpdir(), 'pustaka-seed-'));
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+  const snapshot = join(directory, 'snapshot.db');
+  // WAL first: a checkpoint between the two copies then leaves the database no older than the WAL, and SQLite's WAL
+  // salts ignore frames from an earlier generation.
+  if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${snapshot}-wal`);
+  copyFileSync(path, snapshot);
+  const db = new Database(snapshot, { readonly: true, fileMustExist: true });
+  db.prepare('SELECT 1').get();
+  db.pragma('query_only = 1');
+  return db;
+}
+
 function openReadOnly(path) {
+  // A WAL database needs to create/write its `-shm` in the database directory. rebuildd and a manual seed run as the
+  // repo user while Calibre writes as another one, so a directory we cannot write always gets a private snapshot
+  // (better-sqlite3 opens lazily, so a failed live open would otherwise only fail at the first query).
+  let writable = true;
   try {
-    const db = new Database(path, { readonly: true, fileMustExist: true });
+    accessSync(dirname(path), fsConstants.W_OK);
+  } catch {
+    writable = false;
+  }
+  if (!writable) return snapshotReadOnly(path);
+  let db;
+  try {
+    db = new Database(path, { readonly: true, fileMustExist: true });
+    db.prepare('SELECT 1').get();
     db.pragma('query_only = 1');
     return db;
   } catch (error) {
+    try {
+      db?.close();
+    } catch {}
     if (!['SQLITE_READONLY_DIRECTORY', 'SQLITE_CANTOPEN', 'SQLITE_READONLY'].includes(error.code)) throw error;
-    const directory = mkdtempSync(join(tmpdir(), 'pustaka-seed-'));
-    process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
-    const snapshot = join(directory, 'snapshot.db');
-    if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${snapshot}-wal`);
-    copyFileSync(path, snapshot);
-    const db = new Database(snapshot, { readonly: true, fileMustExist: true });
-    db.pragma('query_only = 1');
-    return db;
+    return snapshotReadOnly(path);
   }
 }
 

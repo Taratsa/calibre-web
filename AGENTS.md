@@ -444,6 +444,9 @@ Two live search systems (plus the legacy advanced-search form):
   priority). A scan from `/duplicates` queues `DuplicateScanJob`; it is incremental, and an untrustworthy baseline
   (or a batch over `MAX_INCREMENTAL_BOOK_IDS`) rebuilds the index in place instead of stopping. Bulk changes debounce
   one scan (20 s quiet, at most 120 s) instead of one scan per upload.
+- Writes are chunked (500 rows per transaction): one transaction over the whole library held the app.db write lock
+  for ~23 s on this host (a 27k-row insert measured 22.7 s), blocking 2FA login writes and download counters past
+  their 30 s busy timeout. A chunked failure leaves `scan_pending=1`; the next scan deletes and rebuilds.
 - Resolution runs as a queue job, never in the request: `/duplicates/execute-resolution` answers
   `{queued, task_id}`, a second request gets 409 while one runs, and the page polls `/duplicates/resolving`
   (htmx fragment) until it clears. Deletion reuses the shared cleanup (`books_delete`/`books_merge`), backs losing
@@ -877,12 +880,16 @@ Two live search systems (plus the legacy advanced-search form):
   curling a route the change added, not by the image tag.
 - **Writes:** Rust owns app.db init and the writes for downloads, auth/session/recovery state, book manager
   delete/merge/archive, settings and webhook uploads; Calibre's schema and password hashes are never altered.
-  Settings are re-read from app.db at most once per second.
+  Settings are re-read from app.db at most once per second. app.db runs in WAL mode (`appdb_init::ensure_wal`), so
+  reads do not block writers.
 - **Signed URLs:** `signing.rs` and `frontend/scripts/seed.mjs` must agree byte-for-byte (`last_modified` as UTC plus
   `uncompressed_size`); the sitemap, the `rel="canonical"` header and the served bytes all depend on it.
 - **`/files` metadata embedding:** each response is a fresh `calibredb export` (bounded by `MAX_EXPORTS`, 5 min
   timeout). The export locks the library, so attempts retry ~6 s and a still-busy library answers 503 — never the
-  stored bytes under a signed URL. Other export failures serve the stored file.
+  stored bytes under a signed URL. Other export failures serve the stored file. Crawler UAs (Googlebot, Bingbot, AI
+  bots) skip the export and get the stored bytes with `private, no-store`: the serialized export queue made half of
+  `/files` requests abort (499), including Googlebot's, so the files could not be indexed. The `Link` canonical stays
+  the file URL itself.
 - **Readers:** `/read/<id>/pdf` (pdf.js 6.5.438), Readium manifests/members, the EPUB shell and `/api/read/<id>/ocr*`
   are Rust; reader templates (`readpdf.html` etc.) are compiled into the binary, so edit + rebuild. The locale table
   comes from `tools/gen_locale_table.py`; rerun it when translations change. Astro calls `BACKEND_URL=...:8084`.
