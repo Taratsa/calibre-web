@@ -1,6 +1,6 @@
 //! Dry-run PDF compression audit: `/admin/pdf-audit` and its queue job.
 //!
-//! Reads every PDF of the library, never writes one, and stores an estimate in
+//! Each run measures the largest N PDFs (default 500; 0 = all), never writes one, and stores an estimate in
 //! `<OCR cache dir>/../analysis/pdf_audit.json`. A book is a compression candidate when an image is placed above
 //! 300 dpi (the floor TurboOCR's own fallback keeps) and the projected saving is at least 1 MiB and 10% of the file.
 //! Monochrome CCITT/JBIG2 pages are reported but never counted as savings: they are already the smallest OCR input.
@@ -46,7 +46,11 @@ const REENCODE_OVERHEAD: f64 = 1.05;
 /// A rewrite is worth it at this floor and share (10%).
 const MIN_SAVING_BYTES: i64 = 1024 * 1024;
 /// A checkpoint every this many books keeps a cancelled or crashed run useful.
-const SAVE_EVERY: usize = 250;
+const SAVE_EVERY: usize = 10;
+/// Default scope: the largest PDFs, where the compression candidates are. `0` audits the whole library.
+pub const DEFAULT_LIMIT: usize = 500;
+/// Upper bound for the form value, so a typo cannot turn a bounded run into an accidental full pass.
+pub const MAX_LIMIT: usize = 50_000;
 /// The largest PDF the audit parses; a bigger one is reported as too large instead of exhausting memory.
 const MAX_DOCUMENT_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -127,6 +131,12 @@ pub struct Report {
     pub built_at: String,
     #[serde(default)]
     pub complete: bool,
+    /// PDFs in the library at the time of the run; `summary.pdfs` is the audited subset.
+    #[serde(default)]
+    pub library_total: i64,
+    /// Requested cap: the largest N PDFs, or 0 for the whole library.
+    #[serde(default)]
+    pub limit: i64,
     #[serde(default)]
     pub library: String,
     #[serde(default)]
@@ -141,6 +151,8 @@ impl Default for Report {
             version: REPORT_VERSION,
             built_at: String::new(),
             complete: false,
+            library_total: 0,
+            limit: 0,
             library: String::new(),
             summary: Summary::default(),
             books: BTreeMap::new(),
@@ -766,7 +778,7 @@ fn iterate_operators(data: &[u8], mut visit: impl FnMut(&[u8], &[Operand])) {
                 }
                 operands.push(Operand::Name(data[start..index].to_vec()));
             }
-            b'[' | b']' | b'{' | b'}' => index += 1,
+            b')' | b'[' | b']' | b'{' | b'}' => index += 1,
             // `'` and `"` are operators (text-showing variants) AND delimiters; visit them before the token branch
             // or the token scan makes no progress.
             b'\'' | b'"' => {
@@ -781,8 +793,12 @@ fn iterate_operators(data: &[u8], mut visit: impl FnMut(&[u8], &[Operand])) {
                     index += 1;
                 }
                 let token = &data[start..index];
-                if !token.is_empty()
-                    && let Ok(text) = std::str::from_utf8(token)
+                if token.is_empty() {
+                    // A delimiter without its own arm would otherwise leave `index` in place forever.
+                    index += 1;
+                    continue;
+                }
+                if let Ok(text) = std::str::from_utf8(token)
                     && let Ok(value) = text.parse::<f64>()
                 {
                     operands.push(Operand::Number(value));
@@ -878,14 +894,21 @@ pub struct PdfCompressionAudit {
     pub metadata_db: PathBuf,
     pub library: PathBuf,
     pub report_path: PathBuf,
+    /// The largest N PDFs to audit; 0 means every PDF.
+    pub limit: usize,
 }
 
 impl PdfCompressionAudit {
-    pub fn from_state(state: &AppState, settings: &crate::settings::Settings) -> Self {
+    pub fn from_state(
+        state: &AppState,
+        settings: &crate::settings::Settings,
+        limit: usize,
+    ) -> Self {
         Self {
             metadata_db: settings.metadata_db(),
             library: settings.book_path().to_path_buf(),
             report_path: report_path(state),
+            limit,
         }
     }
 }
@@ -904,6 +927,7 @@ impl Job for PdfCompressionAudit {
             &self.metadata_db,
             &self.library,
             &self.report_path,
+            self.limit,
             &mut |fraction, message| {
                 ctx.progress(fraction);
                 ctx.message(message.to_owned());
@@ -919,24 +943,32 @@ impl Job for PdfCompressionAudit {
     }
 }
 
-/// The job body, without the queue: one pass over the PDF rows, a checkpoint every [`SAVE_EVERY`] books, the
-/// report written atomically on every save. `progress` gets (fraction, message); `cancelled` is polled per book.
+/// The job body, without the queue: one pass over the largest `limit` PDF rows (`0` = all), a checkpoint every
+/// [`SAVE_EVERY`] books, the report written atomically on every save. `progress` gets (fraction, message);
+/// `cancelled` is polled per book.
 pub fn audit_library(
     metadata_db: &Path,
     library: &Path,
     report_path: &Path,
+    limit: usize,
     progress: &mut dyn FnMut(f64, &str),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Report, String> {
     if library.as_os_str().is_empty() {
         return Err("Calibre library path is empty".to_owned());
     }
-    let books = load_pdfs(metadata_db)?;
+    let mut books = load_pdfs(metadata_db)?;
+    let library_total = books.len();
+    if limit > 0 {
+        books.truncate(limit);
+    }
     let total = books.len();
     let started = Instant::now();
     let mut report = load_report(report_path).unwrap_or_default();
     report.library = library.display().to_string();
     report.complete = false;
+    report.library_total = i64::try_from(library_total).unwrap_or(i64::MAX);
+    report.limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let live: HashSet<i64> = books.iter().map(|book| book.id).collect();
     report.books.retain(|key, _| {
         key.parse::<i64>()
@@ -949,7 +981,7 @@ pub fn audit_library(
         }
         progress(
             index as f64 / total.max(1) as f64,
-            &format!("Auditing PDF {}/{total}", index + 1),
+            &format!("Auditing PDF {}/{total} (largest first)", index + 1),
         );
         let key = book.id.to_string();
         let file = find_pdf(library, &book.path, &book.name);
@@ -1121,7 +1153,14 @@ async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes
         Ok(settings) => settings,
         Err(_) => return redirect("/admin/pdf-audit", None),
     };
-    let job = PdfCompressionAudit::from_state(&state, &settings);
+    let limit = form
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "limit")
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_LIMIT)
+        .min(MAX_LIMIT);
+    let job = PdfCompressionAudit::from_state(&state, &settings, limit);
     state.queue().add(Some(&admin.name), job, false);
     redirect("/admin/pdf-audit?queued=1", None)
 }
@@ -1153,14 +1192,16 @@ fn render_page(
     out.push_str(&format!(
         "<p>{}</p>",
         label(
-            "Read-only dry run: every PDF is measured, none is changed. A file is a candidate when an image is \
-             placed above 300 dpi and the projected saving is at least 1 MB and 10% of the file. Bitonal \
-             CCITT/JBIG2 pages are never counted. Effective resolution is derived from the image's pixels against \
-             the page box, an upper bound for images smaller than the page.",
-            "Uji coba baca-saja: setiap PDF diukur, tidak ada yang diubah. Sebuah berkas menjadi kandidat bila \
-             gambar ditempatkan di atas 300 dpi dan proyeksi penghematan minimal 1 MB dan 10% dari berkas. \
-             Halaman bitonal CCITT/JBIG2 tidak pernah dihitung. Resolusi efektif diturunkan dari piksel gambar \
-             terhadap kotak halaman, batas atas untuk gambar yang lebih kecil dari halaman."
+            "Read-only dry run: PDFs are measured, none is changed. By default the largest 500 PDFs are audited \
+             (put 0 for every PDF). A file is a candidate when an image is placed above 300 dpi and the projected \
+             saving is at least 1 MB and 10% of the file. Bitonal CCITT/JBIG2 pages are never counted. Effective \
+             resolution is derived from the image's pixels against the page box, an upper bound for images \
+             smaller than the page.",
+            "Uji coba baca-saja: PDF diukur, tidak ada yang diubah. Secara bawaan 500 PDF terbesar yang diaudit \
+             (isi 0 untuk semua PDF). Sebuah berkas menjadi kandidat bila gambar ditempatkan di atas 300 dpi dan \
+             proyeksi penghematan minimal 1 MB dan 10% dari berkas. Halaman bitonal CCITT/JBIG2 tidak pernah \
+             dihitung. Resolusi efektif diturunkan dari piksel gambar terhadap kotak halaman, batas atas untuk \
+             gambar yang lebih kecil dari halaman."
         )
     ));
     if queued {
@@ -1187,10 +1228,18 @@ fn render_page(
             label("An audit is running.", "Audit sedang berjalan.")
         ));
     }
+    let limit_value = report.map_or(DEFAULT_LIMIT, |report| report.limit.max(0) as usize);
     out.push_str("<form method=\"post\" action=\"/admin/pdf-audit/run\">");
     out.push_str(&format!(
         "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">",
         e(csrf)
+    ));
+    out.push_str(&format!(
+        "<label>{} <input type=\"number\" name=\"limit\" min=\"0\" max=\"{MAX_LIMIT}\" value=\"{limit_value}\"></label> ",
+        label(
+            "Largest PDFs to audit (0 = every PDF)",
+            "PDF terbesar yang diaudit (0 = semua PDF)"
+        )
     ));
     out.push_str(&format!(
         "<button type=\"submit\"{}>{}</button></form>",
@@ -1209,10 +1258,12 @@ fn render_page(
             out.push_str("</h2><table><tbody>");
             let row =
                 |name: String, value: String| format!("<tr><th>{name}</th><td>{value}</td></tr>");
-            out.push_str(&row(
-                label("PDF files", "Berkas PDF").to_owned(),
-                s.pdfs.to_string(),
-            ));
+            let pdfs = if report.library_total > s.pdfs {
+                format!("{} of {} (largest first)", s.pdfs, report.library_total)
+            } else {
+                s.pdfs.to_string()
+            };
+            out.push_str(&row(label("PDF files", "Berkas PDF").to_owned(), pdfs));
             out.push_str(&row(
                 label("Library bytes", "Ukuran pustaka").to_owned(),
                 gigabytes(s.bytes),
@@ -1333,6 +1384,9 @@ mod tests {
         // Text-looking bytes inside strings, comments and hex strings are not operators.
         assert!(!has_text_operator(b"(Tj) T* (TJ) T* % Tj\n"));
         assert!(!has_text_operator(b"<54 6a> T*"));
+        // A bare `)` (inline-image bytes, malformed content) must not stall the tokenizer.
+        assert!(!has_text_operator(b") Q"));
+        assert!(!has_text_operator(b"ID \x00))\x00 EI"));
     }
 
     /// One Letter page carrying `image` at its full size: 1224 px wide at 8.5 in is 144 dpi.
@@ -1435,9 +1489,14 @@ mod tests {
         drop(connection);
         let report_path = directory.path().join("analysis/pdf_audit.json");
         let mut progress = |_: f64, _: &str| {};
-        let report = audit_library(&metadata_db, &library, &report_path, &mut progress, &|| {
-            false
-        })
+        let report = audit_library(
+            &metadata_db,
+            &library,
+            &report_path,
+            0,
+            &mut progress,
+            &|| false,
+        )
         .unwrap();
         assert_eq!(report.summary.pdfs, 2);
         assert_eq!(report.summary.candidates, 1);
@@ -1448,12 +1507,68 @@ mod tests {
         let loaded = load_report(&report_path).expect("the report is on disk");
         assert_eq!(loaded.books["7"].reason, "candidate");
         // A second pass keeps the candidate and its estimate without parsing the file again.
-        let report = audit_library(&metadata_db, &library, &report_path, &mut progress, &|| {
-            false
-        })
+        let report = audit_library(
+            &metadata_db,
+            &library,
+            &report_path,
+            0,
+            &mut progress,
+            &|| false,
+        )
         .unwrap();
         assert_eq!(report.summary.candidates, 1);
         assert_eq!(report.books["7"].estimate, loaded.books["7"].estimate);
+    }
+
+    #[test]
+    fn a_limit_audits_only_the_largest_books() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = directory.path().join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let metadata_db = directory.path().join("metadata.db");
+        let connection = rusqlite::Connection::open(&metadata_db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, path TEXT, title TEXT);
+                 CREATE TABLE data (book INTEGER, format TEXT, name TEXT, uncompressed_size INTEGER);
+                 INSERT INTO books VALUES (1, 'A/One (1)', 'One');
+                 INSERT INTO books VALUES (2, 'A/Two (2)', 'Two');
+                 INSERT INTO books VALUES (3, 'A/Three (3)', 'Three');
+                 INSERT INTO data VALUES (1, 'PDF', 'One', 1000000);
+                 INSERT INTO data VALUES (2, 'PDF', 'Two', 3000000);
+                 INSERT INTO data VALUES (3, 'PDF', 'Three', 2000000);",
+            )
+            .unwrap();
+        drop(connection);
+        let report_path = directory.path().join("analysis/pdf_audit.json");
+        let mut progress = |_: f64, _: &str| {};
+        let report = audit_library(
+            &metadata_db,
+            &library,
+            &report_path,
+            2,
+            &mut progress,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(report.summary.pdfs, 2);
+        assert_eq!(report.library_total, 3);
+        assert_eq!(report.limit, 2);
+        assert!(report.books.contains_key("2"));
+        assert!(report.books.contains_key("3"));
+        assert!(!report.books.contains_key("1"));
+        // A later whole-library run drops the narrower scope and covers every PDF.
+        let report = audit_library(
+            &metadata_db,
+            &library,
+            &report_path,
+            0,
+            &mut progress,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(report.summary.pdfs, 3);
+        assert_eq!(report.limit, 0);
     }
 
     /// Real files, not generated ones: run with a colon-separated list.
@@ -1465,9 +1580,10 @@ mod tests {
         for path in list.split(':').filter(|path| !path.is_empty()) {
             let path = Path::new(path);
             let size = i64::try_from(std::fs::metadata(path).unwrap().len()).unwrap();
+            let started = Instant::now();
             let facts = analyse_pdf(path, size).expect("the sample is readable");
             println!(
-                "{}: pages={} images={} image_bytes={} mono_bytes={} hi_res_bytes={} text_pages={} estimate={}",
+                "{}: pages={} images={} image_bytes={} mono_bytes={} hi_res_bytes={} text_pages={} estimate={} elapsed_ms={}",
                 path.display(),
                 facts.pages,
                 facts.images,
@@ -1475,7 +1591,8 @@ mod tests {
                 facts.mono_bytes,
                 facts.hi_res_bytes,
                 facts.text_pages,
-                facts.estimate
+                facts.estimate,
+                started.elapsed().as_millis()
             );
             assert!(facts.pages >= 1);
             assert!(facts.mono_bytes <= facts.image_bytes);

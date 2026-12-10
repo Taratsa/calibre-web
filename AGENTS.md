@@ -1776,10 +1776,17 @@ Two live search systems (plus the legacy advanced-search form):
 
 ### PDF compression audit (dry run, 2026-12-10)
 - `GET /admin/pdf-audit` (admin; the dashboard's "Library jobs" has the link) shows the stored report and a "Run dry
-  run" form; the form queues the cancellable queue job `PDFCompressionAudit` (`rust/backend/src/pdf_audit.rs`), which
-  appears on `/tasks` as "PDF Compression Audit". Report: `<OCR cache dir>/../analysis/pdf_audit.json` beside
-  `corpus.json`; a checkpoint every 250 books keeps a cancelled or crashed run useful, and an entry whose size and
-  mtime are unchanged is reused, so a rerun parses only new or changed files.
+  run" form with "Largest PDFs to audit" (default 500, `0` = every PDF); the form queues the cancellable queue job
+  `PDFCompressionAudit` (`rust/backend/src/pdf_audit.rs`), which appears on `/tasks` as "PDF Compression Audit".
+  Report: `<OCR cache dir>/../analysis/pdf_audit.json` beside `corpus.json`; it carries `library_total` and `limit`,
+  a checkpoint every 10 books keeps a cancelled or crashed run useful, and an entry whose size and mtime are unchanged
+  is reused, so a rerun parses only new or changed files.
+- Scope and cost: a full pass is 12,570 PDFs / 228.7 GB. Parsing is fast in release (the 5,624-page 163.7 MB book
+  28274 in 4.6 s; a 92-page 163 MB scan in 0.4 s), so the 2026-12-10 "stuck at 50/12570" was a tokenizer loop, not
+  volume: `iterate_operators` had no arm for a bare `)` — inline-image bytes contain them — so `index` never advanced.
+  It now skips every delimiter and advances on an empty token; a test covers `") Q"`. The single queue worker still
+  runs nothing else during a pass, and disk reads under host load can make `0` slow; the default 500 largest (~66 GB)
+  covers every book over 100 MB. The page shows "audited of library".
 - Read-only: no PDF is written. `lopdf` parses the document, and the page's content operators (`q`/`Q`/`cm`/`Do`,
   including form XObjects) give each image's real placed size, so effective dpi is exact for full-page scans and for
   the small overlays where a MediaBox guess would be wrong. A content stream this parser cannot read falls back to
@@ -1794,10 +1801,11 @@ Two live search systems (plus the legacy advanced-search form):
   Ghostscript's structural savings (duplicate/unused objects) and quality loss from re-encoding untouched images.
 - Limits: inline images (`BI ... ID ... EI`), JPX and other streams this code cannot decode are counted from their
   encoded bytes and an image above 300 dpi is still a candidate; a shared image drawn at several sizes uses its
-  best placement (the higher dpi). The page shows the top 100 candidates; the report holds every book.
-- Tests: 7 in `pdf_audit::tests` (estimate, threshold, the operator tokenizer, synthetic full-page/monochrome/144 dpi
-  PDFs, and an end-to-end temp library whose report is reused on the second pass), plus `live_sample` (ignored;
-  `PDF_AUDIT_FILES=a.pdf:b.pdf cargo test --release --lib pdf_audit::tests::live_sample -- --ignored --nocapture`).
+  best placement (the higher dpi). The page shows the top 100 candidates; the report holds the audited PDFs (the
+  largest N, or all).
+- Tests: 8 in `pdf_audit::tests` (estimate, threshold, the operator tokenizer, synthetic full-page/monochrome/144 dpi
+  PDFs, an end-to-end temp library whose report is reused on the second pass, and the largest-N cap), plus `live_sample`
+  (ignored; `PDF_AUDIT_FILES=a.pdf:b.pdf cargo test --release --lib pdf_audit::tests::live_sample -- --ignored --nocapture`).
   On real books: 349 120p 11.1 MB hi-res / 2.88 MB projected; 14397 58p 0; 25386 11p 0; 8771 (40 of 456p) 0.
 - Not deployed yet: it ships with the next backend image; Caddy already sends `/admin/*` to Rust. No compressor is
   implemented: this is the dry run the user asked for first.
