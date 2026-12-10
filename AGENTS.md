@@ -8,8 +8,10 @@
 ## Deployment Pipeline
 
 ### Docker stack (`docker-compose.yml`)
-- `calibre-web-automated` — Rust backend on `:8084` (image from `Dockerfile`: Rust builder, then
+- `calibre-web-automated` — Rust backend on `:8084` (image from `Dockerfile`: `rust:1.100.1-bookworm` builder, then
   `debian:trixie-slim`; Python exists only in the model-export stage that bakes the ONNX tone/emotion/NER models).
+  The host toolchain is pinned to the same **1.100.1** by `rust-toolchain.toml` (the point release that fixes the
+  1.100.0 `Iterator` impl-inference regression, rust-lang/rust#166229).
 - `astro-frontend` — Astro SSR (`frontend/`), the public site; Caddy proxies to it.
 - `manticore` — full-text index; no published port, internal `search_net` only.
 - Caddy runs on the host (`/home/wibi/apps/caddy/Caddyfile`), not in compose. Names like `@flask` in that file are
@@ -884,12 +886,12 @@ Two live search systems (plus the legacy advanced-search form):
   reads do not block writers.
 - **Signed URLs:** `signing.rs` and `frontend/scripts/seed.mjs` must agree byte-for-byte (`last_modified` as UTC plus
   `uncompressed_size`); the sitemap, the `rel="canonical"` header and the served bytes all depend on it.
-- **`/files` metadata embedding:** each response is a fresh `calibredb export` (bounded by `MAX_EXPORTS`, 5 min
-  timeout). The export locks the library, so attempts retry ~6 s and a still-busy library answers 503 — never the
-  stored bytes under a signed URL. Other export failures serve the stored file. Crawler UAs (Googlebot, Bingbot, AI
-  bots) skip the export and get the stored bytes with `private, no-store`: the serialized export queue made half of
-  `/files` requests abort (499), including Googlebot's, so the files could not be indexed. The `Link` canonical stays
-  the file URL itself.
+- **`/files` metadata embedding:** the embedded copy is cached per immutable `(book, version, format)` in
+  `CACHE_DIRECTORY/exports` (`EXPORT_CACHE_MB`, default 2048; oldest evicted first). The first request exports with
+  `calibredb` (bounded by `MAX_EXPORTS`, 5 min timeout, ~6 s lock retries); later requests stream the cached copy.
+  A still-busy library answers 503 — never stored bytes under a signed URL; other export failures serve the stored
+  file. Crawler UAs (Googlebot, Bingbot, AI bots) skip the export and get stored bytes with `private, no-store`; the
+  stable `/files/<id>/<fmt>` URL also serves stored bytes and is the canonical for both shapes.
 - **Readers:** `/read/<id>/pdf` (pdf.js 6.5.438), Readium manifests/members, the EPUB shell and `/api/read/<id>/ocr*`
   are Rust; reader templates (`readpdf.html` etc.) are compiled into the binary, so edit + rebuild. The locale table
   comes from `tools/gen_locale_table.py`; rerun it when translations change. Astro calls `BACKEND_URL=...:8084`.

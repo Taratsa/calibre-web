@@ -4,7 +4,7 @@
 //! The signature is the authorization, so the response is the same for everyone and never counts a download.
 
 use crate::plain;
-use crate::{AppState, export, filename, library, mime, signing};
+use crate::{AppState, export, export_cache, filename, library, mime, signing};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -273,40 +273,68 @@ async fn serve_inner(
         return plain::not_found();
     }
 
-    // Embedded metadata: the file is re-exported with the book's current metadata written in.
+    // Embedded metadata: one immutable export per (book, version, format), cached so only the first request pays
+    // for Calibre.
     let mut staged = None;
     let mut path: PathBuf = disk.clone();
     if !stable && book_format != "kepub" && settings.embed_metadata && !crawler {
-        if let Some(dir) = settings.binaries_dir.as_deref() {
+        let cache_root = state.cache_directory.join("exports");
+        if let Some(cached) = export_cache::lookup(&cache_root, book_id, &book_format, &version) {
+            path = cached;
+        } else if let Some(dir) = settings.binaries_dir.as_deref() {
             let calibredb = std::path::Path::new(dir).join("calibredb");
             let permit = state
                 .exports
                 .acquire()
                 .await
                 .expect("the export semaphore is never closed");
-            let metadata_db = settings.calibre_split.then(|| settings.metadata_db());
-            match export::export(export::Request {
-                calibredb: &calibredb,
-                library: settings.book_path(),
-                metadata_db: metadata_db.as_deref(),
-                book_id,
-                book_format: &book_format,
-            })
-            .await
+            // Another request may have filled the cache while this one waited for the single export slot.
+            if let Some(cached) = export_cache::lookup(&cache_root, book_id, &book_format, &version)
             {
-                export::Outcome::Staged(file) => {
-                    path = file.path.clone();
-                    staged = Some(file);
+                path = cached;
+            } else {
+                let metadata_db = settings.calibre_split.then(|| settings.metadata_db());
+                match export::export(export::Request {
+                    calibredb: &calibredb,
+                    library: settings.book_path(),
+                    metadata_db: metadata_db.as_deref(),
+                    book_id,
+                    book_format: &book_format,
+                })
+                .await
+                {
+                    export::Outcome::Staged(file) => {
+                        match export_cache::store(
+                            &cache_root,
+                            book_id,
+                            &book_format,
+                            &version,
+                            &file.path,
+                        )
+                        .await
+                        {
+                            Some(cached) => {
+                                path = cached;
+                                file.remove();
+                            }
+                            // Cache disabled or a write failure: serve the staged copy once.
+                            None => {
+                                path = file.path.clone();
+                                staged = Some(file);
+                            }
+                        }
+                    }
+                    // Another calibre process holds the library for every retry: never serve the stored file under a
+                    // signed URL.
+                    export::Outcome::Busy => {
+                        drop(permit);
+                        return export_busy();
+                    }
+                    // The stored file is served when the export fails for any other reason.
+                    export::Outcome::Failed => {}
                 }
-                // Another calibre process holds the library for every retry: never serve the stored file under a
-                // signed URL.
-                export::Outcome::Busy => {
-                    drop(permit);
-                    return export_busy();
-                }
-                // The stored file is served when the export fails for any other reason.
-                export::Outcome::Failed => {}
             }
+            drop(permit);
         }
     } else if book_format == "kepub" && settings.embed_metadata && settings.kepubify_configured {
         return plain::not_supported("kepub with embedded metadata is not supported\n");

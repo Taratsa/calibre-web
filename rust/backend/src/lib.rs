@@ -35,6 +35,7 @@ pub mod entity_job;
 pub mod entity_stats;
 pub mod epub_page;
 pub mod export;
+pub mod export_cache;
 pub mod filename;
 pub mod files;
 pub mod format_upload;

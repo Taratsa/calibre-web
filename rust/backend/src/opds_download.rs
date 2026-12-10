@@ -14,7 +14,9 @@
 
 use crate::download::{increment, track};
 use crate::opds_guard::{self, BasicOutcome};
-use crate::{AppState, export, filename, library, mime, plain, session, settings};
+use crate::{
+    AppState, export, export_cache, filename, library, mime, plain, session, settings, signing,
+};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, State};
@@ -147,10 +149,17 @@ async fn handle(
         return plain::not_found();
     };
 
-    // With embedded metadata the file is a fresh export of the book, as in `do_download_file`.
+    // With embedded metadata the file is a fresh export, cached per immutable (book, version, format).
     let mut staged = None;
     let mut path: PathBuf = disk;
-    if settings.embed_metadata
+    let cache_root = state.cache_directory.join("exports");
+    let cache_version = signing::version(record.last_modified.as_deref(), record.size).ok();
+    let cached = cache_version
+        .as_deref()
+        .and_then(|version| export_cache::lookup(&cache_root, book_id, &book_format, version));
+    if let Some(cached) = cached {
+        path = cached;
+    } else if settings.embed_metadata
         && let Some(dir) = settings.binaries_dir.as_deref()
     {
         let calibredb = std::path::Path::new(dir).join("calibredb");
@@ -159,26 +168,54 @@ async fn handle(
             .acquire()
             .await
             .expect("the export semaphore is never closed");
-        let metadata_db = settings.calibre_split.then(|| settings.metadata_db());
-        match export::export(export::Request {
-            calibredb: &calibredb,
-            library: settings.book_path(),
-            metadata_db: metadata_db.as_deref(),
-            book_id,
-            book_format: &book_format,
-        })
-        .await
-        {
-            export::Outcome::Staged(file) => {
-                path = file.path.clone();
-                staged = Some(file);
+        let cached = cache_version
+            .as_deref()
+            .and_then(|version| export_cache::lookup(&cache_root, book_id, &book_format, version));
+        if let Some(cached) = cached {
+            path = cached;
+        } else {
+            let metadata_db = settings.calibre_split.then(|| settings.metadata_db());
+            match export::export(export::Request {
+                calibredb: &calibredb,
+                library: settings.book_path(),
+                metadata_db: metadata_db.as_deref(),
+                book_id,
+                book_format: &book_format,
+            })
+            .await
+            {
+                export::Outcome::Staged(file) => {
+                    let stored = match cache_version.as_deref() {
+                        Some(version) => {
+                            export_cache::store(
+                                &cache_root,
+                                book_id,
+                                &book_format,
+                                version,
+                                &file.path,
+                            )
+                            .await
+                        }
+                        None => None,
+                    };
+                    match stored {
+                        Some(cached) => {
+                            path = cached;
+                            file.remove();
+                        }
+                        None => {
+                            path = file.path.clone();
+                            staged = Some(file);
+                        }
+                    }
+                }
+                export::Outcome::Busy => {
+                    drop(permit);
+                    return busy_response();
+                }
+                // Flask serves the stored file when an export fails for another reason.
+                export::Outcome::Failed => {}
             }
-            export::Outcome::Busy => {
-                drop(permit);
-                return busy_response();
-            }
-            // Flask serves the stored file when an export fails for another reason.
-            export::Outcome::Failed => {}
         }
         drop(permit);
     }

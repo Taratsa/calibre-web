@@ -386,6 +386,7 @@ APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend
 | `APP_DB_PATH` | `/config/app.db` | Flask's app database |
 | `LISTEN` | `127.0.0.1:8084` | bind address |
 | `MAX_EXPORTS` | `1` | concurrent `calibredb export` processes (calibre locks the library, so more only fail on each other) |
+| `EXPORT_CACHE_MB` | `2048` | size cap for metadata-embedded exports in `CACHE_DIRECTORY/exports`; `0` disables storing, oldest evicted first |
 | `SECRET_KEY` | none | overrides the stored signing key, like Flask |
 | `ONION_LOCATION` | none | adds the `Onion-Location` header |
 | `UMAMI_URL` | `https://umami.kenadera.org/api/send` | Umami endpoint of the `/download` event; `off` disables it |

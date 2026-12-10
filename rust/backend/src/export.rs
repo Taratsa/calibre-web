@@ -16,8 +16,13 @@ pub struct Staged {
 }
 
 impl Staged {
-    /// Unlinking is safe while a response still streams the file: the open handle keeps the inode alive.
-    pub fn remove(self) {
+    /// Unlinking is safe while a response still streams the file: the open handle keeps the inode alive. The `Drop`
+    /// implementation also does this when the request is cancelled or the export future is dropped.
+    pub fn remove(self) {}
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
         if let Err(error) = std::fs::remove_file(&self.path) {
             tracing::warn!(
                 "failed to remove staged download {}: {error}",
