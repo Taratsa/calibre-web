@@ -1807,8 +1807,11 @@ Two live search systems (plus the legacy advanced-search form):
   PDFs, an end-to-end temp library whose report is reused on the second pass, and the largest-N cap), plus `live_sample`
   (ignored; `PDF_AUDIT_FILES=a.pdf:b.pdf cargo test --release --lib pdf_audit::tests::live_sample -- --ignored --nocapture`).
   On real books: 349 120p 11.1 MB hi-res / 2.88 MB projected; 14397 58p 0; 25386 11p 0; 8771 (40 of 456p) 0.
-- Not deployed yet: it ships with the next backend image; Caddy already sends `/admin/*` to Rust. No compressor is
-  implemented: this is the dry run the user asked for first.
+- LIVE 2026-12-10 ~16:50 UTC (image `calibre-web:local` built from `9b5968bb0`; rollback
+  `calibre-web:pre-pdf-audit-fix-20261210`): the started task 33 was marked failed "Interrupted by backend restart";
+  `/admin/pdf-audit` answers 303 to login and the binary carries the new "Largest PDFs to audit" form. The live sample
+  parsed book 28274 (5,624 pages, 163.7 MB) in 5.0 s; an authenticated run after deploy was not started.
+- No compressor is implemented: this is the dry run the user asked for first.
 
 ## Caching Configuration
 
