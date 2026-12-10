@@ -18,11 +18,5 @@ export default defineConfig({
         '~': resolve('./src'),
       },
     },
-    optimizeDeps: {
-      exclude: ['better-sqlite3'],
-    },
-    ssr: {
-      external: ['better-sqlite3'],
-    },
   },
 });

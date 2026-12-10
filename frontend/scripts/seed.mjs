@@ -1,8 +1,8 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Seed Astro content snapshots from the live Calibre SQLite database.
  *
- *   node scripts/seed.mjs [CALIBRE_DB_PATH]
+ *   bun scripts/seed.mjs [CALIBRE_DB_PATH]
  *
  * Reads:
  *   metadata.db (default /srv/calibre/metadata.db or $CALIBRE_DB_PATH)
@@ -22,7 +22,7 @@
  * Read-only — never writes to the calibre DB. PRAGMA query_only=1 enforces it.
  */
 
-import Database from 'better-sqlite3';
+import { Database } from 'bun:sqlite';
 import { mkdir, open, readdir, readFile, writeFile } from 'node:fs/promises';
 import { accessSync, constants as fsConstants, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -221,10 +221,10 @@ function openDb() {
 
 /**
  * A read-only SQLite handle. When a WAL exists but its directory is not writable by this user, SQLite cannot open
- * the `-shm` and every query fails with `SQLITE_READONLY_DIRECTORY`; rebuildd and the manual seed run as the repo
- * user while Calibre writes as another one. Copy the database and its WAL to a private snapshot first. Copying the
- * WAL before the database means a checkpoint between the two copies leaves the database no older than the WAL, and
- * SQLite's WAL salts/checksums ignore frames from an earlier generation.
+ * the `-shm` and fails with `SQLITE_CANTOPEN` (or `SQLITE_READONLY_DIRECTORY` on older SQLite); rebuildd and the
+ * manual seed run as the repo user while Calibre writes as another one. Copy the database and its WAL to a private
+ * snapshot first. Copying the WAL before the database means a checkpoint between the two copies leaves the database
+ * no older than the WAL, and SQLite's WAL salts/checksums ignore frames from an earlier generation.
  */
 function snapshotReadOnly(path) {
   const directory = mkdtempSync(join(tmpdir(), 'pustaka-seed-'));
@@ -234,16 +234,16 @@ function snapshotReadOnly(path) {
   // salts ignore frames from an earlier generation.
   if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${snapshot}-wal`);
   copyFileSync(path, snapshot);
-  const db = new Database(snapshot, { readonly: true, fileMustExist: true });
+  const db = new Database(snapshot, { readonly: true, create: false });
   db.prepare('SELECT 1').get();
-  db.pragma('query_only = 1');
+  db.exec('PRAGMA query_only = 1');
   return db;
 }
 
 function openReadOnly(path) {
   // A WAL database needs to create/write its `-shm` in the database directory. rebuildd and a manual seed run as the
   // repo user while Calibre writes as another one, so a directory we cannot write always gets a private snapshot
-  // (better-sqlite3 opens lazily, so a failed live open would otherwise only fail at the first query).
+  // (Bun opens eagerly, so a failed live open is caught here and retried on a private snapshot).
   let writable = true;
   try {
     accessSync(dirname(path), fsConstants.W_OK);
@@ -253,9 +253,9 @@ function openReadOnly(path) {
   if (!writable) return snapshotReadOnly(path);
   let db;
   try {
-    db = new Database(path, { readonly: true, fileMustExist: true });
+    db = new Database(path, { readonly: true, create: false });
     db.prepare('SELECT 1').get();
-    db.pragma('query_only = 1');
+    db.exec('PRAGMA query_only = 1');
     return db;
   } catch (error) {
     try {

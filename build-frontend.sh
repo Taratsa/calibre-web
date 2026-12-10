@@ -15,18 +15,17 @@ CALIBRE_DB="$SCRIPT_DIR/library/metadata.db"
 APP_DB="$SCRIPT_DIR/data/app.db"
 SERVICE="astro-frontend"
 
-# The seed needs the Node the repo pins (.nvmrc, Node 26 LTS). Fall back to that
-# nvm install when PATH has none or an older one, and refuse anything older than
-# the pin instead of seeding with it.
-NODE_WANT="$(tr -d 'v \n' <"$SCRIPT_DIR/.nvmrc")"
-node_version() { node --version 2>/dev/null | tr -d v || true; }
-NODE_HAVE="$(node_version)"
-if [ -n "$NODE_WANT" ] && { [ -z "$NODE_HAVE" ] || [ "$(printf '%s\n%s\n' "$NODE_WANT" "$NODE_HAVE" | sort -V | head -n1)" != "$NODE_WANT" ]; }; then
-    NODE_NVM="$HOME/.nvm/versions/node/v$NODE_WANT/bin"
-    [ -x "$NODE_NVM/node" ] && export PATH="$NODE_NVM:$PATH" && NODE_HAVE="$(node_version)"
+# The seed runs on Bun (`bun:sqlite`). Prefer the user's Bun install, then fall
+# back to ~/.bun/bin, and refuse an older one instead of seeding with it.
+BUN_MIN="1.3.0"
+bun_version() { bun --version 2>/dev/null || true; }
+BUN_HAVE="$(bun_version)"
+if [ -z "$BUN_HAVE" ] || [ "$(printf '%s\n%s\n' "$BUN_MIN" "$BUN_HAVE" | sort -V | head -n1)" != "$BUN_MIN" ]; then
+    BUN_HOME="$HOME/.bun/bin"
+    [ -x "$BUN_HOME/bun" ] && export PATH="$BUN_HOME:$PATH" && BUN_HAVE="$(bun_version)"
 fi
-if [ -z "$NODE_HAVE" ] || [ "$(printf '%s\n%s\n' "$NODE_WANT" "$NODE_HAVE" | sort -V | head -n1)" != "$NODE_WANT" ]; then
-    echo "Node $NODE_WANT or newer is required (found: ${NODE_HAVE:-none}); run 'nvm install' in the repo." >&2
+if [ -z "$BUN_HAVE" ] || [ "$(printf '%s\n%s\n' "$BUN_MIN" "$BUN_HAVE" | sort -V | head -n1)" != "$BUN_MIN" ]; then
+    echo "Bun $BUN_MIN or newer is required (found: ${BUN_HAVE:-none}); install it from https://bun.sh or run 'bun upgrade'." >&2
     exit 1
 fi
 
@@ -34,7 +33,7 @@ echo "=== 1/3 Seeding frontend data from live DBs ==="
 cd "$SCRIPT_DIR/frontend"
 CALIBRE_DB_PATH="$CALIBRE_DB" APP_DB_PATH="$APP_DB" OCR_CACHE_DIR="$SCRIPT_DIR/data/ocr-cache/results" \
     CLIPPINGS_DIR="$SCRIPT_DIR/data/clippings" \
-    node scripts/seed.mjs "$CALIBRE_DB"
+    bun scripts/seed.mjs "$CALIBRE_DB"
 
 echo "=== 2/3 Rebuilding frontend image (bakes src/data) ==="
 cd "$SCRIPT_DIR"

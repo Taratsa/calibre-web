@@ -25,13 +25,8 @@ export REBUILD_BIND="${REBUILD_BIND:-127.0.0.1:9777}"
 export PUSTAKA_REPO="$REPO"
 # `docker compose` is invoked by build-frontend.sh, which needs the working directory and PATH of a login shell.
 export PATH="/usr/local/bin:/usr/bin:/bin:${PATH:-}"
-# Under cron (@reboot) the PATH is /usr/bin:/bin, so build-frontend.sh's seed would not find `node` (it lives in nvm).
-# Use the version the repo pins in .nvmrc (Node 26 LTS), falling back to the newest installed one; this runs whether or
-# not an older `node` is already on PATH, so a rebuild never silently uses a stale runtime.
-NODE_WANT="$(tr -d 'v \n' <"$REPO/.nvmrc" 2>/dev/null)"
-NODE_BIN="$HOME/.nvm/versions/node/v$NODE_WANT/bin"
-[ -x "$NODE_BIN/node" ] || NODE_BIN="$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1)"
-[ -n "$NODE_BIN" ] && [ -x "$NODE_BIN/node" ] && export PATH="$NODE_BIN:$PATH"
+# Under cron (@reboot) the PATH is /usr/bin:/bin. build-frontend.sh resolves Bun itself (falling back to
+# ~/.bun/bin), so only a login-shell PATH for docker is needed here.
 
 mkdir -p "$STATE"
 [ -f "$ENVFILE" ] && { set -a; . "$ENVFILE"; set +a; }

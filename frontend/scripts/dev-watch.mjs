@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Dev-time watcher. Re-runs seed.mjs when metadata.db changes, then signals
  * Astro dev server via a TCP poke to trigger HMR (Astro watches source files).
@@ -19,7 +19,7 @@ function rerun() {
   pending = setTimeout(() => {
     pending = null;
     console.log('[watch] re-seeding');
-    const child = spawn('node', ['scripts/seed.mjs'], { cwd: ROOT, stdio: 'inherit' });
+    const child = spawn(process.execPath, ['scripts/seed.mjs'], { cwd: ROOT, stdio: 'inherit' });
     child.on('exit', code => {
       if (code !== 0) console.error('[watch] seed exited', code);
     });

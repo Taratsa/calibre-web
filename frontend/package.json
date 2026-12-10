@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "seed": "node scripts/seed.mjs",
-    "dev": "node scripts/seed.mjs && astro dev",
+    "seed": "bun scripts/seed.mjs",
+    "dev": "bun scripts/seed.mjs && astro dev",
     "build": "astro build",
     "preview": "astro preview",
     "lint": "cd .. && oxlint frontend/src frontend/scripts frontend/astro.config.mjs readium-reader/src readium-reader/vite.config.mjs --ignore-pattern 'frontend/src/data/**'",
@@ -26,7 +26,6 @@
     "@fontsource/noto-sans": "^5.3.0",
     "@tailwindcss/vite": "^4.3.5",
     "astro": "^7.4.14",
-    "better-sqlite3": "^13.2.0",
     "entities": "9.0.0",
     "markdown-it": "^15.0.3",
     "minisearch": "^7.2.0",
@@ -36,7 +35,6 @@
   },
   "devDependencies": {
     "@astrojs/compiler-rs": "0.5.3",
-    "@types/better-sqlite3": "^9.6.0",
     "@types/markdown-it": "^14.2.0",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",

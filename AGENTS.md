@@ -40,7 +40,7 @@ docker compose logs -f
   read-only from `./frontend/src/data/books` into `pustaka-astro` (`docker-compose.yml`), because copying it into an
   image layer was the dominant build cost. The other snapshots (`books.json`, `authors.json`, `book-slugs.json`,
   `legacy-book-slugs.json`, ...) stay tracked. A fresh clone must run the seed before `docker compose up`:
-  `./build-frontend.sh` or `node scripts/seed.mjs`.
+  `./build-frontend.sh` or `bun run seed` (in `frontend/`; the seed uses `bun:sqlite` and needs Bun >= 1.3).
 - The image bakes the index snapshots; a reseed still needs the rebuild/recreate above for catalogue changes, even
   though new per-book detail files appear at once through the mount.
 
