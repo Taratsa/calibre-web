@@ -1830,18 +1830,15 @@ Two live search systems (plus the legacy advanced-search form):
   Drive and books without a PDF format keep the `/show` URL. `/show/<id>/<fmt>` is still used by the other readers
   (txt, cbr, djvu, audio) and by the EPUB reader's routes. The reader PAGE (`/read/<id>/pdf`, ~55 KB, 30-300 ms) is
   still rendered by Flask on every load because it carries the session CSRF token and must not be cached
-- **Search engines index the raw files**: `/files/*` and `/show/<id>/<fmt>` both answer with
-  `Link: <https://pustaka.taratsa.id/files/<id>/<fmt>/<version>/<sig>>; rel="canonical"` (`_signed_file_url()` in
-  `cps/helper.py`, no filename in the canonical form), so the `/show`, `/download` and filename variants all point at
-  ONE cacheable URL; without it Search Console reported "Duplicate without user-selected canonical" for ~925 crawled
-  `/files`/`/show` PDF/EPUB URLs. Google indexes both PDF and EPUB. `X-Robots-Tag: noindex` is limited to the viewer
-  shells (`web.read_book`) and the `/show/readium/` chapter assets. `/files` copies are edge-cached for a year, so a
-  header change there reaches crawlers only after a purge (`/files/*` or Purge Everything)
-- The same canonical URLs are in the sitemap (`file-urls.json`, written by `seed.mjs` from `metadata.db` + the
-  `flask_settings.flask_session_key` in `app.db`; only visible books, pdf/epub only). Sitemap inclusion and the
-  `rel="canonical"` header must always name the same URL. The Node copy of `_file_version`/`_file_signature` in
-  `seed.mjs` must be changed together with `cps/helper.py`; it relies on the app container's `TZ=UTC` when turning
-  `last_modified` into an epoch. ~20.7k file URLs, 75.5k sitemap entries in 2 chunks
+- **Search engines index the raw PDFs**: `/files/<id>/<fmt>` is the stable canonical URL (stored bytes, no export,
+  `Cache-Control: public, max-age=3600`). The signed `/files/<id>/<fmt>/<version>/<sig>[/<name>]` downloads stay
+  cacheable capability URLs, but their `Link: rel="canonical"` names the stable URL, so Google consolidates instead
+  of following a version that changes with every metadata edit. No `X-Robots-Tag` on files; only the viewer shells
+  carry it. EPUB is a ZIP container and is not a Google-indexable document format: its discovery surface is the
+  HTML text page `/read/<id>/ocr/epub/` (linked from the book page and sitemapped when ready).
+- The sitemap (`file-urls.json`, written by `seed.mjs` from `metadata.db`; only visible books, pdf/epub only) uses the
+  same stable URLs. ~27.4k file URLs. Cloudflare copies cached before the switch still carry the old signed canonical
+  and headers, so purge `/files/*` after deploying a canonical-shape change.
 
 
 ### Cover Images

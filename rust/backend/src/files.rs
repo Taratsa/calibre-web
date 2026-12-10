@@ -23,6 +23,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/files/{book_id}/{book_format}/{version}/{sig}/{anyname}",
             get(serve_named),
         )
+        .route("/files/{book_id}/{book_format}", get(serve_stable))
 }
 /// Search-engine crawlers get the stored bytes without the per-request `calibredb export`. That export is serialized
 /// (one library lock) and takes seconds per file; crawler bursts were timing out in the export queue, so Googlebot
@@ -67,6 +68,7 @@ async fn serve_named(
         book_format,
         version,
         sig,
+        false,
         headers,
         request,
     )
@@ -85,6 +87,28 @@ async fn serve(
         book_format,
         version,
         sig,
+        false,
+        headers,
+        request,
+    )
+    .await
+}
+
+/// The stable, version-free URL a search engine should index: the current stored file for a visible book. The signed
+/// `.../<version>/<sig>` URLs stay the download/cache URLs and declare this one as their canonical.
+async fn serve_stable(
+    state: State<Arc<AppState>>,
+    Path((book_id, book_format)): Path<(i64, String)>,
+    headers: HeaderMap,
+    request: Request<Body>,
+) -> Response {
+    serve_inner(
+        state.0,
+        book_id,
+        book_format,
+        String::new(),
+        String::new(),
+        true,
         headers,
         request,
     )
@@ -135,12 +159,14 @@ fn range_not_satisfiable(size: u64) -> Response {
     response
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_inner(
     state: Arc<AppState>,
     book_id: i64,
     book_format: String,
     version: String,
     sig: String,
+    stable: bool,
     headers: HeaderMap,
     request: Request<Body>,
 ) -> Response {
@@ -154,13 +180,15 @@ async fn serve_inner(
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(is_crawler);
-    if !signing::signature_matches(
-        &state.secret(&settings),
-        book_id,
-        &book_format,
-        &version,
-        &sig,
-    ) {
+    if !stable
+        && !signing::signature_matches(
+            &state.secret(&settings),
+            book_id,
+            &book_format,
+            &version,
+            &sig,
+        )
+    {
         return (
             StatusCode::FOUND,
             [(
@@ -210,23 +238,27 @@ async fn serve_inner(
         Err(error) => return server_error(&format!("lookup task failed: {error}")),
     };
 
-    let current = match signing::version(record.last_modified.as_deref(), record.size) {
-        Ok(current) => current,
-        Err(_) => return server_error(&format!("book {book_id} has an unreadable last_modified")),
-    };
-    if version != current {
-        // the book changed after this link was issued: go through /download for a fresh one
-        return (
-            StatusCode::FOUND,
-            [
-                (
-                    header::LOCATION,
-                    format!("/download/{book_id}/{book_format}"),
-                ),
-                (header::CACHE_CONTROL, "private, no-store".into()),
-            ],
-        )
-            .into_response();
+    if !stable {
+        let current = match signing::version(record.last_modified.as_deref(), record.size) {
+            Ok(current) => current,
+            Err(_) => {
+                return server_error(&format!("book {book_id} has an unreadable last_modified"));
+            }
+        };
+        if version != current {
+            // the book changed after this link was issued: go through /download for a fresh one
+            return (
+                StatusCode::FOUND,
+                [
+                    (
+                        header::LOCATION,
+                        format!("/download/{book_id}/{book_format}"),
+                    ),
+                    (header::CACHE_CONTROL, "private, no-store".into()),
+                ],
+            )
+                .into_response();
+        }
     }
 
     if settings.use_google_drive {
@@ -244,7 +276,7 @@ async fn serve_inner(
     // Embedded metadata: the file is re-exported with the book's current metadata written in.
     let mut staged = None;
     let mut path: PathBuf = disk.clone();
-    if book_format != "kepub" && settings.embed_metadata && !crawler {
+    if !stable && book_format != "kepub" && settings.embed_metadata && !crawler {
         if let Some(dir) = settings.binaries_dir.as_deref() {
             let calibredb = std::path::Path::new(dir).join("calibredb");
             let permit = state
@@ -341,16 +373,18 @@ async fn serve_inner(
         }
         out.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static(if crawler {
+            HeaderValue::from_static(if stable {
+                "public, max-age=3600"
+            } else if crawler {
                 "private, no-store"
             } else {
                 "public, max-age=31536000, immutable"
             }),
         );
-        let canonical = format!(
-            "<https://{host}/files/{book_id}/{book_format}/{version}/{}>; rel=\"canonical\"",
-            signing::signature(&state.secret(&settings), book_id, &book_format, &version)
-        );
+        // One stable canonical for both URL shapes; a signed URL consolidates into it instead of into a version that
+        // changes with every metadata edit.
+        let canonical =
+            format!("<https://{host}/files/{book_id}/{book_format}>; rel=\"canonical\"");
         if let Ok(value) = HeaderValue::from_str(&canonical) {
             out.insert(HeaderName::from_static("link"), value);
         }
