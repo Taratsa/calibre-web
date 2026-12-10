@@ -1,189 +1,114 @@
-# Calibre-Web
+# Calibre-Web (Pustaka fork)
 
-Calibre-Web is a web app that offers a clean and intuitive interface for browsing, reading, and downloading eBooks using a valid [Calibre](https://calibre-ebook.com) database.
+A browsing, reading and downloading site for a Calibre library, deployed at https://pustaka.taratsa.id. This fork
+replaces upstream's Python application with a Rust backend and an Astro SSR frontend; Calibre's `metadata.db` stays
+the source of truth, and no Flask/Python runs at runtime.
 
-> **This fork (Taratsa) does not run upstream's Python app.** The backend is Rust (`rust/backend/`), the public site is
-> Astro (`frontend/`); deployment, route and data-model notes live in [`AGENTS.md`](AGENTS.md) and
-> [`rust/backend/README.md`](rust/backend/README.md). The upstream installation sections below describe the original
-> project, not this deployment.
+*Forked from [janeczku/calibre-web](https://github.com/janeczku/calibre-web), GPL v3. The upstream installation, pip
+and Docker sections at the end describe the original project, not this fork.*
 
-[![License](https://img.shields.io/github/license/janeczku/calibre-web?style=flat-square)](https://github.com/janeczku/calibre-web/blob/master/LICENSE)
-![Commit Activity](https://img.shields.io/github/commit-activity/w/janeczku/calibre-web?logo=github&style=flat-square&label=commits)
-[![All Releases](https://img.shields.io/github/downloads/janeczku/calibre-web/total?logo=github&style=flat-square)](https://github.com/janeczku/calibre-web/releases)
-[![PyPI](https://img.shields.io/pypi/v/calibreweb?logo=pypi&logoColor=fff&style=flat-square)](https://pypi.org/project/calibreweb/)
-[![PyPI - Downloads](https://img.shields.io/pypi/dm/calibreweb?logo=pypi&logoColor=fff&style=flat-square)](https://pypi.org/project/calibreweb/)
-[![Discord](https://img.shields.io/discord/838810113564344381?label=Discord&logo=discord&style=flat-square)](https://discord.gg/h2VsJ2NEfB)
+- **Backend** (`rust/backend`, axum): auth + TOTP 2FA, OPDS 1.2 and 2.0, signed downloads, Readium EPUB reader, PDF
+  reader, OCR cache/API, admin pages, thumbnails, duplicate detection, clippings, full-text index jobs and a
+  read-only PDF compression audit.
+- **Public site** (`frontend/`, Astro SSR): catalog, advanced search, full-text and subtitle search, book/author/
+  entity pages, clipping archive and video collection.
+- **Search**: Manticore over the OCR/EPUB text and video subtitles; a trigram FTS5 index in `app.db` for OPDS search.
+- **Deployment**: Docker Compose (Rust backend, Astro, Manticore), Caddy on the host, Cloudflare in front;
+  `scripts/rebuildd.sh` reseeds and rebuilds the site when the library changes.
 
-<details>
-<summary><strong>Table of Contents</strong> (click to expand)</summary>
+Docs: [AGENTS.md](AGENTS.md) (operations, decisions, measurements) ·
+[rust/backend/README.md](rust/backend/README.md) (routes, design, env vars) · [DEPLOY.md](DEPLOY.md) (deployment).
 
-1. [About](#calibre-web)
-2. [Features](#features)
-3. [Installation](#installation)
-   - [Installation via pip (recommended)](#installation-via-pip-recommended)
-   - [Quick start](#quick-start)
-   - [Requirements](#requirements)
-4. [Architecture](#architecture)
-5. [Docker Images](#docker-images)
-6. [Troubleshooting](#troubleshooting)
-7. [Contributor Recognition](#contributor-recognition)
-8. [Contact](#contact)
-9. [Contributing to Calibre-Web](#contributing-to-calibre-web)
+## Layout
 
-</details>
-
-*This software is a fork of [library](https://github.com/mutschler/calibreserver) and licensed under the GPL v3 License.*
-
-![Main screen](https://github.com/janeczku/calibre-web/wiki/images/main_screen.png)
-
-## Features
-
-- Modern and responsive Bootstrap 3 HTML5 interface
-- Full graphical setup
-- Comprehensive user management with fine-grained per-user permissions
-- Admin interface
-- Multilingual user interface supporting 20+ languages ([supported languages](https://github.com/janeczku/calibre-web/wiki/Translation-Status))
-- OPDS feed for eBook reader apps
-- Advanced search and filtering options
-- Custom book collection (shelves) creation
-- eBook metadata editing and deletion support
-- Metadata download from various sources (extensible via plugins)
-- eBook conversion through Calibre binaries
-- eBook download restriction to logged-in users
-- Public user registration support
-- Send eBooks to E-Readers with a single click
-- Sync Kobo devices with your Calibre library
-- In-browser eBook reading support for multiple formats
-- Upload new books in various formats, including audio formats
-- Calibre Custom Columns support
-- Content hiding based on categories and Custom Column content per user
-- Self-update capability
-- "Magic Link" login for easy access on eReaders
-- LDAP, Google/GitHub OAuth, and proxy authentication support
+| Path | Contents |
+|---|---|
+| `rust/backend/` | the HTTP backend (axum): routes, auth, admin, readers, OCR, jobs, tests |
+| `rust/taratsa_text/`, `rust/text_html/` | corpus analysis, tone/entities and the shared HTML chunker |
+| `rust/rebuildd/` | host daemon that reseeds and rebuilds the Astro image |
+| `frontend/` | Astro SSR public site and the seed scripts |
+| `docker/`, `Dockerfile`, `docker-compose.yml`, `build-frontend.sh` | images and the build entry point |
+| `library/`, `data/` | Calibre library (never edited by agents) and app data (app.db, ocr-cache, analysis) |
 
 ## Architecture
-
-This fork (branch `taratsa`) runs as the Pustaka deployment at `pustaka.taratsa.id`: a Flask backend (Calibre-Web),
-an Astro SSR frontend, and a Manticore full-text index, behind Caddy and Cloudflare. Details per area are in
-[AGENTS.md](AGENTS.md); deployment steps are in [DEPLOY.md](DEPLOY.md).
 
 ### Infrastructure
 
 ```mermaid
 flowchart TB
-    user["Browsers, OPDS and Kobo clients, crawlers"]
+    user["Browsers, OPDS clients, crawlers"]
     cf["Cloudflare CDN<br/>caches /files/*, /_astro/*, covers"]
 
     subgraph host["Host"]
-        caddy["Caddy :80/:443<br/>routes by path, sets Cache-Control"]
-        script["build-frontend.sh<br/>seed + image rebuild"]
-        subgraph caddy_net["Docker network caddy_net"]
-            flask["calibre-web-automated<br/>Flask + gevent :8083<br/>auth, downloads, OPDS, Kobo, readers, OCR and index tasks"]
-            astro["astro-frontend<br/>Astro SSR on Bun :4321<br/>catalog, book, author, search, data pages"]
+        caddy["Caddy :80/:443<br/>path routing, cache headers"]
+        rebuildd["rebuildd<br/>seed + image rebuild + recreate"]
+        subgraph net["Docker: caddy_net + search_net"]
+            rust["calibre-web-automated<br/>Rust axum :8084<br/>auth, admin, downloads, OPDS, readers, OCR, jobs"]
+            astro["pustaka-astro<br/>Astro SSR on Bun :4321<br/>catalog and public pages"]
+            mant["manticore 32.1.3<br/>text_chunks + video_chunks"]
         end
-        subgraph search_net["Docker network search_net, internal, no route out"]
-            manticore["manticore 32.1.3<br/>text_chunks index, no auth, no published port"]
-        end
-        lib[("library/<br/>Calibre metadata.db and book files, written by Flask uploads and edits")]
+        lib[("library/<br/>metadata.db and book files")]
         data[("data/<br/>app.db, ocr-cache, analysis, clippings")]
-        seed[("frontend/src/data<br/>seed JSON: books, slugs, authors, popular")]
+        seed[("frontend/src/data<br/>seed snapshots")]
     end
 
     ocr["TurboOCR server<br/>GPU, TURBOOCR_URL"]
-    umami["Umami analytics"]
-    fb["Formbricks feedback<br/>feedback.taratsa.id"]
-    hc["Hardcover API<br/>optional metadata"]
 
     user --> cf --> caddy
-    caddy -->|"/admin /login /download /files /read /show /opds /kobo /cover /api/read"| flask
-    caddy -->|"everything else, /og, /read/id/ocr"| astro
-    astro -->|"BACKEND_URL"| flask
-    astro -->|"search reads"| manticore
-    flask -->|"index writes"| manticore
-    flask --- lib
-    flask --- data
-    flask -->|"PDF pages"| ocr
-    flask -->|"server-side events"| umami
-    flask -.-> hc
-    user -.->|"widget, tracker"| fb
-    user -.-> umami
-    script -->|"reads"| lib
-    script -->|"reads"| data
-    script -->|"writes"| seed
-    seed -->|"baked into image"| astro
-    seed -->|"mounted read-only, book-slugs.json"| flask
+    caddy -->|"/admin /login /download /files /read /show /opds /cover /static /api/read /tasks /duplicates"| rust
+    caddy -->|"public pages, sitemap, feeds"| astro
+    astro -->|"BACKEND_URL"| rust
+    astro -->|"search"| mant
+    rust -->|"index writes"| mant
+    rust --- lib
+    rust --- data
+    rust -->|"PDF pages"| ocr
+    rebuildd --> seed
+    seed -->|"index snapshots baked into the image"| astro
+    seed -->|"books/ bind mount + book-slugs.json"| rust
 ```
 
-| Component | Role | Exposure |
+- **Cloudflare** caches only `/files/*` (immutable, one year), `/_astro/*` and covers; never `/download/*`,
+  `/read/*`, `/show/*`, `/api/*` or `/opds*`.
+- **Caddy** runs on the host (`/home/wibi/apps/caddy/Caddyfile`), not in compose.
+- **Manticore** has no authentication: it lives only on the internal `search_net`, no published port.
+- **TurboOCR** is an external GPU service; the app refuses to fall back to a local OCR model.
+
+### Routing
+
+| Path | Owner | Behaviour |
 |---|---|---|
-| Cloudflare | CDN in front of Caddy. Caches only `/files/*`, `/_astro/*` and covers; never `/download/*`, `/read/*`, `/show/*`, `/api/*`, `/opds*` | public |
-| Caddy | Host-level reverse proxy, path routing, cache headers, 500 MB upload limit; serves `/_astro/*` and static assets itself with `file_server`; `old.pustaka.taratsa.id` goes straight to Flask | 80/443 |
-| `calibre-web-automated` | Flask app on one gevent loop; owns auth, downloads and counters, OPDS, Kobo, readers, OCR, duplicate scans, admin | `127.0.0.1:8083`, `caddy_net`, `search_net` |
-| `astro-frontend` | Public site rendered per request; reads `src/data` baked into the image, queries Manticore for in-text search | `caddy_net`, `search_net` |
-| `manticore` | Full-text index over OCR/EPUB text (derived data, rebuildable) | `search_net` only |
-| TurboOCR | External GPU OCR server for PDF pages | outbound from Flask |
-
-### Request routing
-
-```mermaid
-flowchart LR
-    req["Request"] --> c{"Caddy path match"}
-    c -->|"/download/*"| dl["Flask: authorize, count, 302"]
-    dl --> files["/files/id/fmt/version/sig<br/>signed, immutable, CDN-cached"]
-    c -->|"/files/*"| files
-    c -->|"/read/* /show/* /api/read/*"| rd["Flask: readers, Readium manifest, OCR API<br/>private, no-store"]
-    c -->|"/opds* /kobo/*"| op["Flask: OPDS 5 min cache, Kobo sync"]
-    c -->|"/cover/* /cover_thumb/*"| cv["Flask: cover or generated title card<br/>1 day cache"]
-    c -->|"/book/NUMBER/"| lg["Flask: 301 to slug via book-slugs.json"]
-    c -->|"/admin* /login* /me /ajax/*"| ad["Flask: stateful pages"]
-    c -->|"/read/id/ocr/fmt/, /og/*.png"| as1["Astro: text reader, OG images"]
-    c -->|"default"| as2["Astro SSR: /, /book/slug/, /author/, /search/, /search/text/, /data, /kliping/, /video/"]
-```
+| `/`, `/book/*`, `/author/*`, `/search/`, `/search/text/`, `/data/`, `/kliping/`, `/video/`, `/entitas/` | Astro SSR | public pages; catalog search is in-process MiniSearch, text search queries Manticore |
+| `/admin*`, `/login*`, `/me*`, `/tasks`, `/duplicates` | Rust | auth, admin pages, task list and duplicate management; `private, no-store` |
+| `/download/<id>/<fmt>` | Rust | authorize, count once (anonymous = user 0), 302 to the signed `/files` URL |
+| `/files/<id>/<fmt>/<version>/<sig>` | Rust | signed immutable bytes, `Cache-Control: public, max-age=31536000, immutable`; never counts |
+| `/opds`, `/opds/*` | Rust | OPDS 1.2 Atom and OPDS 2.0 JSON by content negotiation, search, covers, downloads |
+| `/read/*`, `/show/*`, `/api/read/*` | Rust | reader shells, Readium manifest/members, OCR cache and status API |
+| `/book/<numeric id>/` | Rust | 301 to the canonical slug via `BOOK_SLUGS_PATH` |
+| `/cover*`, `/series_cover/*`, `/static/*` | Rust | covers and generated cards, static assets |
 
 ### Data flow
 
-```mermaid
-flowchart LR
-    subgraph sources["Sources of truth"]
-        calib[("library/metadata.db<br/>+ book files")]
-        appdb[("data/app.db<br/>users, downloads, settings")]
-        cache[("data/ocr-cache<br/>extracted text")]
-        clip[("data/clippings/*.md")]
-    end
+- **Sources of truth.** `library/metadata.db` and the book files are Calibre's; `data/app.db` holds users, settings,
+  downloads, task history, duplicates and clippings state; `data/ocr-cache` holds extracted text; clippings are
+  Markdown files. Rust never alters Calibre's schema or password hashes.
+- **Reseed is batch.** `seed.mjs` reads metadata.db, app.db, the analysis stores, the OCR manifest and published
+  clippings into `frontend/src/data`. Index snapshots are baked into the Astro image; the ~28k per-book JSON files
+  are bind-mounted read-only. `rebuildd` runs the seed + image build + recreate after 90 s of library quiet.
+- **Downloads are counted exactly once.** `/download` counts and redirects to a signed, versioned `/files` URL; the
+  CDN serves that URL for a year, so `/files` must never count.
+- **Search has three layers.** Catalog search is MiniSearch over `books.json` (Astro); `/search/text/` queries
+  Manticore for passages inside books and subtitles; OPDS search uses the trigram FTS5 prefilter in `app.db`.
+- **Background work is a Rust queue.** OCR scans, corpus rebuilds, sentence tone/entities, full-text index,
+  thumbnails and duplicate scans run as cancellable, idempotent jobs; a restart costs a re-run, not data.
+- **PDF compression audit is read-only.** `/admin/pdf-audit` parses every PDF, estimates downsample savings and
+  writes `analysis/pdf_audit.json`; no book file is modified.
 
-    upload["Upload, Calibre edit,<br/>bulk import"] --> calib
-    calib -->|"PDF"| ocr["TurboOCR"] --> cache
-    calib -->|"EPUB text"| cache
+## Upstream project documentation
 
-    cache -->|"chunk ~900 chars"| mant[("Manticore<br/>text_chunks")]
-    cache -->|"Rust taratsa_text<br/>CorpusBuilder"| ana[("data/analysis<br/>corpus, book_text, author_text")]
-
-    calib --> sd["seed.mjs"]
-    appdb --> sd
-    ana --> sd
-    clip -->|"published only"| sd
-    cache -->|"ready list"| sd
-    sd --> json[("frontend/src/data<br/>books, slugs, file URLs,<br/>popular, ocr-ready, clippings")]
-    json -->|"docker image build"| astro["Astro SSR"]
-    json -->|"read-only mount"| flask["Flask: slug redirects"]
-    mant --> astro
-
-    calib -.->|"fingerprint change"| fts[("app.db books_fts<br/>trigram prefilter")]
-    fts --> flask2["Flask: OPDS and legacy search"]
-```
-
-Notes on how the pieces fit:
-
-- **Catalog changes are batch-published.** New or edited books appear on the Astro site after `./build-frontend.sh`
-  (seed from the live `library/metadata.db` and `data/app.db`, rebuild the image, recreate the container, about a
-  minute). Flask serves new books immediately.
-- **Downloads are counted once, served by the CDN.** `/download` authorizes, counts (anonymous = user 0) and 302s to a
-  signed, versioned `/files/...` URL that Cloudflare caches for a year; `/files` never counts.
-- **Search has three layers.** `/search/` is an in-process MiniSearch index over `books.json` (Astro); `/search/text/`
-  queries Manticore (passages inside the books); OPDS and the legacy UI use `cps/db.py` with an FTS5 prefilter.
-- **Text analysis runs off the web loop.** The corpus rebuild (Rust, GIL released) and the full-text reindex are
-  background tasks in Flask's worker; do not restart the Flask container while they or OCR run.
-- **Manticore has no authentication.** It is reachable only on the internal `search_net`; never publish port 9308.
+The sections below are upstream Calibre-Web's README: they describe the original Python application and its pip and
+LinuxServer installation paths. This fork is built and run with Docker Compose and the scripts above; the route,
+data-model and operational notes are in [AGENTS.md](AGENTS.md) and [rust/backend/README.md](rust/backend/README.md).
 
 ## Installation
 
