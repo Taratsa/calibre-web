@@ -2,6 +2,11 @@
 
 Calibre-Web is a web app that offers a clean and intuitive interface for browsing, reading, and downloading eBooks using a valid [Calibre](https://calibre-ebook.com) database.
 
+> **This fork (Taratsa) does not run upstream's Python app.** The backend is Rust (`rust/backend/`), the public site is
+> Astro (`frontend/`); deployment, route and data-model notes live in [`AGENTS.md`](AGENTS.md) and
+> [`rust/backend/README.md`](rust/backend/README.md). The upstream installation sections below describe the original
+> project, not this deployment.
+
 [![License](https://img.shields.io/github/license/janeczku/calibre-web?style=flat-square)](https://github.com/janeczku/calibre-web/blob/master/LICENSE)
 ![Commit Activity](https://img.shields.io/github/commit-activity/w/janeczku/calibre-web?logo=github&style=flat-square&label=commits)
 [![All Releases](https://img.shields.io/github/downloads/janeczku/calibre-web/total?logo=github&style=flat-square)](https://github.com/janeczku/calibre-web/releases)

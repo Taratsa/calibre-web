@@ -1,73 +1,46 @@
 # Calibre-Web Fork Notes
 
 ## Repository Info
-- This is a forked repository from upstream (https://github.com/janeczku/calibre-web)
-- Branch: `taratsa` (custom modifications for Taratsa deployment)
+- Fork of upstream (janeczku/calibre-web); branch `taratsa`.
+- The Python app is gone: there is no `cps/` directory and the runtime image contains no Flask/Python. The backend is
+  `rust/backend` (axum); routes, design and environment variables are in `rust/backend/README.md`.
 
 ## Deployment Pipeline
 
-### Docker Stack
-Services defined in `docker-compose.yml`:
-- `calibre-web-automated` - Flask app (Calibre-Web backend)
-- `rebuild-watcher` - Watches Calibre DB, auto-rebuilds frontend on changes
-
-Backend base image: `python:3.15-slim-bookworm` (GA, set via the
-`PYTHON_VERSION` ARG in `Dockerfile`). The `builder` and `runtime` stages share
-that ARG, so a version change keeps the `/lsiopy` venv ABI-compatible; never pin
-the stages to different Python versions.
+### Docker stack (`docker-compose.yml`)
+- `calibre-web-automated` — Rust backend on `:8084` (image from `Dockerfile`: Rust builder, then
+  `debian:trixie-slim`; Python exists only in the model-export stage that bakes the ONNX tone/emotion/NER models).
+- `astro-frontend` — Astro SSR (`frontend/`), the public site; Caddy proxies to it.
+- `manticore` — full-text index; no published port, internal `search_net` only.
+- Caddy runs on the host (`/home/wibi/apps/caddy/Caddyfile`), not in compose. Names like `@flask` in that file are
+  historical: they route to `calibre-web-automated:8084`, which is the Rust process.
+- `scripts/rebuildd.sh` (host, no systemd) reseeds `frontend/src/data` from the live DBs, rebuilds the Astro image
+  and recreates `pustaka-astro` after 90 s of library quiet (see "Frontend reseed automation").
 
 ```bash
-docker compose build        # Build all images
-docker compose up -d        # Start all services
-docker compose logs -f      # View logs
-docker compose up -d --build rebuild-watcher  # Force rebuild watcher
+docker compose build                 # backend + Astro images
+docker compose up -d
+docker compose logs -f
+./build-frontend.sh                  # seed + Astro image + recreate (rebuildd runs this)
 ```
 
-### Flask App (`calibre-web-automated`)
-Serves API endpoints: `/admin/*`, `/login*`, `/logout`, `/me`, `/register*`, `/remote_login*`, `/read/*`, `/show/*`, `/download/*`, `/send/*`, `/ajax/*`, `/table`, `/downloadlist`, `/cover/*`, `/series_cover/*`, `/opds`, `/opds/*`, `/kobo/*`, `/.well-known/*`, `/metrics`, `/feed.xml`, `/osd.xml`, `/index.xml`, `/robots.txt`, static files under `cps/static/`.
+- **Health check**: compose curls `/healthz/live` (30 s interval, 25 s timeout). The Rust answer is cheap; a slow
+  health answer means host IO or a slow SQLite/Manticore dependency, not a gevent loop. Nothing restarts a container
+  on `unhealthy` here, so it is a status signal.
+- **Language codes stay Calibre's** (`rust/backend/src/language_names.tsv`): the library stores ISO 639-2 terminologic
+  codes (`nld deu fra msa zho ces ...`); Calibre's `canonicalize_lang()` accepts exactly those and returns None for
+  the bibliographic aliases (`dut ger fre may chi cze ...`). Decision (2026-11-24): the upload path does NOT translate
+  aliases, so an upload whose metadata says `dut` is refused as an invalid language. The `hermes` bulk import is the
+  source: fix it to send `nld`/`deu`/`fra`/`msa`, or set the language in Calibre afterwards.
 
-- **Health check**: `curl --max-time 25 /healthz/live`, interval 30 s, timeout 30 s, 4 retries. Flask is ONE gevent loop,
-  so a traffic spike or a bulk import makes the endpoint answer in 1-4 s and now and then past the old 10 s timeout (2 of
-  5 consecutive checks timed out on 2026-11-24 with CPU at 100%). Slow is not dead; nothing restarts a container on
-  `unhealthy` here, so the check is a status signal, not a trigger. Diagnose a busy Flask by thread: the `python3`
-  main thread is the web loop, `Thread-N` is the task worker (OCR, thumbnails, duplicate scans)
-- **Language codes stay Calibre's** (`cps/isoLanguages.py`): the library stores ISO 639-2 terminologic codes (`nld deu
-  fra msa zho ces ...`), and Calibre's own `canonicalize_lang()` accepts exactly those (it returns None for the
-  bibliographic aliases `dut ger fre may chi cze ...`; all 424 codes in `rust/backend/src/language_names.tsv` pass it). By decision
-  (2026-11-24) the upload path does NOT translate aliases: an upload whose metadata says `dut` is reported as "'dut' is
-  not a valid language" and gets no language. An earlier version mapped the 20 aliases to their terminologic twins;
-  every target was a Calibre-valid code, so it stored nothing foreign, but it was removed to keep the app strictly on
-  Calibre's own vocabulary. The `hermes` bulk import is the source (116 such errors in 2 hours): fix it to send
-  `nld`/`deu`/`fra`/`msa`, or set the language in Calibre afterwards
-
-### Rebuild Watcher (`rebuild-watcher`)
-- Polls `metadata.db` every 5 seconds for changes
-- Debounces 10 seconds before rebuilding
-- Runs `seed.mjs` + `astro build` in Docker
-- Outputs to `./frontend/dist/`
-- Environment variables (see `.env.example`):
-  - `CALIBRE_DB_PATH` - Path to metadata.db
-  - `APP_DB_PATH` - Path to app.db
-  - `FRONTEND_OUTPUT` - Output directory
-  - `WEBHOOK_TOKEN` - Token for rebuild webhook
-  - `DEBOUNCE_SECONDS` - Wait after DB change (default: 10)
-  - `POLL_INTERVAL_SECONDS` - DB check frequency (default: 5)
-
-### Static Frontend (Astro)
-Built by `rebuild-watcher` or manually via:
-```bash
-./build-frontend.sh
-```
-
-Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
-
-- **`frontend/src/data/books/` is NOT tracked** (changed 2026-11-27, `.gitignore`). The ~24.5k per-book JSON files are
-  reseed output (`seed.mjs`, rewritten wholesale on every run), and committing them made a reseed commit ~15,000
-  changed paths: `commit.draft()` ran for 5+ minutes at 90% CPU and 1-2 GB three times (2026-11-24, 11-25, 11-27).
-  They still exist on disk and are baked into the image by `./build-frontend.sh`, so nothing changes at runtime.
-  A fresh clone has NO `books/` directory: run `./build-frontend.sh` (or `node scripts/seed.mjs`) before building the
-  frontend image. The other snapshots (`books.json`, `authors.json`, `book-slugs.json`, `legacy-book-slugs.json`, ...)
-  stay tracked; `book-slugs.json` is copied into the Flask image. Old commits keep the per-book history
+### Frontend data and builds
+- `frontend/src/data/books/` (~28k per-book JSON) is NOT tracked and not baked into the image: it is bind-mounted
+  read-only from `./frontend/src/data/books` into `pustaka-astro` (`docker-compose.yml`), because copying it into an
+  image layer was the dominant build cost. The other snapshots (`books.json`, `authors.json`, `book-slugs.json`,
+  `legacy-book-slugs.json`, ...) stay tracked. A fresh clone must run the seed before `docker compose up`:
+  `./build-frontend.sh` or `node scripts/seed.mjs`.
+- The image bakes the index snapshots; a reseed still needs the rebuild/recreate above for catalogue changes, even
+  though new per-book detail files appear at once through the mount.
 
 ### Video Transcripts (`/video/<id>/`)
 - The video page renders a collapsible "Subtitel" section from
@@ -143,23 +116,15 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 ## Download Tracking
 
 ### Anonymous Downloads
-- **Location**: `cps/helper.py:1245-1246`
-- Anonymous downloads are now tracked (user_id=0)
-- Previously only authenticated users were tracked
-- Hot Books section now includes all downloads
-- user_id=0 rows reference the `__anonymous__` sentinel user (id=0), inserted
-  idempotently at startup by `_ensure_anonymous_downloads_user()` in `cps/ub.py`
-- **Counter policy (decided 2026-10-18)**: bot/crawler downloads COUNT (no UA
-  filtering), historical counts are kept as-is (no rebaselining), no scheduled
-  reseed of `popular.json`, and incomplete/aborted transfers COUNT (the
-  increment runs when the response is built, before streaming finishes)
-- **FK policy**: foreign keys are enforced ONLY on the dedicated download
-  counter engine (`PRAGMA foreign_keys=ON` via the connect listener in
-  `cps/ub.py`), which is why the `__anonymous__` row must exist. App-wide
-  enforcement stays OFF: `audit_log` and other children keep referencing
-  deleted users, so global FK would break `_delete_user`.
-- `/downloadlist` excludes user_id=0 from its per-user join (and the alphabet
-  list) and renders the anonymous total as its own bucket instead
+- Rust counts every anonymous download as user 0 (`download.rs`, the same upsert as the old `ub.update_download`, on
+  a connection with `PRAGMA foreign_keys=ON`). User 0 is the `__anonymous__` sentinel row created idempotently at
+  app.db init (`appdb_init.rs`).
+- Counter policy (2026-10-18): bot/crawler downloads COUNT (no UA filtering), historical counts stay as-is, no
+  scheduled reseed of `popular.json`, and incomplete/aborted transfers COUNT (the increment runs when the response
+  is built, before streaming finishes).
+- FK policy: foreign keys are enforced ONLY on the download counter connection, which is why the sentinel row must
+  exist. App-wide enforcement stays OFF: `audit_log` and other children keep referencing deleted users.
+- Hot Books is `/hot` and `/opds/hot`. The legacy `/downloadlist` page is retired (`retired_legacy.rs` answers 404).
 
 
 ### Hot Books ("Most Downloaded")
@@ -194,17 +159,17 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
 - Conforms to OPDS 1.2 specification
 - OPDS 2.0 (`application/opds+json`) is served by Rust through content negotiation on the same URLs (see "OPDS in Rust")
 
-### OPDS in Rust (2026-11-29, written: deploy pending)
+### OPDS in Rust
 - `rust/backend/src/opds.rs` serves the anonymous guest's feeds: `/opds`, `/opds/`, `/opds/osd`, `/opds/new`, `/opds/rated`, `/opds/stats`,
   `/opds/books[?offset]`, `/opds/books/letter/<x>`, `/opds/author[?offset]`, `/opds/author/letter/<x>`,
   `/opds/author/<id>`, `/opds/publisher`, `/opds/publisher/<id>`, `/opds/category[+letter]`, `/opds/category/<id>`,
   `/opds/series[+letter]`, `/opds/series/<id>`, `/opds/formats`, `/opds/formats/<fmt>`, `/opds/ratings[/<id>]`, `/opds/language[/<id>]` and `/opds/search…`; `/opds/stats`
   returns read-only JSON counts from `books`, `authors`, `tags` and `series`. The four `/opds/cover…` aliases go
   through `cover.rs` (Flask's `get_book_cover(book_id)`: always the original JPEG, no `Accept` negotiation). Everything
-  else under `/opds/` stays on Flask through `opds_guard.rs`, which keeps the 2FA refusal.
+  else under `/opds/` is answered 404 after the 2FA refusal (`opds_guard.rs`); there is no Flask path.
 - **Byte parity, not just equivalence**: the Atom output copies the templates' Jinja white space (block tags at column 0,
   `trim_blocks` off), MarkupSafe escaping and werkzeug path quoting; gettext strings come from the app's own catalogs
-  (`messages.mo`, read by a small MO parser, `en`/`id` only; any other negotiated locale goes to Flask). Compared
+  (`messages.mo`, read by a small MO parser, `en`/`id` only; any other locale is negotiated to `en`). Compared
   against live Flask on 50 URLs (root, osd, new + offsets, letters incl. `%22`/`%23`, author/publisher/category/series/
   formats indexes and datasets, covers, proxied feeds), 0 body or status differences, with and without
   `Accept-Language: id-…`. On the search feed: same bytes on 16 queries (multi-word, wildcards, `+`, quotes, empty).
@@ -213,7 +178,7 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   locale outside `en`/`id`, and the feeds not ported (`hot` deletes download rows, `discover` is random,
   `shelfindex` is per-user; `readbooks`/`unreadbooks` are retired to a Rust 404, see below). `/opds/stats` is the public JSON count
   endpoint; it reads `books`, `authors`, `tags` and `series` read-only. A failed query or an odd offset
-  (`?offset=abc`, Flask 500) goes to Flask too; `/opds/rated` is now the deterministic public exception and filters
+  (`?offset=abc` answers 500, like Flask). `/opds/rated` is the deterministic public exception and filters
   `ratings.rating > 9` with the same guest visibility query.
 - **Search** ports `search_query` + `get_search_results`: LIKE over title, every author word, tags, series, publishers,
   ordered by `books.sort`, with `limit+1` total estimate. It narrows the scan with the trigram index (`books_fts` in `app.db`),
@@ -230,18 +195,11 @@ Output served by Caddy from `/srv/frontend/dist` (mapped from `frontend/dist/`).
   Rust JSON feed validated with ajv against `specs.opds.io/schema/feed.schema.json` (and the Readium graph it
   references). An empty result has no publication to list, so the feed offers the templated search link as `navigation`
   (the schema requires one non-empty collection). `/opds/osd` has no 2.0 form and stays Atom.
-- Capability limits (documented, not worked around): `/opds/hot` and `/opds/discover` are not ported even for a guest
-  whose sidebar shows them.
-  `/opds/language` and `/opds/language/<id>` are Rust's only when the sidebar has the language bit (Flask 404s otherwise) and
-  the id is a plain decimal; names come from the ISO table for the `en`/`id` locale (`Unknown` for a code outside it), sorted by
-  name; a guest bound to one language gets only that row, and a missing row goes to Flask. Tested only, not compared with live Flask.
-  `/opds/ratings` and `/opds/ratings/<id>` are Rust's only when the sidebar has the rating bit (Flask 404s otherwise) and
-  the id is a plain decimal; labels are Flask's `{} Stars` over a ten-place Decimal (`4.0000000000 Stars`, `0E-10 Stars`).
-  The navigation list is tested only, not compared with live Flask (the live guest sidebar has no rating bit). `/opds/rated` is Rust's only when the guest's sidebar has the best-rated bit (Flask 404s otherwise, so
-  Rust hands the request over); it lists books with a rating above 9 (`ratings.rating > 9`, i.e. more than four stars),
-  newest `timestamp` first. OPDS 2.0 is Rust-only output: Flask never produced it, so there is no parity baseline.
-- The production Caddyfile already sends `/opds /opds/*` to Rust first with Flask as failover (its comment there still
-  says "OPDS feeds and downloads stay Flask's" — stale, update on the next Caddy edit).
+- Capability limits: `/opds/hot` and `/opds/discover` are not served (404). `/opds/language[/<id>]` and
+  `/opds/ratings[/<id>]` exist only when the guest's sidebar has the matching bit (404 otherwise); labels are
+  `{} Stars` over a ten-place Decimal (`4.0000000000 Stars`, `0E-10 Stars`) and ISO language names for `en`/`id`
+  (`Unknown` for a code outside it). OPDS 2.0 is Rust-only output; Flask never produced it, so there is no parity
+  baseline. `/opds` is Rust's only; the Caddyfile comment saying feeds stay Flask's is stale.
 
 ## Search
 
@@ -288,30 +246,19 @@ Two live search systems (plus the legacy advanced-search form):
   with `search/text.astro`. Checked live: "pembebasan nasional rakyat tertindas" has 0 catalog hits and shows 3 passages
   plus "Lihat 24 buku" (the same 24 as `/search/text/`); "Keluarga Besar" (7 catalog hits) and a nonsense word show none.
 
-### Backend search (OPDS, `/ajax/listbooks`, legacy UI)
-- `cps/db.py:search_query()` keeps the `ILIKE '%term%'` OR-query as the
-  source of truth, now narrowed by a trigram FTS5 prefilter
-- The index lives in `app.db` (`books_fts` + `books_fts_meta`), never in
-  `library/`; `CalibreDB._rebuild_fts_index()` attaches `metadata.db`
-  read-only and rebuilds (~200 ms) when the fingerprint
-  `COUNT(*)|MAX(last_modified)` of `calibre.books` changes (checked per
-  search, so external Calibre edits are picked up)
-- Parity invariant: for eligible terms every LIKE hit is an FTS hit
-  (verified exhaustively over the catalog vocab), so the FTS ids only narrow
-  the scan and an empty candidate set skips it entirely (miss queries ~25 ms)
-- Terms with LIKE wildcards (`%`/`_`), words shorter than 3 chars, or
-  control characters bypass the prefilter (trigram cannot cover them); any
-  index/FTS error falls back to plain LIKE
-- Searchable custom columns disable the prefilter (they are not indexed);
-  with them configured the query is exactly the old LIKE query
-
-### OPDS search pagination
-- `/opds/search/<path:query>` returns `config.config_books_per_page` entries
-  per page with `rel="next"`/`rel="previous"` links (`?offset=N`); it no
-  longer renders every hit in one Atom page
-- `/opds/search?query=...` 302-redirects to the path variant (canonical;
-  `feed.xml` builds next/prev from `request.path`, which would drop `?query=`)
-- `cps/templates/feed.xml` supports a `link_query` base for those links
+### Backend search (OPDS)
+- Rust's `opds.rs` (`search_page`, the port of `search_query` + `get_search_results`) keeps the `LIKE '%term%'`
+  OR-query as the source of truth, narrowed by the trigram FTS5 prefilter in `fts_index.rs`.
+- The index lives in app.db (`books_fts` + `books_fts_meta`), never in `library/`; it rebuilds (~1.8 s) when the
+  fingerprint `COUNT(*)|MAX(last_modified)` of `calibre.books` changes, checked per search, so external Calibre
+  edits are picked up (~9 ms when fresh).
+- Parity invariant: for eligible terms every LIKE hit is an FTS hit (verified over the catalog vocab), so FTS ids
+  only narrow the scan and an empty candidate set skips it (miss queries ~15 ms warm vs ~220 ms LIKE).
+- Terms with LIKE wildcards (`%`/`_`), words shorter than 3 chars and control characters bypass the prefilter; any
+  index error falls back to plain LIKE. Searchable custom columns disable the prefilter (not indexed).
+- `/ajax/listbooks` and the legacy book table are retired (`retired_legacy.rs`, 404). `/opds/search` uses this path;
+  its pagination is `config_books_per_page` per page with next/previous links (`?offset=N`), and
+  `/opds/search?query=...` 302s to the canonical path variant.
 
 ### Full-text search (inside the book text, Manticore)
 - `/search/text/` (Astro, SSR, `noindex`) searches the OCR/EPUB text itself and shows the best passage per book with
@@ -419,14 +366,11 @@ Two live search systems (plus the legacy advanced-search form):
   without bound. Add paging or a cap when it gets long. If the history cannot be loaded or an ID cannot be reserved,
   the queue falls back to memory only (logged)
 
-## Static Files Location
-| Path | Location | Served By |
-|------|----------|-----------|
-| `cps/static/` | In Docker container | Flask |
-| `frontend/public/` | `/srv/frontend/public/` | Caddy |
-| `frontend/dist/` | `./frontend/dist/` | Rebuild watcher output |
-
-**Important**: Changes to `cps/static/` require Docker rebuild. Changes to `frontend/public/` require frontend rebuild.
+## Static Files
+- `rust/backend/assets/static/` — served by the Rust backend (`/static/*`, `static_files.rs`); changes need an image
+  rebuild.
+- `frontend/public/` — copied into the Astro build and served by the SSR container; changes need a frontend rebuild.
+- `frontend/src/data/` — seed output: `books/` is the bind mount, the index snapshots are baked at image build.
 
 ## Upstream Sync
 - When syncing from upstream, committed changes are preserved
@@ -437,35 +381,24 @@ Two live search systems (plus the legacy advanced-search form):
 ## Important Notes
 
 ### DO NOT Touch
-- **NEVER modify or delete files in `library/` folder** - these contain production book files 
+- **NEVER modify or delete files in `library/` folder** - these contain production book files
 
-### Modified Files
-- `cps/helper.py` - Server-side Umami analytics, WebP conversion, anonymous download tracking
-- `cps/web.py` - Trailing slash route for book detail pages, WebP detection
-- `cps/opds.py` - OPDS feed endpoints
-- `cps/db.py` - Trigram FTS5 search prefilter (index in app.db, auto-rebuild on catalog change) + LIKE fallback
-- `cps/templates/feed.xml` - `link_query` pagination base for OPDS search next/prev links
-- `cps/text_analysis.py`, `cps/text_analysis_store.py`, `cps/tasks/text_analysis.py`, `cps/sentiment_lexicon.json` and
-  `rust/taratsa_text/` - Corpus text statistics and the book-page tone line for `/data` (see Corpus Statistics)
-- `cps/templates/layout.html` - Umami tracking for downloads
-- `cps/templates/detail.html` - JSON-LD structured data, canonical URL
-- `cps/templates/author.html` - JSON-LD structured data
-- `cps/templates/readpdf.html` - PDF viewer configuration
-- `docker-compose.yml` - Docker services definition
-- `docker/entrypoint.sh` - Custom init replacing s6-overlay (user setup, first-boot DB init, non-root exec)
-- `scripts/rebuildd.sh` - supervisor for `pustaka-rebuildd` (the only frontend rebuild trigger; `@reboot` cron, no systemd)
-- `Caddyfile` - Caddy proxy configuration (on host)
-- `frontend/src/pages/search.astro` - MiniSearch-backed search page (counts, empty state)
-- `frontend/src/utils/search.ts` - In-process search index (`searchBooks`); `frontend/src/utils/liveSearch.ts` deleted as dead code
+### Repository layout
+- `rust/backend/` — the whole HTTP backend (routes, design and env vars in its `README.md`).
+- `rust/taratsa_text/`, `rust/text_html/` — corpus analysis/entity engine and the shared HTML chunker.
+- `rust/rebuildd/` — host reseed daemon.
+- `frontend/` — Astro public site.
+- `scripts/`, `docker/`, `Dockerfile`, `docker-compose.yml`, `build-frontend.sh`.
+- `library/` production books; `data/` app.db, OCR cache, clippings.
+- No `cps/`: the Flask app was retired on 2026-12-02.
 
 ### Key Features
 - Umami analytics tracking for downloads (browser + server-side)
 - Browser error tracking (Umami v3.5+, `data-errors="true"` on the tracker in `BaseLayout.astro`): uncaught JS errors
   and unhandled promise rejections are grouped under Umami's Monitoring → Errors. The self-hosted server must be on
   v3.5+ (migration `27_add_error_tracking`)
-- Umami `epub-read` / `pdf-read` events (`book_id`, `format`, `title`) fired on load by the standalone
-  reader pages `read.html` / `readpdf.html` via the shared `cps/templates/umami_reader.html` partial
-  (these pages do not extend `layout.html`, so they load the Umami script themselves)
+- Umami `epub-read` / `pdf-read` events (`book_id`, `format`, `title`) fired on load by the reader pages Rust renders
+  (`epub_page.rs`, `reader.rs`); those pages do not extend the site layout, so they load the Umami script themselves.
 - Formbricks feedback widget (`BaseLayout.astro`, served from `feedback.taratsa.id`, workspace `cmuxi018b…`): a failed
   first sync makes the SDK store `{status:{value:"error",expiresAt:+10min}}` with NO config; until it expires the SDK
   skips initialization and its page-view check throws "config is null, maybe the init function was not called?" on
@@ -482,15 +415,11 @@ Two live search systems (plus the legacy advanced-search form):
 - Anonymous download tracking for Hot Books
 - OPDS feed for ebook reader compatibility
 - App-level WebP conversion for cover images
-- Canonical URLs for SEO. Numeric `/book/<id>/` URLs 301-redirect to the slug
-  form: Caddy's `@legacy_book` matcher sends them to Flask (`web.show_book`),
-  which resolves the ID via `frontend/src/data/book-slugs.json` (generated by
-  `seed.mjs`). The Flask container mounts the whole `frontend/src/data` directory read-only at
-  `/app/calibre-web/seed-data` and `BOOK_SLUGS_PATH` points at the file inside it, and `_get_book_slugs()`
-  (`cps/web.py`) re-reads it whenever its mtime changes - so seed regenerations take effect without rebuilding the
-  backend image. Mount the directory, never the single file: a single-file bind mount follows the inode, so a git
-  stash/checkout/pull (which replaces the file) leaves the container on a deleted copy and new books 404 on
-  `/book/<id>/` until a restart (happened 2026-11-25, ids 21585-21617).
+- Canonical URLs for SEO. Numeric `/book/<id>/` URLs 301-redirect to the slug form; Rust's `legacy.rs` resolves the id
+  through `BOOK_SLUGS_PATH`, a file inside the bind-mounted `frontend/src/data` directory (not a single-file mount: a
+  single-file bind follows the inode, so a git stash/checkout/pull leaves the container on a deleted copy and new
+  books 404 on `/book/<id>/` until a restart; happened 2026-11-25, ids 21585-21617). The backend re-reads the file
+  when its mtime moves, so a reseed needs no backend rebuild.
 - **Frontend design system**: Scandinavian minimal
   (github.com/ericzakariasson/scandinavian-design). Neutrals are alpha-black
   ladders (light) / alpha-white ladders (dark) - never warm/cool gray casts;
@@ -502,59 +431,25 @@ Two live search systems (plus the legacy advanced-search form):
   with every pixel white and the alpha channel unchanged. `BaseLayout.astro` renders both `<img class="logo-light">` and
   `<img class="logo-dark">` in the brand link and `global.css` shows one, using the same rules as the theme toggle
   icons (system `prefers-color-scheme` unless the reader chose a theme, and `data-theme` wins). A `<picture media>`
-  would ignore the manual toggle, so it is not used. The Flask templates (`cps/templates`, legacy UI) and the JSON-LD
-  `logo` keep the black PNG. Regenerate the white copy if the logo changes (Pillow: keep alpha, set RGB to 255)
+  would ignore the manual toggle, so it is not used. The JSON-LD `logo` keeps the black PNG. Regenerate the white
+  copy if the logo changes (Pillow: keep alpha, set RGB to 255).
 
-### Smart Duplicate Detection System & Management
-- **Endpoint**: `/duplicates` (sidebar link, admin/edit users only)
-- Detection combines hybrid SQL candidate prefiltering + Python fuzzy title/author
-  normalization (`cps/duplicate_index.py`, data layer, no UI deps)
-- Configurable matching rules (`duplicate_settings` row id=1 in app.db): title,
-  author, language, series, publisher, format; scan method (hybrid/python/sql);
-  scheduled incremental scans (crontab via APScheduler in `cps/schedule.py`);
-  optional auto-resolution with strategies newest/oldest/merge/highest_quality_format/
-  most_metadata/largest_file_size and a cooldown
-- Persistent per-book index (`duplicate_book_key`) + cached groups
-  (`duplicate_index_cache`) enable incremental scans (books added since last scan)
-  and post-ingest check hooks (upload/edit/delete in `cps/editbooks.py` queue a
-  hidden incremental `TaskDuplicateScan`)
-- Bulk imports: `notify_book_changed()` (`cps/duplicate_index.py`) is DEBOUNCED. It collects the changed ids and queues
-  ONE incremental scan after `SCAN_DEBOUNCE_SECONDS` (20 s) without another change, and never later than
-  `SCAN_MAX_DELAY_SECONDS` (120 s) after the first, so an import of N books costs about N x 3 s / 120 s scans instead
-  of N. The scan is queued from a daemon `threading.Timer`; ids pending at a crash are lost, but the index is already
-  marked pending and the startup `queue_full_scan_if_stale()` heals it. If a scan is still WAITING in the worker queue it
-  absorbs the ids (`TaskDuplicateScan.add_book_ids()`, closed under a lock when the scan starts). An incremental scan
-  whose index is behind the library by more books than it covers (`has_valid_duplicate_index_baseline()` false), or
-  whose batch exceeds `MAX_INCREMENTAL_BOOK_IDS`, rebuilds the index in place (`_full_scan()`, ~5 s) instead of marking
-  it "pending: manual scan required" and exiting. History: before this, 251 of 285 scans in 30 minutes exited at "no
-  valid duplicate index baseline" and the index stayed 424 books behind; a first version without the debounce still
-  queued 40 scans for 80 uploads
-- Known race: the scan reads through the process-wide `ub.session` while uploads commit on it, so a scan that overlaps
-  an upload commit can fail with "This session is in 'prepared' state" (logged, the task fails, the next scan heals the
-  index; 5 of ~40 scans failed that way during an 80-upload import, no 500s and no failed uploads). Zero occurrences in
-  the 7 h before the change, when scans exited early; the likely reason is that they now hold the session for seconds
-  instead of milliseconds [INFERENCE]. The structural fix is a private short-lived `Session` for the scan's reads, like
-  the dedicated write path (`_app_transaction()`); about 20 `ub.session` call sites in `cps/duplicate_index.py`
-- One-click dismiss/undismiss per user (`DismissedDuplicateGroup`), batch
-  preview + execute resolution (`cps/duplicate_resolve.py` — kept free of UI code
-  so background tasks can use it), backups of deleted books under
-  `<app.db dir>/processed_books/duplicate_resolutions/`, audit-log entries
-  (`action="duplicate_resolution"`)
-- Deletion reuses stock helpers (`helper.delete_book` + `editbooks.delete_whole_book`);
-  the lazy `duplicate_resolve -> editbooks` import is a documented
-  import-linter ignore (the Python app and its import-linter config were deleted)
-- UI: `cps/templates/duplicates.html` + `cps/static/js/duplicates.js`
-- Background scan task: `cps/tasks/duplicate_scan.py` (`TaskDuplicateScan`)
-- Background resolution task: `cps/tasks/duplicate_resolve.py`
-  (`TaskDuplicateResolve`). **Resolution MUST NOT run in a request handler**:
-  the WSGI server is cooperative gevent with no threadpool
-  (`cps/server.py`, `spawn=Pool()`), so a multi-minute resolution that copies
-  and deletes whole book folders blocks every other request and Cloudflare
-  answers 524. `POST /duplicates/execute-resolution` queues the task and
-  returns `{queued, task_id}` immediately; the UI polls `/duplicates/status`
-  (`resolving` flag) and reloads when it clears. A second request returns 409
-  while one is running/queued.
-- `/duplicates/invalidate-cache` internal endpoint is CSRF-exempt
+### Duplicate detection (`/duplicates`)
+- Rust owns the whole subsystem: `duplicate_index.rs` (key, index, scan), `duplicates_admin.rs` (page, status, scan
+  trigger, dismiss/undismiss, cache invalidation) and `duplicates_resolve.rs` (settings, preview, execute, poll).
+  The key contract is the old `duplicate-index-v1`: `duplicate_book_key` + `duplicate_index_cache` rows, lowercase
+  title/primary author/language/series/publisher, sorted lowercase formats, SHA-256 over the enabled `(field,value)`
+  list; the group hash is MD5 of lowercase `title|author` (display compatibility, not security).
+- Settings live in `duplicate_settings` row 1 (fields, scan method, schedule, auto-resolve strategy/cooldown, format
+  priority). A scan from `/duplicates` queues `DuplicateScanJob`; it is incremental, and an untrustworthy baseline
+  (or a batch over `MAX_INCREMENTAL_BOOK_IDS`) rebuilds the index in place instead of stopping. Bulk changes debounce
+  one scan (20 s quiet, at most 120 s) instead of one scan per upload.
+- Resolution runs as a queue job, never in the request: `/duplicates/execute-resolution` answers
+  `{queued, task_id}`, a second request gets 409 while one runs, and the page polls `/duplicates/resolving`
+  (htmx fragment) until it clears. Deletion reuses the shared cleanup (`books_delete`/`books_merge`), backs losing
+  folders up under `<app.db dir>/processed_books/duplicate_resolutions/`, and writes one
+  `action="duplicate_resolution"` audit row.
+- `/duplicates/invalidate-cache` is CSRF-exempt (internal endpoint).
 
 ### EPUB Reader (Readium ts-toolkit)
 - **The readium publication routes are served by Rust for the anonymous visitor since 2026-11-27 ~23:4x WIB**
@@ -562,17 +457,15 @@ Two live search systems (plus the legacy advanced-search form):
   `Caddyfile.pre-readium.2026-11-27`). Manifest/positions bytes equal Flask's (Python `json.dumps` shape: key order,
   `", "`/`": "` separators, `ensure_ascii`, `repr` floats; 600 pairs identical over 300 EPUBs, 558 resource members
   identical). Clean XHTML/SVG members are served with their exact bytes; a member that would be sanitised
-  (`<script>`, `on*`, `srcdoc`, `javascript:`), every `text/html` member, unparsable markup, a cookie that does not
-  verify and the guest ACL gates are proxied to Flask, whose lxml rewrite cannot be reproduced byte for byte; a verified
-  cookie is served with that user's filters (see the session-cookie bullet). Changing the manifest shape means changing
-  `pyjson.rs` and `readium.rs` together, then rerunning the Flask comparison.
+  (`<script>`, `on*`, `srcdoc`, `javascript:`), every `text/html` member and unparsable markup are sanitised or
+  answered 404 in Rust (never proxied); a verified cookie is served with that user's filters (see below). Changing
+  the manifest shape means changing `pyjson.rs` and `readium.rs` together, then rerunning the Flask comparison.
 - **Flask's session cookie is verified in Rust** (`rust/backend/src/session.rs`, 2026-11-27 ~00:5x WIB):
   `URLSafeTimedSerializer(secret, salt="cookie-session", key_derivation="hmac", digest_method=sha1)` with the payload
   zlib-compressed (leading `.` on the base64 text) and the 31-day age check, plus the `user_session` row check from
-  `cps.usermanagement.load_user`. Readium and both OCR routes use it for logged-in users; a cookie that does not verify,
-  `SECRET_KEY_FALLBACKS`, or any unresolved case is proxied to Flask rather than answered as a guest. Changing the
-  signer, the salt, the session lifetime or the revocation columns means changing Flask and Rust together and rerunning
-  the itsdangerous comparison (`SESSION_TEST_COOKIE` in `tests/files.rs`).
+  `cps.usermanagement.load_user`. Readium and both OCR routes use it for logged-in users; a cookie that does not verify
+  is the anonymous visitor. Changing the signer, salt, lifetime or revocation columns means changing `session.rs` and
+  rerunning the itsdangerous comparison (`SESSION_TEST_COOKIE` in `tests/files.rs`).
 - **The EPUB reader shell is rendered by Rust for anonymous visitors** (`rust/backend/src/epub_page.rs`, 2026-11-28; the
   public site has no reader accounts). It is the first Rust code that WRITES a cookie: it mints Flask's session cookie
   (`{"csrf_token": …}`, `hmac` derivation, salt `cookie-session`) and the Flask-WTF token (salt `wtf-csrf-token`,
@@ -622,17 +515,13 @@ Two live search systems (plus the legacy advanced-search form):
   process, so reseed + image rebuild refreshes it) and, below them, text statistics of the **whole corpus**
   (`components/CorpusAnalysis.astro`, styles in `src/styles/analysis.css`). Per-book analysis is limited to the
   "Tentang teks" block on book pages (see below)
-- Statistics are derived from the OCR/EPUB text cache, never from the files: `cps/text_analysis.py` (the Python seam:
-  stopwords, constants, `CorpusBuilder`), `cps/text_analysis_store.py` (storage), `cps/tasks/text_analysis.py`
-  (`rebuild_corpus`, `TaskTextAnalysis`)
-- The computation is the plain Rust library `rust/taratsa_text` (crate `taratsa_text`, `rlib`; its PyO3/maturin module was
-  removed 2026-12-02): `CorpusBuilder.add()/result()/book_text()/author_text()` plus `html_to_blocks()`, which the full-text
-  index (`rust/backend/src/fulltext.rs`) also uses. The backend's `analysis_job.rs` drives it on the task worker's blocking
-  thread; the similarity pass runs on a rayon pool of at most 6 threads so the web loop keeps a core. `src/constants.rs` is
-  the only place the tuning constants are defined; the stopword and lexicon JSON files sit beside it and are embedded.
-  Change a rule there, then bump `ANALYSIS_VERSION`. `cargo test` in the crate covers the text pipeline. Measured
-  2026-11-24 over 14,936 cached documents: 159 s end to end, 1.3 GB peak RSS (the earlier pure-Python implementation:
-  759 s, 3.4 GB), with `corpus.json`, `book_text.json` and `author_text.json` byte-identical between the two
+- Statistics are derived from the OCR/EPUB text cache, never from the files. There is no Python seam: the plain Rust
+  library `rust/taratsa_text` (`CorpusBuilder.add()/result()/book_text()/author_text()` plus `html_to_blocks()`,
+  shared with `fulltext.rs`) computes them, and `analysis_job.rs` drives it on the task worker's blocking thread
+  (similarity on a rayon pool of at most 6 threads). `src/constants.rs` is the only place the tuning constants live;
+  the stopword/lexicon JSON sits beside it and is embedded. Change a rule there, then bump `ANALYSIS_VERSION`.
+  `cargo test` covers the text pipeline. Measured 2026-11-24 over 14,936 cached documents: 159 s, 1.3 GB peak RSS
+  (the old pure-Python build: 759 s, 3.4 GB), with identical output files.
 - Hyphenation breaks are joined before anything counts words (`html_to_blocks` in `rust/taratsa_text/src/text.rs`):
   an attached hyphen, whitespace (a line end, or the space TurboOCR writes) and a lowercase continuation become one
   word (`Nasio-\nnal` and `mengu- mumkan` -> `Nasional`, `mengumumkan`). A repeat (`kata- kata`) stays reduplication,
@@ -655,7 +544,7 @@ Two live search systems (plus the legacy advanced-search form):
   difference) and locks per book instead of globally: 303 s -> 181 s. `optimize index text_chunks option cutoff=1,
   sync=1` afterwards still takes ~145 s and is not parallelisable
 - Tone line on the book page ("Sentimen kata"): `profile.sentiment` = `{score, positive, negative}` or `null`, where
-  `score` = (positive - negative) / hits in [-1, 1]. Words come from `cps/sentiment_lexicon.json` (hand-curated
+  `score` = (positive - negative) / hits in [-1, 1]. Words come from `rust/taratsa_text/src/sentiment_lexicon.json` (hand-curated
   Indonesian evaluative words, single tokens, under this repository's licence - InSet has no licence and VADER's
   lexicon is English); the rules are VADER's design (`rust/taratsa_text/src/sentiment.rs`): a negator within the 3
   previous words flips the sign, a booster within 2 doubles the hit, a contrastive conjunction ("tetapi", "but") ends
@@ -667,7 +556,7 @@ Two live search systems (plus the legacy advanced-search form):
   and says it is a rough estimate. The profile also carries `trend`: 16 sections from start to end of the book, each
   the same ratio over that section, `null` where a section has fewer than `SENTIMENT_TREND_MIN_HITS` (5) hits; the
   value is an empty list when fewer than 8 sections qualify, and the page then draws no graph. `emotions` is
-  `[[code, hits], ...]` over Plutchik's eight (`cps/sentiment_lexicon.json` -> `emotions`: anger, fear, sadness, joy,
+  `[[code, hits], ...]` over Plutchik's eight (`rust/taratsa_text/src/sentiment_lexicon.json` -> `emotions`: anger, fear, sadness, joy,
   trust, surprise, disgust, anticipation; a word may carry several), most frequent first, empty below
   `SENTIMENT_EMOTION_MIN_HITS` (30); a negated emotion word ("tidak takut") is dropped, not flipped. The page shows the
   top three as shares of all emotion words. Sentence-level sanity check against human labels (IndoNLU, MIT): `smsa`
@@ -767,7 +656,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Storage: `<OCR_CACHE_DIR>/../analysis/corpus.json` (`/config/ocr-cache/analysis`), rebuilt as a whole, never
   patched. Bump `ANALYSIS_VERSION` whenever a metric or its definition changes (an older file is then ignored until
   the next rebuild)
-- **OCR statistics on `/data`** ("Kecepatan OCR" panel, `CorpusAnalysis.astro`, written 2026-12-06, deploy pending): the
+- **OCR statistics on `/data`** ("Kecepatan OCR" panel, `CorpusAnalysis.astro`): the
   corpus rebuild adds an `ocr` object to `corpus.json`'s `result` (`rust/backend/src/ocr_stats.rs`, attached in
   `analysis_job::build_corpus`, NOT by the pure `taratsa_text::Builder`). It is public and part of the same file, so it
   refreshes only with "Compute Text Analysis Now". It does not change `ANALYSIS_VERSION`: a corpus file without `ocr`
@@ -891,7 +780,7 @@ Two live search systems (plus the legacy advanced-search form):
   law and year lists are the roughest: a local probe (2,780 sentences from 160 books, `cahya`, confidence >= 0.55) found
   EVT mixing events with places and book titles, LAW mostly bare article numbers, and DAT usable only as the year
   inside a span; none of it is measured against labelled data.
-- **Whole-text entity extraction (2026-12-09, `ENTITY_VERSION` 6, written: run pending approval)**: `entities::book_sentences()`
+- **Whole-text entity extraction (2026-12-09, `ENTITY_VERSION` 6; the first full run finished, 26,957 books)**: `entities::book_sentences()`
   returns every 40-600-character sentence in text order (the sampler and `ENTITY_SAMPLE` are gone). The job
   (`entity_job.rs`) gathers up to `WINDOW_BOOKS` (16) books or `WINDOW_SENTENCES` (4,096) sentences, and
   `Remote::spans_many` cuts each book into requests of at most 256 sentences and 900 kB (the service refuses more:
@@ -907,7 +796,7 @@ Two live search systems (plus the legacy advanced-search form):
   run replaces it, but its counts and the new ones must never be mixed: the job starts over when the version differs, and its
   first checkpoint OVERWRITES `entities.json` with a v6 file that holds only the books done so far, so copy the v5 file aside first
   (`entities.v5-sampled-2026-12-09.json`) and do not reseed mid-run unless book pages losing their lists until the run ends is acceptable
-- **Entity extraction statistics (2026-12-09, written: deploy pending)**: like OCR, the job now logs one line per book it
+- **Entity extraction statistics**: like OCR, the job logs one line per book it actually read to
   actually read to `<OCR_CACHE_DIR>/../analysis/entity_attempts.jsonl`
   (`{at, book, version, outcome, sentences, chars, requests, wall_ms[, reason]}`, `crate::entity_stats`); a book skipped
   because its stored record is current is not logged. `wall_ms` is the caller's span from a book's first request to its last
@@ -966,7 +855,7 @@ Two live search systems (plus the legacy advanced-search form):
   when singletons had to be dropped. Takes ~1 minute and ~0.5 GB for ~1,000 books
 - Word cloud (`cloud` in the corpus result, panel "Awan kata"): top `CLOUD_WORDS` words after dropping stopwords and words
   shorter than `CLOUD_MIN_LENGTH`. Stopwords = stopwords-iso (MIT) Indonesian + English + Dutch + a few old-spelling
-  fragments, bundled as `cps/text_analysis_stopwords.json`. Malay is left out on purpose: it contains content words
+  fragments, bundled as `rust/taratsa_text/src/text_analysis_stopwords.json`. Malay is left out on purpose: it contains content words
   ("orang", "rakyat", "negara"). The "Frekuensi kata" panel stays unfiltered. Change the list -> bump `ANALYSIS_VERSION`
 - N-grams use the same stopword list, applied to the EDGES only (`_ngrams()` in `cps/text_analysis.py`): a bigram/trigram
   is counted only when its first and last word are not stopwords and are at least `CLOUD_MIN_LENGTH` letters. Stopwords
@@ -980,159 +869,41 @@ Two live search systems (plus the legacy advanced-search form):
   the next run
 - PDFs without cached OCR text are left out (no GPU work is queued); ~6,000 of ~7,100 books are in that state
 
-### Rust backend rewrite (branch `rewrite/rust-backend`)
+### Backend architecture (Rust)
+- `rust/backend` (axum + tokio + rusqlite) is the only backend; every route goes there. Names like `@flask` in the
+  host Caddyfile are historical. Routes, env vars and tests: `rust/backend/README.md`.
+- **Builder:** `Dockerfile` touches `rust` sources before Cargo because `target/` is a BuildKit cache mount; stale
+  timestamps would ship an old binary (2026-12-07: an image answered 404 on `/entities/run`). Verify a deploy by
+  curling a route the change added, not by the image tag.
+- **Writes:** Rust owns app.db init and the writes for downloads, auth/session/recovery state, book manager
+  delete/merge/archive, settings and webhook uploads; Calibre's schema and password hashes are never altered.
+  Settings are re-read from app.db at most once per second.
+- **Signed URLs:** `signing.rs` and `frontend/scripts/seed.mjs` must agree byte-for-byte (`last_modified` as UTC plus
+  `uncompressed_size`); the sitemap, the `rel="canonical"` header and the served bytes all depend on it.
+- **`/files` metadata embedding:** each response is a fresh `calibredb export` (bounded by `MAX_EXPORTS`, 5 min
+  timeout). The export locks the library, so attempts retry ~6 s and a still-busy library answers 503 — never the
+  stored bytes under a signed URL. Other export failures serve the stored file.
+- **Readers:** `/read/<id>/pdf` (pdf.js 6.5.438), Readium manifests/members, the EPUB shell and `/api/read/<id>/ocr*`
+  are Rust; reader templates (`readpdf.html` etc.) are compiled into the binary, so edit + rebuild. The locale table
+  comes from `tools/gen_locale_table.py`; rerun it when translations change. Astro calls `BACKEND_URL=...:8084`.
+- **Static/covers:** `static_files.rs` serves `assets/static`; covers, thumbnails and placeholder cards are Rust and
+  share the cache layout. Google Drive libraries and kepub-with-metadata answer 501 on purpose.
+- **Errors:** 404/500 carry `no-store, no-cache, must-revalidate` + `Cloudflare-CDN-Cache-Control: no-store`.
+- **Checks:** `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
 
-- Strangler rewrite, not a big bang: Flask stays the live backend and Caddy switches routes one at a time. The crate
-  is `rust/backend/` (axum + tokio + rusqlite), see its `README.md` for the design and the environment variables.
-- **The builder normalizes source mtimes before Cargo runs** (`find rust -type f -exec touch {} +` in `Dockerfile`).
-  `target/` lives in a BuildKit cache mount, and Docker copies sources with their own timestamps; when those are older
-  than the cached artifacts (git checkout/archive), Cargo skips the rebuild and the image silently ships an old binary.
-  That happened on 2026-12-07: image `fcf4ee` answered 404 on `/entities/run` while the source had the route. Verify a
-  backend deploy by curling a route the change added, never by the image tag or a successful build.
-- **Rust writes only on explicitly ported routes.** `app.db` and Calibre's `metadata.db` remain Flask-owned, but Rust
-  writes the anonymous download counter (`downloads` user 0), authentication session/recovery state, book-manager
-  delete/merge metadata and cleanup state, and book rows/files from `/api/webhook/upload`. It does not alter Calibre's
-  schemas or password hashes. Other database and library operations remain Flask-owned. Settings are re-read from
-  `app.db` at most once per second; Rust counts only downloads it answers itself, so Flask fallback requests do not
-  double-count. Umami events run in the background (`UMAMI_URL=off` disables them).
-- **Signed URLs stay byte-identical to three other copies**: `_file_signature` in `cps/helper.py`,
-  `frontend/scripts/seed.mjs` and `src/signing.rs`. `version` is `last_modified` as UTC (the first
-  `YYYY-MM-DD HH:MM:SS` of the stored text; a `+00:00` suffix is ignored, as SQLAlchemy's `TIMESTAMP` does) plus the
-  `uncompressed_size`. Change all three together or the sitemap, the `Link: rel="canonical"` header and the served
-  bytes stop agreeing.
-- **`/files` embeds metadata like Flask**: with `config_embed_metadata` and a Calibre binaries directory (production
-  has both) each response is a fresh `calibredb export`, so two requests for the same PDF differ only in the
-  `xmp:MetadataDate` calibre writes. EPUBs come out byte-identical. Exports are bounded by `MAX_EXPORTS` (default 1) and a
-  5 minute timeout, the staged copy is unlinked once the response holds the file open, and a failed export serves the
-  stored file, exactly as Flask does.
-- **`calibredb export` locks the whole library, so two exports can never overlap** (2026-11-27). A loser used to fall
-  back to the stored file, which can differ from an export (book 7: 7,533,766 vs 7,584,735 bytes) under a `/files` URL the
-  CDN keeps for a year. Both exporters therefore wait for the lock: Rust retries 12 x 500 ms and then hands the request
-  to Flask instead of serving the stored file; `do_calibre_export()` (`cps/embed_helper.py`) does the same. Keep that in
-  any new export code. `/files/*`, `/download/*`, `/cover*` and `/series_cover/*` are answered by Rust behind Caddy with
-  Flask as failover (see `rust/backend/README.md`, "Rollout").
-- **`/opds/download/<id>/<fmt>/` has a Rust implementation for the anonymous guest** (`rust/backend/src/opds_download.rs`,
-  2026-11-28, LIVE since 07:26 UTC: `@rust_download` and the old host's `@rust_paths` list `/opds/download/*`, Rust first
-  with Flask as the failover; image `calibre-web:opds-rust`, rollback `calibre-web:pre-opds-rust`, Caddyfile backup
-  `Caddyfile.pre-opds-rust.2026-11-28`). It streams the book instead of redirecting and runs
-  the same `calibredb export` as `/files` through `src/export.rs` (the original, maintained Calibre 9.19 binary of the
-  image, not a reimplementation), counting user 0 like `ub.update_download`. Checked on a throwaway pair of containers with
-  copies of both databases and 10 real books (5 PDF, 5 EPUB, 2.4 KB to 527 KB) from the library: status, headers (minus
-  `Set-Cookie`, `ETag`, `Last-Modified`) and body equal; EPUB bytes identical, PDFs differ only in the 8 bytes of
-  `xmp:MetadataDate` that every export rewrites; each request counted exactly once by each side; upper-case and dotted
-  formats, `Range` (206), `HEAD`, unknown book/format and non-numeric id (404) and a bad `Range` (416) equal. Differences
-  on purpose: no `Set-Cookie` (Flask opens a throwaway guest session), and an opaque `ETag`/`Last-Modified` from the
-  staged copy (werkzeug's `ETag` contains the random name of the staged file, so it never matched between two requests).
-  Timing for the 310 KB PDF: Rust 1.3-1.6 s, Flask 1.6-1.7 s, because `calibredb` start-up and export dominate (the
-  port saves the gevent loop, not CPU). Anything with a cookie or `Authorization` (real OPDS clients using Basic auth)
-  stays on Flask.
-- **Deliberately 501 from Rust**: Google Drive libraries and `kepub` with embedded metadata (production uses
-  neither). A wrong Caddy rule then fails loudly instead of serving a different file.
-- **404s and 500s carry Flask's `NO_CACHE_HEADERS`** (`no-store, no-cache, must-revalidate` plus
-  `Cloudflare-CDN-Cache-Control: no-store`), so the edge never keeps an error that a later request should not see.
-- **`/read/<id>/pdf` has a Rust implementation for the anonymous visitor** (`rust/backend/src/reader.rs`, `locale.rs`,
-  2026-11-27): byte-identical to Flask on 800 real books and 7 `Accept-Language` shapes. LIVE since 2026-11-27 ~21:28 WIB
-  (`@rust_reader` in the production Caddyfile, backup `Caddyfile.pre-rust-reader.2026-11-27`; p50 13 ms vs Flask p95 0.9 s).
-  The vendored pdf.js is 6.5.438 (upgraded the same day for GHSA-hq66-cqwq-w95j). `readpdf.html` is compiled into the Rust
-  binary (Dockerfile copies it into the builder), so after editing it rerun the Flask-vs-Rust comparison.
-  Anything with a cookie or credential, and every case it cannot reproduce exactly, is proxied to Flask. The guest's role
-  and filters are read fresh per request (not through the 1 s settings cache). `locale_table.txt` is generated from the
-  app image's Babel by `rust/backend/tools/gen_locale_table.py`; regenerate it when `cps/translations` changes.
-- **`/api/read/<id>/ocr[/<fmt>]` and `/api/read/<id>/ocr/status[/<fmt>]` have a Rust implementation for the anonymous
-  visitor** (`rust/backend/src/ocr_status.rs`, `pyjson.rs`, 2026-11-27): on an OCR cache hit they answer Flask's status
-  object and its `jsonify` document body (`private, no-store`); misses (202 job state, EPUB extraction), 404s and odd
-  shapes are answered by Rust too (2026-12-01: no proxy). A cookie that does not verify is the anonymous visitor, `Authorization`
-  is ignored, reverse-proxy login / a restricted column / Google Drive answer 501 `no-store`, a missing viewer role is 403,
-  a book the identity archived is 404, anonymous browsing off answers 401 JSON. Identical to Flask on 1,186 of 1,200 real pairs; the largest document (3.4 MB) answers in
-  4-10 ms. LIVE since 2026-11-27 ~22:35 WIB (`@rust_ocrstatus`; backup `Caddyfile.pre-ocr-document.2026-11-27`), with
-  Astro's `BACKEND_URL=http://calibre-web-automated:8084` so the book page and text reader call Rust directly. The cache
-  file name is rebuilt from the file's size/mtime and the version constants that `build.rs` reads out of
-  `cps/ocr_service.py`: after changing `CACHE_VERSION`, `EPUB_EXTRACT_VERSION` or `PDF_LAYOUT_VERSION` there, rebuild the
-  image or every request falls through to Flask. **Ordering:** point `BACKEND_URL` at `:8084` only AFTER the Rust routes
-  exist; Rust has no catch-all, so an unported path answers its own 404 (that made both OCR text pages 404 for ~15 min on
-  2026-11-27).
-- **`/static/*` has a Rust implementation** (`rust/backend/src/static_files.rs`, 2026-11-27) that matches Flask on 5,053
-  comparisons over all 837 files of `cps/static` (headers and body, validators, ranges, odd paths) and serves about 3x
-  the throughput. It is LIVE (since 2026-11-27, `@rust_static` in the production Caddyfile, Rust first with Flask as the
-  upstream fallback). Anything it cannot reproduce (misses, odd paths, unknown types, other methods, 412/416) is proxied to Flask.
-- **Cover routes** (`/cover/*`, `/cover_thumb/*`) have a Rust fast path for anonymous, unfiltered local libraries:
-  it reads existing local source JPEG/prebuilt WebP and Flask thumbnail-cache files. Cookies, Authorization,
-  reverse-proxy auth, hidden anonymous browsing, restricted columns and Google Drive still go to Flask. Missing
-  thumbnails, placeholder cards and on-demand WebP conversion stay in Flask and fill the shared cache.
-  `/series_cover/*` and `/download/*` remain Flask.
-- **Cover `Accept` and file headers** match the tested Werkzeug cases: `MIMEAccept.__contains__` ignores `q=0` and
-  honors wildcards. For existing source and thumbnail cache files, ETags, Last-Modified, Range, HEAD, 304 and 412
-  match Flask. ETag mtime is rendered through Python-compatible floating-point formatting.
-- Check with `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
+### Admin UI
+- Server-rendered Rust (askama templates in `rust/backend/templates`, styles in `assets/static/plain.css`); the Flask
+  plain UI and `cps/static` are gone. htmx is vendored and loaded only for signed-in users; the CSRF token is set
+  once as `<body hx-headers='{"X-CSRFToken": ...}'>`.
+- Polling/fragment convention: one partial is included by the full page and returned by the fragment route, so the
+  first paint works without script; the fragment keeps the same login/role gate. `/duplicates/resolving` answers
+  `HX-Refresh: true` when the task is gone; `/tasks/rows` polls every 5 s; cancel is admin-only + `hx-confirm`.
+- `/admin` and `/admin/` send an admin to `/admin/view`, anonymous visitors to `/login`, other signed-in users to a
+  role-limited page (Manage Books/Duplicates need edit; Tasks/Profile for everyone). Admin-only pages answer 403.
+- Admin pages are `private, no-store` (+ `Cloudflare-CDN-Cache-Control: no-store`). The old host
+  `old-pustaka.taratsa.id` 307s admin/login paths to the main host; Cloudflare may answer its own challenge (403
+  `cf-mitigated: challenge`) before the origin.
 
-### Plain Flask UI (logged-in pages)
-- **LIVE since 2026-11-27** (image `calibre-web:plain-ui`, rollback `calibre-web:pre-plain-ui`; the earlier Rust `/static` image is
-  `calibre-web:rust-static`). It was checked by running the packaged image against copies of the sandbox databases: 20
-  logged-in pages answered 200 with the right titles and no template errors. Production itself was checked only for
-  `/login`, `/opds`, `/healthz/ready`, a cover thumbnail and an anonymous download (all 200/302) and a clean error log; no
-  admin session was used there, so the admin pages were not clicked through on the live data.
-- The Flask pages a logged-in user sees (login, book lists/search, book edit, profile and user editor, admin dashboard,
-  config/database/email/scheduled tasks, tasks, duplicates, clippings, audit log) extend `cps/templates/plain_layout.html`
-  and use ONE stylesheet, `cps/static/plain.css` (same neutral/red tokens as the Astro site). They load no Bootstrap
-  and no jQuery; the only third-party script is the existing Umami tag. Routes, endpoint names, form field names, CSRF
-  and permission checks are unchanged: only the `render_template` target moved to the `plain_*.html` files
-- Measured on the login page: 14,096 B HTML plus the Bootstrap/jQuery bundle before; 2,965 B HTML (1,354 B gzip),
-  6,324 B CSS and a 2,394 B `favicon.png` (was a 408 KB `.ico`) after
-- The old templates (`layout.html`, `index.html`, `user_edit.html`, ...) are still in the tree for the pages not yet
-  moved (shelves, detail page, reader, OPDS, Kobo auth). Do not mix the two layouts in one page
-- Upload is the header file input in `plain_layout.html`: it posts `btn-upload` with the CSRF token to `/upload/books`
-  (`upload_admin.rs`) and follows the JSON `location`. `POST /upload` with the old `btn-upload` field answers 410
-- `/admin` and `/admin/` redirect an admin to the dashboard `/admin/view` (`admin.admin_root`, `cps/admin.py`). Stock
-  Calibre-Web had no page at that URL (a commented-out route would have answered 403) and this fork answered 404, which
-  looked like a broken admin. Anonymous visitors go to `/login`; any other signed-in user gets `plain_admin_limited.html`
-  (200, 2026-11-30, replacing a bare 403 "Forbidden" page): links only to what the account's roles allow (Manage Books
-  and Duplicates need the edit role; Tasks, Profile and `/me/2fa` for everyone). The admin-only pages themselves
-  (`/admin/view`, users, config, audit log, clippings) still answer 403. Rendered per role against copies of the
-  databases (admin 302 to `/admin/view`; Guest, `yarasiju` edit role, `hermes`, `AAA` 200 with the right links); needs
-  a Flask image rebuild to go live
-- Jinja filters `formatfloat`, `last_modified`, `shortentitle` and `formatdateinput` exist only inside the running app
-  (`cps/jinjia.py`); compiling these templates with a bare `jinja2.Environment` fails on them. Check a template by
-  rendering the route. Flask caches templates when not in debug, so restart the process after editing one
-- Not carried over from the old book editor: metadata-provider swaps and the Kobo token modal
-- **The bulk user table was retired (2026-11-30, user decision)**: `/admin/usertable` and its AJAX (`/ajax/listusers`,
-  `/ajax/editlistusers/<param>`, `/ajax/deleteuser`, `/ajax/getlocale`, `/ajax/getdefaultlanguage`,
-  `/ajax/user_table_settings`), `prepare_tags()`, `cw_babel.get_user_locale_language()`, `user_table.html`, the
-  "Edit Users" button of both dashboards and the `#user-table` code of `static/js/table.js` were deleted. Nothing was
-  ported: the library has 6 accounts, so inline and bulk editing across users was not worth a second UI. Users are
-  edited one at a time at `/admin/user/<id>` (roles, sidebar, locale, default language, tag/column restrictions, delete,
-  reset password) and created at `/admin/user/new`; `_delete_user()` keeps its last-admin and Guest guards for that
-  editor. The per-field audit rows (`action="edit"`) the bulk editor wrote are now written only by the per-user editor.
-- **The legacy book table was retired the same day (user decision)**: `/table`, `/ajax/listbooks`,
-  `/ajax/table_settings`, `/ajax/editbooks/<param>`, `/ajax/sort_value`, `/ajax/simulatemerge`,
-  `/ajax/displayselectedbooks`, `/ajax/archiveselectedbooks`, `/ajax/readselectedbooks`, `/ajax/deleteselectedbooks`,
-  `/ajax/mergebooks`, `/ajax/xchange` and `/ajax/getcustomenum` are gone, with `book_table.html`, the "Books List"
-  sidebar entry, `db.AlchemyEncoder`, `CalibreDB.get_checkbox_sorted()` and the book-table half of `static/js/table.js`
-  (322 lines left: the domain allow/deny tables, the restriction modal, the task table and the author/title sort
-  inputs). `/admin/books` (Rust) is the replacement for search, field edits, archive, read, merge and delete; the one
-  feature with no replacement is "swap author and title" (`/ajax/xchange`). `constants.SIDEBAR_LIST` stays so stored
-  `sidebar_view` bits and `ADMIN_USER_SIDEBAR` keep their meaning (a stored bit 1<<17 is simply ignored), and the
-  `db.LIST_RELATIONSHIPS["ajax"]` loader set stays because the plain manager uses it. The 14 legacy templates no
-  route rendered (`admin.html`, `audit_log.html`, `book_edit.html`, `config_db.html`, `config_edit.html`,
-  `duplicates.html`, `email_edit.html`, `index.html`, `login.html`, `schedule_edit.html`, `search.html`,
-  `search_form.html`, `tasks.html`, `user_edit.html`) and the four scripts only they loaded (`duplicates.js`,
-  `edit_books.js`, `get_meta.js`, `password.js`) were deleted (checked: no quoted reference left in `cps/` or
-  `rust/backend`, no `extends`/`include` of them, every remaining `render_template` name exists). `epub_themes.css` and
-  `listen.css` were already unreferenced and are left. **LIVE since 2026-11-30 ~04:2x UTC** (image `calibre-web:local` from a clean `git archive HEAD`
-  at `13ca04f87`, rollback `calibre-web:pre-retire-tables`; no Caddy change, the paths were already Flask's). Checked
-  after the recreate: `/table`, `/admin/usertable`, `/ajax/listbooks`, `/ajax/listusers`, `/ajax/editbooks/title` and
-  `/ajax/xchange` answer 404 from the origin; `/admin/view`, `/admin/user/1` and `/tasks` still redirect anonymous callers
-  to `/login`; public `/`, `/search/`, `/opds/new` 200. NOT checked: a logged-in admin opening the dashboard (the
-  "Edit Users" button is gone) or saving a user.
-- **htmx in the admin UI** (2026-11-28): `plain_layout.html` loads the vendored `static/js/libs/htmx.min.js` (2.0.4, 0BSD,
-  50.9 KB, 16.4 KB gzip) ONLY for logged-in users, so an anonymous visit to a Flask page carries no extra script, and sets
-  the CSRF token once as `<body hx-headers='{"X-CSRFToken": ...}'>` (Flask-WTF accepts that header; a POST without it is a
-  400, checked). Convention: a polling or refreshing panel is a Jinja PARTIAL included by the full page and returned by a
-  fragment route, so a row has ONE template and the first paint works without script; the fragment route keeps the page's
-  `login_required` and role check. The server ends a poll: `/duplicates/resolving` answers `HX-Refresh: true` once the
-  task is gone. Done: `/tasks` (`plain_tasks_rows.html`, `GET /tasks/rows` every 5 s, `POST /tasks/<id>/cancel` admin-only,
-  `hx-confirm`) and the duplicate-resolution status line (`plain_duplicates_resolving.html`). The old JSON endpoints
-  (`/ajax/emailstat`, `/ajax/canceltask`) stay for the legacy `tasks.html`/`table.js`. Changes to `cps/static/` and
-  templates need a Docker image rebuild.
 - **Book manager** (`/admin/books`, nav "Manage Books", `edit` or `admin` role, 2026-11-28): a plain page for finding and
   fixing catalogue entries. The search box (`hx-trigger="input changed delay:300ms"`, `hx-sync` replaces an in-flight
   request) swaps `GET /admin/books/rows?q=&page=` into `#booklist`; a cell is a button that loads
@@ -1167,48 +938,11 @@ Two live search systems (plus the legacy advanced-search form):
   user without the edit role gets 403 on the manager, rows, cell, save and bulk endpoints. A non-admin cannot cancel a
   task (403) but sees `/tasks` and `/tasks/rows`. Not checked: Google Drive libraries (merge answers "not supported")
   and a failing delete on a read-only folder.
-- Caddy and rollout (LIVE 2026-11-28, image `calibre-web:htmx-admin`, rollback `calibre-web:pre-htmx-admin`, Caddyfile backup
-  `Caddyfile.pre-admin-paths.2026-11-28`): `/admin/*` already went to Flask. `/tasks` and `/duplicates` were NOT in `@flask`
-  (they 404'd on `pustaka.taratsa.id`, Astro answered); `/tasks /tasks/* /duplicates /duplicates/*` are now in it, and an
-  `@adminpages` matcher (tasks, duplicates, `/admin/books*`) sets `Cache-Control: private, no-store` and
-  `Cloudflare-CDN-Cache-Control: no-store`. Checked after the reload: anonymous `/tasks` 302 to login, `/duplicates` 401, both
-  `private, no-store`; `/`, `/search/`, `/book/<id>/`, `/read/<id>/epub`, `/cover_thumb/<id>` unchanged. An anonymous
-  `curl` to `/admin/books` gets Cloudflare's own `403` (`cf-mitigated: challenge`) before it reaches the origin: that is
-  a Cloudflare challenge rule, so the admin pages need a browser session that has passed it (not changed here).
-- **The legacy host `old-pustaka.taratsa.id` goes through Rust and no longer serves the admin UI** (2026-11-28, Caddyfile
-  backups `Caddyfile.pre-old-host-rust.2026-11-28`, patch `Caddyfile.old-host-rust.patch`; both in `/home/devuser/backups`).
-  Before this it proxied everything to Flask, and in 7.2 h one client (74.7.242.24) made 29,839 of its 33,203 requests
-  (20,026 `/cover_thumb/N/sm`, 1,824 EPUB `/files`), which was almost all of Flask's remaining load; the main host's
-  traffic was already on Rust. Now `/cover* /cover_thumb* /series_cover*`, `/static/*`, `/files/*`, `/download/*`,
-  `/read/<id>/(pdf|epub)`, `/api/read/<id>/ocr*` and `/show/readium/<id>/*` go Rust first with Flask as upstream fallback and
-  failover (same `lb_policy first` block as the main host); everything else (author/category/publisher lists, the numeric
-  book pages, `/newest`, `/formats`, search redirect) still reaches Flask. Admin and login paths (`/admin`, `/login`,
-  `/logout`, `/me`, `/register`, `/remote_login`, `/tasks`, `/duplicates`, `/table`, `/downloadlist`, `/ajax`, `/shelf`,
-  `/send`) answer `307` to the same path on `pustaka.taratsa.id` (decided: the admin UI lives on the main host only).
-  Rust vs Flask on `Host: old-pustaka.taratsa.id`, before the switch: 55/55 cover requests (real covers, WebP, placeholder
-  cards), 4/4 static files, 12/12 PDF shells, 10 manifests, 6 position files and 16 OCR status calls byte-identical; EPUB
-  shells identical except the random CSRF token; `/download` redirects 20/20 identical and 14/14 EPUB bodies identical. NOT
-  identical: the `ETag` and `Last-Modified` of `/files` (each response is a fresh `calibredb export`, and Flask's own ETag
-  differs between two identical requests), and PDF bodies by the embedded `xmp:MetadataDate`. A parity script that calls
-  `/download` writes the download counter: the 2026-11-28 check added ~45 hits to 20 books on production (do such checks
-  against a copy of `app.db`). A 403 with `cf-mitigated: challenge` from this host is Cloudflare, not the origin.
 
-### Authentication (login, 2FA, Turnstile) - Rust, LIVE since 2026-11-28 ~10:45 UTC
-- Image `calibre-web:auth-rust`, rollback `calibre-web:pre-auth`; Caddyfile backup
-  `/home/devuser/backups/Caddyfile.pre-auth-2026-11-28-1045` (the two blocks to delete are marked there). Live check:
-  public `/login` answers 200 in 13 ms from Rust with the Turnstile widget, a POST without a token is refused with
-  "Verifikasi bot gagal", `/me/2fa` 303s to the login, `/opds/new` still returns Flask's Atom feed through the guard.
-  Confirmed in the admin's browser the same day: the Turnstile widget solves and the password step passes, and the
-  account `adminzxc` enrolled at 11:00:36 UTC (`twofa_enabled_at`, 10 recovery codes, an `2fa_enabled` audit row) and
-  logged in with a code. Once an account is enrolled, Basic auth on `/opds/*` is refused for it (403); an OPDS client
-  configured with that account's password stops working by design - anonymous browsing (`config_anonbrowse=1`) and
-  accounts without 2FA are unaffected
-- **Flask no longer authenticates anything.** `POST /login`, `POST /login/2fa` and the 2FA pages are answered by
-  `rust/backend` (`login.rs`, `twofa.rs`, `auth_page.rs`); Caddy routes `/login /login/* /me/2fa /me/2fa/*` to Rust
-  first with Flask as the failover. Flask's own `login_post` still exists but is unreachable through Caddy, so a
-  password alone can never mint a session any more. LDAP/OAuth logins (`config_login_type != 0`) answer 501 `no-store` and the
-  "Forgot password?" mail is retired (a form with `forgot=forgot` answers 404; the button is no longer rendered): nothing
-  proxies to Flask any more (2026-12-01). `/me` with LDAP/OAuth, reverse-proxy login or Kobo sync on is 501 too
+### Authentication (login, 2FA, Turnstile)
+- Rust owns `POST /login`, `/login/2fa` and the 2FA pages (`login.rs`, `twofa.rs`, `auth_page.rs`); a password alone
+  cannot mint a session. LDAP/OAuth (`config_login_type != 0`) answer 501 `no-store`; the "Forgot password?" mail is
+  retired (`forgot=forgot` answers 404); `/me` with LDAP/OAuth, reverse-proxy login or Kobo sync on is 501 too.
 - **Two-step verification (TOTP + recovery codes)**: `user.twofa_secret` holds the base32 secret sealed with Fernet
   (the app's `.key`, byte-compatible with `cryptography.fernet`, so Python reads the same tokens), `user.twofa_recovery`
   a JSON array of SHA-256 digests of ten one-time codes, `user.twofa_last_step` the last accepted 30 s step (RFC 6238
@@ -1232,8 +966,7 @@ Two live search systems (plus the legacy advanced-search form):
   and the secret for manual entry, writes the secret only after a code proves the app holds it, and shows the ten
   recovery codes exactly once. A valid TOTP code OR an unused recovery code is required to disable (so a person who lost
   the app but kept a backup code can turn 2FA off and enrol again). Enabling and disabling write an `audit_log` row.
-  The profile page (`plain_user_edit.html`) links to it with a plain `<a href="/me/2fa">`, because the route is Rust's
-  (the link's msgid has no catalog entry yet, so it shows English until the next Babel update)
+- The profile template (`rust/backend/templates/plain_user_edit.html`) links to it with a plain `<a href="/me/2fa">`.
 - **Lost the app AND every code**: no web path, by design (a password-only reset would reopen the door 2FA closes). Run
   on the host, with shell access: `docker exec calibre-web-automated /usr/local/bin/taratsa_backend reset-2fa <username>`
   (case-insensitive; clears secret, codes and replay step; writes an `audit_log` row `2fa_reset`; the account then
@@ -1241,28 +974,13 @@ Two live search systems (plus the legacy advanced-search form):
 - **Turnstile** (`turnstile.rs`) sits on the login form only: `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` in `.env`
   (both required; without them the widget is absent and the check is skipped, so a misconfiguration cannot lock the
   admin out). The login pages' CSP adds `https://challenges.cloudflare.com` (`security::AUTH_PAGE`)
-- **Basic auth is a second door and is closed**: Flask's `requires_basic_auth_if_no_ano` (OPDS) logs in with
-  username+password and sets a session cookie that the admin pages accept (verified: `curl -u` on `/opds/` then
-  `/admin/view` answered 200). `opds_guard.rs` therefore refuses Basic auth for an account with 2FA enabled (403 with a
-  message) and proxies everything else to Flask unchanged, so wrong passwords keep Flask's own 401. Caddy sends
-  `/opds /opds/*` to Rust first. The old host needs no guard: its session cookie is host-scoped and its `/admin*` paths
-  307 to the main host
-- **Coverage**: `rust/backend/tests/auth.rs` drives the router: CSRF (missing token = 400), wrong password, unknown
-  account, the minted cookie accepted as the user on `/me/2fa`, the `user_session` row, the 2FA challenge, TOTP replay
-  refusal, the rate limit, full enrolment (start → QR → confirm → ten codes → next login needs 2FA) and the OPDS guard.
-- **Flask-vs-Rust parity, 2026-11-28** (throwaway pair on copies of the sandbox `app.db`/`metadata.db`, 23 checks, 0
-  mismatches): a session cookie minted by Rust's `POST /login` was accepted by Flask on `/me` and `/admin/view`, and so
-  was the one minted after the second step — so the signature, the `_id` identifier, the retained `csrf_token` and the
-  `user_session` row all agree. A TOTP code computed in Python (hmac-sha1, dynamic truncation) confirmed enrolment in
-  Rust and later logged in; the confirmation code was then refused as a replay, as RFC 6238 §5.2 requires (a person
-  enrolling has to wait for the next 30 s window to log in with a code). The sealed secret stored by Rust was opened by
-  Flask's own `.key`/Fernet. Rust refused `Authorization: Basic` on `/opds/new` for the 2FA account while Flask alone
-  answered it 200 — the hole the guard closes. `src/totp.rs` keeps three Python-computed RFC 6238 vectors as a test. NOT checked: a real browser with Turnstile (the widget only appears when `TURNSTILE_*` is set), a real
-  authenticator app, and this against production data. **Open gap (2026-11-28)**: `RUST_LOG` is unset, so
-  `tracing_subscriber`'s `EnvFilter` defaults to `error` and every auth event logged at `info`/`warn` (successful
-  logins, invalid codes, refused Basic auth, rate-limit hits) is dropped; Flask's own "logged in" line is gone with its
-  login route. `rust/backend/src/main.rs` now defaults the filter to `info` when `RUST_LOG` is unset (that fix ships with
-  the next backend image rebuild); `.env` needs no change
+- **Basic auth is a second door, guarded**: OPDS accepts optional Basic identity in Rust (`check_basic`) with failed-
+  attempt limits; a correct password for an account with 2FA is refused 403, so it cannot bypass the second factor.
+  Wrong credentials get a 401 Basic challenge; unregistered `/opds/...` paths are 404 (`opds_guard.rs`).
+- **Coverage**: `tests/auth.rs` drives CSRF, wrong/unknown passwords, the minted cookie, the `user_session` row, the
+  2FA challenge, TOTP replay refusal, rate limits, full enrolment and the OPDS guard. Flask-vs-Rust parity (23 checks)
+  proved the cookie, `_id`, retained `csrf_token` and revocation row agree; a Python-computed TOTP enrolled and logged
+  in. `RUST_LOG` defaults to `info`, so login and refusal events are visible when it is unset.
 
 ### Security hardening (2026-12-05, audit fixes)
 - **Readium sanitizer**: `sanitize_markup` no longer copies self-closing tags unchanged, and the attribute scanner treats
@@ -1321,7 +1039,7 @@ Two live search systems (plus the legacy advanced-search form):
   visibility is checked); log path allowlist is suffix-based; catalog metadata is still stored raw (escaping is at
   render). Caddy/Cloudflare settings were not changed from this host.
 
-### Author rename and the Edit button (Rust, LIVE 2026-11-28 ~12:33 UTC; image `calibre-web:ocr-post`, rollback `calibre-web:pre-ocr-post`)
+### Author rename and the Edit button (`/admin/authors`)
 - **`/admin/authors`** (`rust/backend/src/authors_admin.rs`, core in `authors.rs`): admin-only form -> preview (mode, book
   count, sample of titles) -> confirmed run. Session and CSRF are the same ones `/me/2fa` uses; a non-admin gets 403, a
   POST without `csrf_token` 400, and `/run` refuses anything without `confirm=yes` and the previewed `expected` count.
@@ -1355,11 +1073,10 @@ Two live search systems (plus the legacy advanced-search form):
 - **OCR POST bug (found 2026-11-28)**: the OCR routes in `ocr_status.rs` were GET-only, so `POST /api/read/<id>/ocr/<fmt>`
   (the "Proses dengan OCR" button) got axum's own 405 and the page said "Gagal menghubungi server". Caddy only fails over
   on connection errors, so Flask never saw it. Every non-GET method on those paths is now answered by Rust
-  (405, or 501 for an anonymous POST), tested in `tests/files.rs`. A Rust route that matches a path MUST handle or proxy every method Flask
-  accepts there.
-- **Caddy**: `/admin/authors /admin/authors/* /api/whoami` are in `@rust_auth` (Rust first, Flask failover, before
-  `@flask`); applied 2026-11-28 (backup `/home/devuser/backups/Caddyfile.pre-author-admin.2026-11-28`, patch
-  `Caddyfile.author-admin-whoami.patch`). Checked through Caddy: anonymous `/api/whoami` 200 `{"edit":false,"admin":false}`,
+  (405, or 501 for an anonymous POST), tested in `tests/files.rs`. A Rust route that matches a path MUST handle every
+  method a client can send there.
+- **Caddy**: `/admin/authors /admin/authors/* /api/whoami` are Rust's (`@rust_auth`), applied 2026-11-28. Checked
+  through Caddy: anonymous `/api/whoami` 200 `{"edit":false,"admin":false}`,
   `/admin/authors` 303 to the login, `POST /api/read/21623/ocr/pdf` 200 (was 405), the book page carries the hidden
   `#staff-edit` link. NOT checked: a real admin browser session (the Edit link appearing, a rename on production data).
 - **Dashboard actions that never reached Flask (fixed 2026-11-28 ~12:45 UTC)**: `POST /ocr/scan` (and `/analysis/run`,
@@ -1393,9 +1110,9 @@ Two live search systems (plus the legacy advanced-search form):
   separator is added (an empty trailing author/tag would be saved), a pick while the list is stale is ignored, an author
   pick keeps `Adi Triyono & Onno Widodo Purbo`, Language "indo" -> Indonesian (12,866), no match hides the list, mouse
   pick works. Endpoint 16-23 ms on the real catalogue (8,101 authors). NOT checked: a screen reader, touch devices.
-- Caddy: `/api/suggest` is in `@rust_auth` (Rust first, Flask failover), like `/api/whoami`.
+- Caddy: `/api/suggest` is in `@rust_auth`, like `/api/whoami`.
 
-### Book manager in Rust (`/admin/books`, LIVE 2026-11-28)
+### Book manager (`/admin/books`)
 - `rust/backend/src/books_admin.rs` (pages, listing, search, cell edit/save) and `books_bulk.rs` (bulk set/archive),
   with the writes in `bookedit.rs` and the folder moves in `bookedit::relocate`. Flask's `manage_books*` and the
   `plain_books_*` templates stay untouched as the fallback.
@@ -1442,7 +1159,7 @@ Two live search systems (plus the legacy advanced-search form):
   `/api/suggest` 401, `POST /api/read/21623/ocr/pdf` 200, `/`, `/search/`, `/login` 200, `/admin/view` 302. NOT checked: a
   logged-in edit on production data (the sandbox comparison in this section is what proves the writes).
 
-### Upload bot API (`/api/webhook/*`, LIVE 2026-11-28)
+### Upload bot API (`/api/webhook/*`)
 - **`GET|POST /api/webhook/check` is Rust** (`rust/backend/src/webhook_check.rs`). It was Flask-only and **BROKEN for
   `author=`**: `cps/api.py` does `query.join(db.Authors)` on a many-to-many with no left side, so every author query
   raised `InvalidRequestError: Don't know how to join to Authors` and answered 500 (reproduced on the sandbox; the bot's
@@ -1494,7 +1211,7 @@ Two live search systems (plus the legacy advanced-search form):
   needs any account (Flask only checks `is_authenticated`), `upload` needs `ROLE_UPLOAD` (bit 1<<2; `hermes` has it).
   `private, no-store`; no CSRF, like the Flask routes.
 
-### Upload button (`POST /upload/books`, Rust, LIVE since 2026-11-30 ~07:45 UTC)
+### Upload button (`POST /upload/books`)
 - The header "Upload" control (admin and editor pages, Flask's plain layout and the Rust book manager) now shows a progress
   bar per file and takes several files. The page script (`cps/static/js/upload.js`, one copy for both backends; the labels
   and CSRF token come from `data-*` on `#plain-upload-panel`) sends ONE request per file so each bar moves on its own and a
@@ -1510,13 +1227,7 @@ Two live search systems (plus the legacy advanced-search form):
   missing; nothing is queued on the worker (`TaskUpload` only listed the upload on `/tasks`).
 - `POST /upload` (`format_upload.rs`) is the "Upload Format" form of the book editor (`btn-upload-format`): PDF/EPUB only
   (other extensions 415, Google Drive 501) and the old new-book field `btn-upload` is retired with 410: `/upload/books` is the one
-  way to create a book. `cps/api.py` keeps `file_handling_on_upload` for the bot. `/upload/books` is in the Caddy `@rust_auth` matcher in the
-  patch `/home/devuser/backups/Caddyfile.upload-rust.patch` (tested file `.tested`, NOT applied).
-- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `310e0df31`, rollback `calibre-web:pre-upload-rust`;
-  Caddyfile backup `/home/devuser/backups/Caddyfile.pre-upload-rust.2026-11-30`). Checked after the recreate: anonymous
-  `POST /upload/books` answers Rust's 401 JSON, `GET /upload/books` 405, Flask's own `POST /upload` still answers 400 (CSRF)
-  for the add-format form, public pages 200, no tracebacks. NOT checked on production: a logged-in upload through the
-  button (Cloudflare challenges curl on `/admin*`; the throwaway-image browser run below is what proves the flow).
+  way to create a book. `/upload/books` is in the production Caddy `@rust_auth` matcher (applied 2026-11-30).
 - Verified: 7 integration tests in `tests/webhook_upload.rs` (several files in order with one result each, a refused file
   between two good ones, one audit row per stored book, anonymous 401, upload-role 403, bad CSRF 400 storing nothing, the
   single-file redirect, the manager page carrying the control and the row fragment not); the whole suite green. Against a
@@ -1524,15 +1235,6 @@ Two live search systems (plus the legacy advanced-search form):
   author link and audit row (0.3 s and ~2 s), a `.exe` refused with its message. In headless Chromium: the panel showed
   "66%" mid-flight, then "Upload done: <title>" with a link, the refusal text, "1 of 2 uploaded" and Close.
 
-### Duplicate subsystem (analysis, 2026-12-01)
-- Duplicate detection is active and must be ported, not retired: production has 24,526 indexed book keys, 132 cached groups and
-  275 historical `duplicate_resolution` audit rows. The duplicate-scan schedule is currently off, but manual scan and
-  resolution remain used features.
-- Port order: Rust status/page/dismiss/undismiss and scan enqueue first; the scan will reproduce the existing key contract
-  (`duplicate-index-v1`, lowercase title/primary author/language/series/publisher, sorted lowercase formats, SHA-256 of the
-  enabled `(field,value)` list) and write the existing `duplicate_book_key`/`duplicate_index_cache` rows. Resolution stays
-  behind Flask until its preview and backup/delete semantics are characterized against the already Rust-owned book cleanup;
-  no destructive resolution route is being switched by the first patch.
 
 ### Legacy routes and retirement boundary (audit, 2026-12-01)
 - Numeric `/book/<id>` and `/author/<id>` redirects are already Rust-first and parity-tested (`legacy.rs`, 3,873 Flask
@@ -1541,7 +1243,7 @@ Two live search systems (plus the legacy advanced-search form):
   anonymous browsing off sends a visitor without a session to `/login?next=` (`legacy::gate`), other methods are 405, and the
   old host `old-pustaka.taratsa.id` gets the same redirects (the page Flask rendered there is retired).
 - `/stats` is now Rust (`stats.rs`): authenticated read-only catalogue counts from `metadata.db`, private/no-store, and no
-  Python/OS version leakage. The public Astro `/data/` page remains the richer replacement. It is not deployed yet.
+  Python/OS version leakage. The public Astro `/data/` page remains the richer replacement; `/stats` is live.
 - `/basic` now has a Rust compatibility redirect (`legacy_basic.rs`): anonymous valid `?query=` requests go to `/search/?q=`
   and `/basic_book/<id>` requests go through the canonical slug map (an unknown id lands on `/search/`, a non-numeric id is
   404, a malformed `page` is ignored, cookies and credentials are ignored, other methods are 405); nothing falls back to Flask. The old simple-theme config is still `config_theme=1`, but no public Astro page links to `/basic`.
@@ -1549,9 +1251,9 @@ Two live search systems (plus the legacy advanced-search form):
   public display with the account's language/tag filters. Flask parity corrections: admin-only accounts do NOT bypass the
   shelf-edit role/ownership rule, anonymous users can read public shelves when anonymous browsing is enabled, add rejects a
   duplicate link, remove distinguishes an already-removed link, and the book existence check is against `metadata.db`.
-  Writes use app.db transactions, `touch_external`, and audit rows; the old search-result bulk add/remove actions remain
-  Flask fallback because their selection IDs lived only in Flask process memory. The public Astro snapshot still has 8
-  shelves/486 links, and the main-host Caddy patch will send `/shelf/*` to Rust after route tests.
+  Writes use app.db transactions, `touch_external`, and audit rows. The old search-result bulk add/remove actions
+  answer 405 (their selection ids lived only in Flask process memory); `/shelf/*` is Rust's. The public Astro
+  snapshot still has 8 shelves/486 links.
 - **Public-only product boundary (2026-12-01):** anonymous browsing is the supported visitor experience for reading and
   accessing the library; public users do not need accounts, profiles, bookmarks, read/archive state or legacy reader AJAX.
   Keep admin accounts and the Rust admin/authentication surface for maintenance, uploads and configuration. `config_anonbrowse`
@@ -1561,58 +1263,50 @@ Two live search systems (plus the legacy advanced-search form):
 - **Legacy/account-only route retirement (2026-12-01):** Rust's `retired_legacy.rs` answers every method on `/send/*`, `/downloadlist`, `/table`, the retired book/user/bookmark/read/archive/view AJAX endpoints, the typeahead JSON endpoints, `/metadata/*`, the account read-state OPDS feeds `/opds/readbooks` and `/opds/unreadbooks`, stale XML `/feed.xml`, `/osd.xml`, `/index.xml` and `/opensearch.xml`, plus dead `/ajax/emailstat` and `/ajax/getcomic/*` (with base, trailing-slash and catch-all spellings) with a plain `404 Not found` and `Cache-Control: no-store`. The public-only product has no read state, so the anonymous guest (user 0) never stands in for it; every other `/opds/*` route, including active `/opds`, `/opds/osd` and `/opds/shelfindex`, is unchanged. It does not claim Astro's public `/sitemap.xml` or `/robots.txt`, the active admin `/ajax/updateThumbnails`, the already-retired `/ajax/verify_token`, or public download/files/read paths.
 - Kobo is inactive (`config_kobo_sync=0`, zero `kobo_synced_books`; four historical reading-state rows remain); OAuth has no
   active provider table/rows; LDAP is inactive (`config_login_type=0`); Google Drive is disabled (`config_use_google_drive=0`).
-  The Flask startup no longer registers the Kobo, OAuth or Google Drive blueprints and no longer initializes LDAP; their
-  underlying guarded helpers remain for now because active Flask editor/web paths still import cleanup/Drive branches. This
-  is not a Python-stage removal or a live deploy.
+  These integrations are unported; inactive branches answer explicit no-store errors.
 - **Rust-only runtime and route audit (2026-12-02):** OCR extraction/cache misses, corpus analysis, sentence tone, FTS5 maintenance, Prometheus `calibre_*` metrics, metadata backup marking, app.db init, covers/placeholders, reader shells, files/downloads, Readium sanitising, static files, OPDS feeds/downloads, admin/auth/profile, legacy URLs and upload/editor routes are now Rust-owned. Unsupported inactive branches answer explicit no-store 404/410/501/503 responses; no request falls through to Flask. OPDS remains public: no account is required even when `config_anonbrowse` is off; optional Basic credentials identify a user, and valid credentials for a 2FA account are refused with 403.
-- `Dockerfile` now has a Rust builder and Debian runtime; Python is retained only in the model-export stage at image build time. The runtime contains no `cps/`, `cps.py`, Python venv or Flask server. `docker/entrypoint.sh` runs `taratsa_backend init-db` on first boot and then execs Rust. The production/compose Caddy cutover patches are unapplied; apply them only after separately approving the Caddy reload/deployment.
+- `Dockerfile` now has a Rust builder and Debian runtime; Python is retained only in the model-export stage at image build time. The runtime contains no `cps/`, `cps.py`, Python venv or Flask server. `docker/entrypoint.sh` runs `taratsa_backend init-db` on first boot and then execs Rust. The production Caddyfile routes every supported path to Rust; inactive paths answer explicit 404/410/501.
 
-- **Full book editor (restored 2026-12-03, Rust; not deployed until the image is rebuilt):** `GET`/`POST /admin/book/<id>` (`rust/backend/src/legacy_editor.rs`, saves in `bookedit::save_full`) is a real editor again. It was retired on 2026-12-01 (410 on POST) and the manager's "Full editor" link pointed at a redirect. One form saves title, authors, categories, series and index, publication date, publisher, languages, rating (0.5-5 stars), description and identifiers in ONE transaction and ONE folder move (a title and an author change together must not move the folder twice from a stale path). A field the form does not carry is left alone, so a partial post never wipes data. Anything invalid (an unknown language, `-1` or `1e3` as series index, a date that is not `YYYY-MM-DD`, a rating outside 0.5-5) refuses the whole save before the first write. An unchanged author list never moves a folder (1,006 library folders do not match their first author). Description goes through `clean_string` (the same sanitiser as the upload path); identifiers are one value per type, case-insensitive, the last wins, a `data:` value is cut at the first comma. A cover upload (`btn-upload-cover`, needs the upload role) is converted by ImageMagick `convert` from the bytes (not the client's type) to `cover.jpg`, sets `has_cover`, and drops the cover thumbnail rows and `cache/thumbnails/cover_<id>_r*` files. **The cover path has no test and was never run** (the dev host has no ImageMagick; the production image does): try it once on a copy before relying on it. `detail_view` redirects to `/book/<id>/`; otherwise the editor re-renders with the result inline (there is no flash store). Anonymous requests go to login, accounts without the edit/admin role get 403, and POST needs a CSRF token (field or `X-CSRFToken`). `POST /admin/book/<id>/delete` (whole book, `books_delete`) and `/admin/book/<id>/delete/<format>` (one format; never the last one) need the delete role and CSRF; the paths sit under `/admin/book/` so the existing `@flask` Caddy matcher (`/admin/*`) already reaches Rust and no Caddy change is needed. **Explicitly refused, never handed to Flask:** `POST /admin/book/convert/<id>` answers 501 (no converter is configured), `cover_url` answers 501 (it needs an SSRF-safe fetcher), the metadata-search box is not rendered (`/metadata/*` is retired), custom columns and Google Drive libraries answer the manager's 501. `POST /upload` (the Upload Format form) is unchanged. The manager's row link is "Full editor" and points here; `/admin/books?q=<numeric id>` is an exact id lookup.
+- **Full book editor (restored 2026-12-03, Rust):** `GET`/`POST /admin/book/<id>` (`rust/backend/src/legacy_editor.rs`, saves in `bookedit::save_full`) is a real editor again. It was retired on 2026-12-01 (410 on POST) and the manager's "Full editor" link pointed at a redirect. One form saves title, authors, categories, series and index, publication date, publisher, languages, rating (0.5-5 stars), description and identifiers in ONE transaction and ONE folder move (a title and an author change together must not move the folder twice from a stale path). A field the form does not carry is left alone, so a partial post never wipes data. Anything invalid (an unknown language, `-1` or `1e3` as series index, a date that is not `YYYY-MM-DD`, a rating outside 0.5-5) refuses the whole save before the first write. An unchanged author list never moves a folder (1,006 library folders do not match their first author). Description goes through `clean_string` (the same sanitiser as the upload path); identifiers are one value per type, case-insensitive, the last wins, a `data:` value is cut at the first comma. A cover upload (`btn-upload-cover`, needs the upload role) is converted by ImageMagick `convert` from the bytes (not the client's type) to `cover.jpg`, sets `has_cover`, and drops the cover thumbnail rows and `cache/thumbnails/cover_<id>_r*` files. **The cover path has no test and was never run** (the dev host has no ImageMagick; the production image does): try it once on a copy before relying on it. `detail_view` redirects to `/book/<id>/`; otherwise the editor re-renders with the result inline (there is no flash store). Anonymous requests go to login, accounts without the edit/admin role get 403, and POST needs a CSRF token (field or `X-CSRFToken`). `POST /admin/book/<id>/delete` (whole book, `books_delete`) and `/admin/book/<id>/delete/<format>` (one format; never the last one) need the delete role and CSRF; the paths sit under `/admin/book/` so the existing `@flask` Caddy matcher (`/admin/*`) already reaches Rust and no Caddy change is needed. **Explicitly refused, never handed to Flask:** `POST /admin/book/convert/<id>` answers 501 (no converter is configured), `cover_url` answers 501 (it needs an SSRF-safe fetcher), the metadata-search box is not rendered (`/metadata/*` is retired), custom columns and Google Drive libraries answer the manager's 501. `POST /upload` (the Upload Format form) is unchanged. The manager's row link is "Full editor" and points here; `/admin/books?q=<numeric id>` is an exact id lookup.
 - **Inactive public route retirement boundary (2026-12-01):** `/register` is disabled by `config_public_reg=0`, `/remote/login`,
   `/verify/<token>` and `/ajax/verify_token` are disabled by `config_remote_login=0`, and `/kobo/*` is disabled by
-  `config_kobo_sync=0`. These are not public-user features and are not ported. Keep the Flask matcher only as a compatibility
-  fallback until the Python runtime is removed; a future Caddy cutover may return explicit 404/410 responses for these paths.
-- **Rust maintenance action boundary (2026-12-01):** `/ocr/scan`, `/analysis/run`, `/sentiment/run`, `/metadata_backup` and
-  `/reconnect` now have explicit Rust admin/CSRF gates and return `501 Not Implemented` without mutation. The dashboard no
-  longer advertises them. OCR, corpus, sentence-tone and metadata-backup producers remain unavailable in the Rust-only
-  maintenance surface until separately ported; this is intentional, not a silent Flask queue fallback.
+  `config_kobo_sync=0`. These are not public-user features and are not ported; Rust answers them explicitly.
+- **Maintenance actions:** `/ocr/scan`, `/analysis/run`, `/sentiment/run`, `/sentiment/book/<id>`, `/entities/run`,
+  `/entities/book/<id>` and `/metadata_backup` are Rust admin/CSRF handlers that queue the corresponding job. `/reconnect`
+  is the one explicit `501` (Rust opens its databases per request and has no connection to refresh).
 - **Public OCR retirement boundary (2026-12-01):** anonymous POST requests to `/api/read/<id>/ocr[/<fmt>]` and status
-  variants return Rust `501` JSON with `no-store`; they do not queue Flask OCR work or mutate the cache. Cached anonymous
-  GET/status/document routes remain available. Requests carrying credentials or reverse-proxy identity still fall back to
-  Flask for maintenance compatibility. OCR scan actions are separately explicit `501` maintenance responses.
+  variants return Rust `501` JSON with `no-store`; cached anonymous GET/status/document routes remain available. An
+  admin OCR scan is the separate `/ocr/scan` job.
 
-### Queue task scope (`rust/backend`, written 2026-11-30)
-- The first real queued job is being wired as `thumbnail_job.rs`. Before using it, the byte-level comparison found the
-  exact Flask/Wand local-cover recipe: `convert <cover.jpg> -filter Lanczos -resize <even_width>x<height>! -define
-  jpeg:preserve-settings <uuid>.jpg`; without `jpeg:preserve-settings` CMYK files differ. The shared public files remain
-  `cache/thumbnails/cover_<book>_r<resolution>.jpg|webp`; DB rows remain `<uuid>.jpg` under the two-character cache
-  subdirectory. A full pass must not create rows for a missing cover. The job is written and unit-tested, but not yet
-  connected to the admin button or scheduled runner.
-- `thumbnail_admin.rs` queues the full local pass from `POST /ajax/updateThumbnails` (admin + CSRF, the existing
-  dashboard button's response shape); it refuses when scheduled cover generation is disabled or another cover task is
-  active. `/tasks` and `/ajax/updateThumbnails` are in the tested but unapplied
-  `/home/devuser/backups/Caddyfile.tasks-rust.patch`.
-- `schedule_admin.rs` serves `GET`/`POST /admin/scheduledtasks`: start hour, duration, thumbnails, reconnect, metadata
-  backup and OCR flags. It validates hour 0-23 and duration 1-60, writes one transaction with `touch_external`, audits
-  `config`/`scheduled_tasks`, and returns `?done=1`; its write is the queue scheduler re-arm point. Timed dispatch and
-  metadata/OCR jobs are the next slices.
-- Series thumbnails, Google Drive covers, metadata backup, OCR, text analysis, sentence tone and duplicate work remain
-  separate slices; no queue route claims to run them yet.
-
-### Tasks page (`/tasks`, Rust, written 2026-11-30; deploy pending)
-- `rust/backend/src/tasks_admin.rs` answers `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` from `jobs::Queue`: same
-  five-second polling, admin/all versus user/own visibility, six statuses, progress, runtime and CSRF-protected admin
-  cancel. The rows include a normal POST cancel form; the fragment can be swapped by htmx when the remaining task pages
-  move to Rust.
-- Tests: `tests/tasks_admin.rs` (3: page and fragment visibility, cancel/CSRF, anonymous 303 and non-admin 403).
-  The route is implemented but not deployed; its Caddy entry will be added with the first actual job.
+### Job queue and `/tasks`
+- `jobs::Queue` (`AppState::queue()`, started on first use): one worker, tasks run in order on `spawn_blocking`; a
+  panic fails the task and the worker continues. `cancel()` marks a waiting task `Cancelled` (it never starts) and a
+  running cancellable one `Ended`, raising the flag jobs poll with `Ctx::cancelled()`; `cancel_scheduled()` is the
+  schedule window's `end_scheduled_tasks`. The queue itself is in memory: its jobs are idempotent/re-runnable
+  (thumbnails, OCR scan, corpus rebuild, full-text index, duplicates), so a restart costs a re-run, not data.
+- Why a bespoke ~300-line queue: it reproduces the six statuses (Waiting 0, Fail 1, Started 2, Success 3, Ended 4,
+  Cancelled 5), progress, message, `hidden`/`self_cleanup`, cancel of a waiting AND a running task, "keep newest 20
+  finished", and the start-hour/duration window. A library would be wrapped in that anyway, and there is no
+  Redis/Postgres here.
+- `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` are Rust (`tasks_admin.rs`): 5 s htmx polling, admin sees all
+  / a user sees own, progress, runtime, CSRF-protected admin cancel. Tests: `tests/tasks_admin.rs`; `jobs.rs` has 7
+  unit tests (order, cancel waiting/running, panic, hidden, self-cleanup, retained-dead, window end).
+- Job history is in app.db (`task_history`, `task_history_sequence`), written on create/start/finish: a task waiting
+  or running at a restart is marked failed with "Interrupted by backend restart" and never re-run; hidden tasks are
+  deleted. There is NO retention limit (all rows load at start-up), so add paging/cap when it grows.
+- Production jobs (checked 2026-11-30): nightly window 04:00 for 10 minutes with cover thumbnails + metadata backup;
+  reconnect/series covers/OCR scan off; duplicate scan schedule off. Implemented: cover thumbnails
+  (`thumbnail_job.rs`; byte-compatible ImageMagick recipe with `jpeg:preserve-settings`, rows under
+  `cache/thumbnails/<uuid>.jpg|webp`, no row for a missing cover), metadata backup, OCR scan, corpus rebuild,
+  full-text index, sentence tone/entities, duplicates. No mail/convert/upload task.
+- `POST /ajax/updateThumbnails` (`thumbnail_admin.rs`) queues the local pass (admin+CSRF) and refuses when scheduled
+  cover generation is off or another cover task is active; `schedule_admin.rs` serves `/admin/scheduledtasks`
+  (hour 0-23, duration 1-60, one transaction + `touch_external` + audit) and re-arms the scheduler.
 
 ### Frontend reseed automation (`rust/rebuildd`, 2026-11-28)
-- **The old flow was manual**: the Astro image bakes `frontend/src/data` at build time, so a book added or edited in
-  Calibre reached the site only after someone ran `./build-frontend.sh` (seed + image build + recreate). Measured on
-  the production host: seed **28 s**, Astro image build **40 s** with a warm Docker layer cache, recreate **~11 s**
-  (the first recreate measured ~1 s; the real automated run took 11 s of 502 on the Astro pages). Regardless of Docker cache the first pull/build after a
-  dependency change is minutes; the numbers assume the normal case, where only `src/data` moved
+- The site is server-rendered from `frontend/src/data`, so a Calibre edit reaches visitors only after a reseed and an
+  Astro image rebuild/recreate; `rebuildd` does both automatically. (Index snapshots are baked into the image;
+  `books/` is the bind mount, see "Frontend data and builds".)
 - **`rust/rebuildd`** (own crate, run by `scripts/rebuildd.sh`, NO systemd: a decision of 2026-11-28) watches `library/metadata.db`
   with its `-wal`/`-shm` (SQLite commits land in the WAL, so the main file's mtime alone is not reliable) and
   `data/clippings`, and runs `build-frontend.sh` after **90 s of quiet**, deferring a continuous change stream at
@@ -1653,6 +1347,22 @@ Two live search systems (plus the legacy advanced-search form):
   `/author/`, `/aksesibilitas/` (the new page) and `/sitemap.xml` answered 200, and the newest book (25330) is in the
   slug map. So expect **up to ~11 s of 502 on the Astro pages** per automated refresh, plus the ~76 s of CPU. Rollback
   image kept as `pustaka-astro:pre-autoreseed`
+- **2026-12-10: per-book detail files left the image and the seed was parallelized.** `src/data/books/` (27,791
+  files, 111 MB of the 229 MB data dir) is read at request time (`process.cwd()/src/data/books`), never imported at
+  build time, so `frontend/.dockerignore` excludes it and `docker-compose.yml` mounts
+  `./frontend/src/data/books` read-only at `/app/src/data/books`. On the same host the build-context load fell
+  37.7 s -> 13.6 s, `COPY . .` 732 s -> 59 s, and the build phase (`2/3`..`3/3`) 1,200 s -> 263 s; the recreate
+  stayed 100-117 s. A later run stalled at `COPY . .` again while the host was past 90% disk and load 100+ (BuildKit's
+  own storage is the bottleneck then), so treat these as host-dependent. A fresh clone must run the seed before
+  `docker compose up`: the image alone no longer carries the per-book files (pages still render from `books.json`,
+  without the detail fields).
+- Seed cost: per-book JSON writes run 16 at a time in batches of 256, the OCR manifest reads its ~30k cache heads 32
+  at a time, and each output directory is created once. Measured 2026-12-10 on a temp copy of `src/data` (same disk,
+  while a frontend image built): **87 s cold** (empty output) against the **184 s** in the rebuildd log at 06:48
+  (old code, less load); a warm rerun rewrites every file, so it is the same work. `seed.mjs` also copies
+  `metadata.db`/`app.db` plus their WAL into a temp dir when SQLite cannot open the live `-shm`, which is the case
+  when the directory belongs to another user: rebuildd and a manual seed run as `devuser` while Calibre writes as
+  `wibi`, and an existing WAL otherwise fails every query with `SQLITE_READONLY_DIRECTORY`.
 - NOT verified: the change DETECTION on a real edit (testing it would mean writing `library/metadata.db`, which is off
   limits); the debounce, the watch of `metadata.db`'s WAL and the dirty-tree guard are covered by unit tests and the dry
   runs, the build path by the real run above
@@ -1669,7 +1379,7 @@ Two live search systems (plus the legacy advanced-search form):
   The files stay tracked (only `book-slugs.json` is needed by the Flask image build, the rest let the Astro image build
   without the live DBs); commit data with `git add frontend/src/data && git commit` and code with `commit.draft()`
 
-### User admin in Rust (`/admin/user/*`, LIVE since 2026-11-30 ~06:20 UTC)
+### User admin (`/admin/user/*`)
 - `rust/backend/src/users_admin.rs` serves `/admin/user/<id>`, `/admin/user/new`, `/admin/user/<id>/restrictions` and
   `/admin/resetpassword/<id>`; `users_db.rs` is the `app.db` access, `userrules.rs` the pure rules (roles, sidebar bits,
   `valid_email`, checked against 33 e-mail and 7 `strip_whitespaces` vectors taken from Flask's own functions in
@@ -1708,15 +1418,8 @@ Two live search systems (plus the legacy advanced-search form):
   exported from production without the FTS shadow tables) and covers the gate, CSRF, save, refusals, create, delete with
   children and the Guest/last-admin guards, restrictions and a failed mail. Verified: Flask's `check_password_hash`
   accepts Rust-generated hashes (3 passwords incl. non-ASCII). Not verified: a real SMTP server, a browser session.
-- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `d20350225`, rollback `calibre-web:pre-user-rust`;
-  Caddyfile backup `/home/devuser/backups/Caddyfile.pre-users-rust.2026-11-30`, patch `Caddyfile.users-rust.patch`): Caddy
-  sends `/admin/user/new /admin/user/* /admin/resetpassword/*` to Rust first with Flask as failover. Checked after the
-  recreate: every new route answers 303 to `/login` from the Rust origin when anonymous, `/me`, `/admin/view` and
-  `/admin/config` still answer from Flask, public pages 200, `rust_changes` exists (stamp 0), no tracebacks. NOT checked:
-  a logged-in save, create or delete on production data, a password-reset mail through the real SMTP server, and the
-  Flask refresh hook against production traffic (it was checked on a copy).
 
-### Audit log, log viewer and debug pack in Rust (`/admin/audit_log`, `/admin/logfile`, `/admin/debug`, LIVE since 2026-11-30 ~06:40 UTC)
+### Audit log, log viewer and debug pack
 - `rust/backend/src/audit_admin.rs` (50 rows a page, newest first, Flask's page-number window, time cut to seconds, a
   deleted account shows "Unknown") and `logs_admin.rs`. Flask's `view_audit_log`, `view_logfile`, `send_logfile`,
   `download_log`, `download_debug`, `cps/debug_info.py`, `logviewer.html`, `logviewer.js` and `plain_audit_log.html` were
@@ -1727,16 +1430,8 @@ Two live search systems (plus the legacy advanced-search form):
   (Flask answered 500); the debug zip's `libs.txt` (Python packages) is `versions.txt` (the backend build).
   `settings.txt` keeps Flask's filter (no column ending `_e`, naming `api`, `token` or `secret`); a test checks that
   planted secrets do not appear in the zip.
-- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `bec91aed7`, rollback `calibre-web:pre-logs-rust`; Caddyfile
-  backup `/home/devuser/backups/Caddyfile.pre-logs-rust.2026-11-30`, patch `Caddyfile.logs-rust.patch`). Checked after the
-  recreate: all five paths answer 303 to `/login` from the Rust origin when anonymous, `/admin/view`, `/admin/config` and
-  `/admin/scheduledtasks` still answer from Flask, public pages 200, no tracebacks. NOT checked: a logged-in view of the
-  three pages. `audit_log` has no index on `created` (22,932 rows; the deepest page took 163 ms): add one if it grows past
-  ~200k rows. The query itself was run against production's real rows (read-only).
-- Moved out of this unit: the domain allow/deny lists and the path chooser stay on Flask with the config page, and
-  `/admin/scheduledtasks` waits for the job queue because saving it re-arms `schedule.register_scheduled_tasks`.
 
-### UI configuration page (`/admin/viewconfig`, Rust, LIVE since 2026-11-30 ~09:44 UTC)
+### UI configuration page (`/admin/viewconfig`)
 - `rust/backend/src/viewconfig.rs` serves `GET`/`POST /admin/viewconfig` and `POST /admin/viewconfig/restrictions`: the
   View Configuration fields (title, books per page, random books, authors max, theme, ignored columns, read column,
   restricted column, title regex), the defaults for new accounts (role bits, locale, default book language) and the
@@ -1758,61 +1453,19 @@ Two live search systems (plus the legacy advanced-search form):
 - The dashboard link (`plain_admin.html`) is now a plain `/admin/viewconfig` href; Flask's `view_configuration`,
   `update_view_configuration`, `check_valid_read_column`, `check_valid_restricted_column`, `restriction_addition` and
   `restriction_deletion` are deleted.
-- **Live** (image `calibre-web:local` built from a clean `git archive HEAD` at `99f924b6c5`, rollback
-  `calibre-web:pre-viewconfig-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-viewconfig-rust.2026-11-30`;
-  patch `Caddyfile.viewconfig-rust.patch`, applied). Checked after the recreate: anonymous `/admin/viewconfig` answers
-  Rust's 303 to the login, `/admin/view` still comes from Flask, public pages 200, no tracebacks. NOT checked: a
-  logged-in edit on production (no browser session here; the throwaway-image checks below are what prove the writes).
 - Tests: `tests/viewconfig.rs` (5: gate, rendered values and column filtering, a full save with stamp and audit, refused
   forms writing nothing, CSRF, the template lists add/save/remove by index).
 
-### Job queue (`rust/backend/src/jobs.rs`, written 2026-11-30; tasks page wired, jobs pending)
-- Decision (2026-11-30): **a thin in-process queue, not a queue library.** What `/tasks` and every task rely on is Flask's
-  own semantics, which no library provides: the six `STAT_*` codes (Waiting 0, Fail 1, Started 2, Success 3, Ended 4,
-  Cancelled 5), a progress fraction, a message, `hidden`/`self_cleanup`, a cancel that works on a waiting AND a running
-  task, and "keep the newest 20 finished". The schedule is bespoke too (a start hour plus a duration window, and an
-  "end scheduled task" job that cancels whatever is still running). A library would be wrapped in those ~300 lines
-  anyway; `apalis` with SQLite adds a second SQLite driver, Redis/Postgres-backed queues add a service this stack does not
-  have, all for about two jobs a day.
-- `jobs::Queue` (`AppState::queue()`, started on first use): one worker, tasks run in order on `spawn_blocking`; a panic fails
-  the task with a message and the worker continues; `cancel()` marks a waiting task `Cancelled` (it never starts) and a
-  running cancellable one `Ended`, raising the flag the task polls with `Ctx::cancelled()`; `cancel_scheduled()` is
-  `schedule.end_scheduled_tasks`. Nothing is persisted: every job it is for is idempotent and re-runnable (thumbnails,
-  metadata backup, OCR cache, corpus rebuild, full-text index), so a restart costs a re-run, not data.
-- What production actually runs (checked 2026-11-30, not assumed): the nightly window is 04:00 for 10 minutes with cover
-  thumbnails and the metadata backup on; reconnect, series covers and OCR scan are off; the duplicate scan schedule is off;
-  no user has a Kindle address (mail/convert are unused). The 48 h container log shows only a thumbnail run and a clean-up.
-  So of Flask's 23 `WorkerThread.add` sites about six jobs matter: cover thumbnails, metadata backup, temp clean, OCR scan,
-  corpus rebuild, duplicate scan/resolve. `TaskEmail`, `TaskConvert`, `TaskUpload` and `TaskReconnectDatabase` have no
-  Rust equivalent on purpose.
-- State of the production thumbnail cache: 13,445 books have a cover; 1,234 are missing at least one JPEG resolution, and
-  there are no rows for deleted books. The next piece is the thumbnail job, which has to produce files byte-compatible with
-  what Flask and `cover.rs` read (`cache/thumbnails/<uuid>.jpg|webp`, rows in `app.db`'s `thumbnail` table).
-- `thumbnail_job.rs` is written (not wired or deployed): local covers only, the three JPEG resolutions, the shared
-  `<uuid>.jpg` rows/cache and `cover_<book>_r<resolution>.webp` files. Its ImageMagick command was compared byte-for-byte
-  against Flask on real sRGB and CMYK covers: `-filter Lanczos -resize {even_width}x{height}! -define
-  jpeg:preserve-settings` reproduces the existing JPEG; no row is created for a missing cover, and Drive/series remain
-  Flask-owned.
-- `thumbnail_admin.rs` now queues the full local pass from `POST /ajax/updateThumbnails` (admin + CSRF, the existing
-  dashboard button's response shape); it refuses when scheduled cover generation is disabled or another cover task is
-  active. `/tasks` and `/ajax/updateThumbnails` are in the tested but unapplied
-  `/home/devuser/backups/Caddyfile.tasks-rust.patch`.
-- Tests: 7 in `jobs.rs` (order and users, cancel of a waiting and a running task, a panic, hidden and self-cleaning
-  tasks, the retained-dead limit, the window's end cancelling only scheduled tasks).
-- `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` are now Rust (`tasks_admin.rs`): same 5-second polling, admin/all
-  versus user/own visibility, six statuses, progress, runtime and CSRF-protected admin cancel. Tests cover the page,
-  fragment, cancel, anonymous 303 and non-admin 403. The cancel controls are ordinary POST forms; htmx can still swap
-  the returned `<tbody>` later when the remaining Rust task pages use it.
 
-### Basic configuration page (`/admin/config`, Rust, LIVE since 2026-11-30 ~15:35 UTC)
+### Basic configuration page (`/admin/config`)
 - `rust/backend/src/config_admin.rs` serves `GET`/`POST /admin/config`: server port, cert/key files, update channel,
   trusted hosts; log level, logfile, access log and its file; feature flags (unicode filenames, embedded metadata,
   uploads and their formats, anonymous browsing, public registration and e-mail usernames, magic-link remote login, Kobo
   sync/proxy/external port, Goodreads, Google Books key, reverse-proxy login and its header); external binaries (Calibre
   dir, converter settings, kepubify, unrar); security (rate limiter and backend, extension/content check, session
   protection, password policy and its five rules).
-- **The login type and the LDAP/OAuth credential forms stay on Flask** until those flows are ported: the page shows the
-  login type as a hidden field and refuses a POST that changes it, with a message. This is the one intentional gap.
+- **The login type and the LDAP/OAuth credential forms are not editable here** (those flows were not ported): the page
+  shows the login type as a hidden field and refuses a POST that changes it, with a message.
 - Validation before any write: port and external port 1-65535, update channel 0/2, log level 10/20/30/40 (`logger.
   is_valid_logfile` rules), cert/key files must exist, the Calibre directory must hold `ebook-convert`, `calibredb` and
   `ebook-meta`, executable (the version probe is not run), kepubify must be a file and unrar must exist, password length
@@ -1826,13 +1479,6 @@ Two live search systems (plus the legacy advanced-search form):
   `_configuration_gdrive_helper`, `plain_config_edit.html`, `plain_conditional_fields.html` and `plain_filechooser.html`.
   The four domain-list endpoints (`/ajax/{edit,add,delete,list}domain*`) had no consumer left once the mail page moved and
   are deleted too; `/ajax/pathchooser/` stays because the legacy `main.js` still calls it.
-- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `a4bde1234`, rollback
-  `calibre-web:pre-config-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-config-rust.2026-11-30`; patch
-  `Caddyfile.config-rust.patch`, applied). Checked after the recreate: anonymous GET and POST `/admin/config` answer
-  Rust's 303 to the login, `/admin/dbconfig` likewise, `/admin/view` still Flask, public pages 200, no tracebacks. On a
-  throwaway container from the same image with copies of both databases: the page rendered production values (port 8083,
-  `/dev/stdout`, the 29 upload formats, `/usr/bin`, password policy on with length 8, login type 0), and a save of those
-  same values answered `?done=1` with one audit row.
 - **A bug found by that same-values save**: the Calibre-directory check required `ebook-meta`, which Flask's
   `SUPPORTED_CALIBRE_BINARIES` does not list, so `/usr/bin` (symlinks into `/app/calibre`) was refused. Fixed in
   `a4bde1234`; only `ebook-convert` and `calibredb` are required now.
@@ -1840,7 +1486,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Tests: `tests/config_admin.rs` (4: the gate and rendered values, a full save with stamp/audit and the magic-link
   token cleanup, a port change reporting `?restart=1`, and seven refused forms that write nothing plus a bad CSRF).
 
-### Database configuration page (`/admin/dbconfig`, Rust, LIVE since 2026-11-30 ~11:35 UTC)
+### Database configuration page (`/admin/dbconfig`)
 - `rust/backend/src/dbconfig_admin.rs` serves `GET`/`POST /admin/dbconfig`: the library location, "separate book files"
   (`config_calibre_split`) and the books path. Port of `db_configuration`, `_db_configuration_update_helper`,
   `_db_simulate_change` and `CalibreDB.check_valid_db`; Flask's copies, `/admin/ajaxdbconfig`,
@@ -1857,21 +1503,12 @@ Two live search systems (plus the legacy advanced-search form):
   `&readonly=1` instead of Flask's warning flash.
 - Validation before any write: the directory exists, holds a readable `metadata.db` with a `library_id` row (any
   failure is Flask's "DB Location is not Valid"), and a split books path must exist. A trailing `/metadata.db` (any
-  case) is stripped first. Google Drive libraries stay on Flask (downloading `metadata.db` from Drive is `gdriveutils`').
-- Flask's "database not configured" gate now redirects to `/admin/dbconfig`; the gdrive flow's redirects and the error
-  page link there too.
-- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `712d670ee2`, rollback
-  `calibre-web:pre-dbconfig-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-dbconfig-rust.2026-11-30`;
-  patch `Caddyfile.dbconfig-rust.patch`, applied). Checked after the recreate: anonymous GET and POST `/admin/dbconfig`
-  answer Rust's 303 to the login, `/admin/view` still comes from Flask, public pages 200, no tracebacks, rebuildd up.
-  On a throwaway container built from the same image with copies of both databases: the page rendered
-  `/calibre-library`, and a POST with the same path answered `?done=1` while downloads (29,223), cover thumbnails
-  (44,888) and the stored uuid stayed exactly as they were, with one `config`/`database` audit row.
-- Caddy patch: `/home/devuser/backups/Caddyfile.dbconfig-rust.patch` and the tested file `.tested`.
+  case) is stripped first. A Google Drive library is not managed by this page: it shows a message instead. The
+  "database not configured" gate redirects to `/admin/dbconfig`.
 - Tests: `tests/dbconfig.rs` (4: gate + rendered path, a same-library save that clears nothing, a different library that
   asks first and clears only on `confirm=yes`, and invalid paths/CSRF writing nothing).
 
-### Mail settings page (`/admin/mailsettings`, Rust, LIVE since 2026-11-30 ~10:40 UTC)
+### Mail settings page (`/admin/mailsettings`)
 - `rust/backend/src/mail_admin.rs` serves `GET`/`POST /admin/mailsettings`: SMTP hostname, port, encryption
   (none/STARTTLS/SSL-TLS), login, password, From address and attachment size (MB, stored as bytes). Flask's
   `edit_mailsettings`, `update_mailsettings`, `helper.send_test_mail` and `plain_email_edit.html` are deleted.
@@ -1887,17 +1524,11 @@ Two live search systems (plus the legacy advanced-search form):
   buttons are refused with a message).
 - Same write discipline as the other config pages: one transaction, `authdb::touch_external`, one audit row
   (`config`/`mail`), result in the redirect (`?done=1`, `?sent=1`, `?error=…`).
-- **Live** (image `calibre-web:local` from a clean `git archive HEAD` at `5dea7cac12`, rollback
-  `calibre-web:pre-mail-rust`; Caddyfile backup `/home/devuser/backups/Caddyfile.pre-mail-rust.2026-11-30`; patch
-  `Caddyfile.mail-rust.patch`, applied). Checked after the recreate: anonymous GET/POST `/admin/mailsettings` answer
-  Rust's 303 to the login, `/admin/view` still comes from Flask, public pages 200, no tracebacks, rebuildd still up. NOT
-  checked: a logged-in save or test mail on production (no admin browser session here; the integration tests cover both,
-  and the test mail needs a real server — production still points at the unconfigured `mail.example.org`).
 - Tests: `tests/mail_admin.rs` (4: gate, rendered values with no password, a full save with the sealed column opened by
   Fernet plus stamp and audit, an empty password keeping the stored one with five refused forms and the Gmail refusal, a
   Gmail account shown a note without the form).
 
-### Reseed and rebuild button (`POST /admin/rebuild`, Rust, LIVE since 2026-11-30 ~09:44 UTC)
+### Reseed and rebuild button (`POST /admin/rebuild`)
 - The admin dashboard carries a "Reseed and Rebuild Frontend" button. It posts to Rust's `/admin/rebuild`
   (`rust/backend/src/rebuild_admin.rs`: admin role + CSRF), which writes `/config/rebuild-request` atomically
   (`data/rebuild-request` on the host) with a timestamp and the account name, writes an audit row
@@ -1919,7 +1550,7 @@ Two live search systems (plus the legacy advanced-search form):
   403, no token writes nothing, a click writes the file and the audit row) and the rebuildd unit test
   `the_admin_button_writes_a_file_that_moves_the_fingerprint`.
 
-### Clippings Admin (`/admin/clippings`)
+### Clippings admin (`/admin/clippings`)
 - Admin-only dashboard (sidebar "Clippings", `role_admin`) for old newsletter / press clippings ("kliping"). Each
   clipping is ONE Markdown file `<id>.md`: YAML frontmatter = metadata, body = transcribed Markdown. The files are the
   only source of truth (no DB table); copy/edit/version them with any tool
@@ -1979,7 +1610,7 @@ Two live search systems (plus the legacy advanced-search form):
   One `AbortController` owns all registrations (aborted on `pagehide`, re-registered on a bfcache `pageshow`). Nothing
   happens in browsers without the API. Tool text returned to an agent is untrusted page content (`untrustedContentHint`)
 
-- **Recently added feeds (`/feed.atom` and `/rss.xml`, 2026-12-03, written: deploy pending):** both routes serve the same 50 newest books (`FEED_LIMIT` in `utils/feed.ts`), ordered by `timestamp` (when added), never `pubdate` (Calibre's import-date placeholder for most books). `/feed.atom` is Atom 1.0; `/rss.xml` is RSS 2.0 for older readers. Both are linked from `BaseLayout.astro` with their standard discovery MIME type, use stable `tag:` book ids/guid values, plain-text 400-character descriptions, XML-illegal-character removal, and `max-age=900, s-maxage=900`. Their bytes are stable until the catalogue changes because each is built once per Astro process. `/feed.xml` and `/index.xml` remain retired old Calibre-Web paths, and neither new feed is in the sitemap (they are feeds, not pages); no Caddy change
+- **Recently added feeds (`/feed.atom` and `/rss.xml`, 2026-12-03):** both routes serve the same 50 newest books (`FEED_LIMIT` in `utils/feed.ts`), ordered by `timestamp` (when added), never `pubdate` (Calibre's import-date placeholder for most books). `/feed.atom` is Atom 1.0; `/rss.xml` is RSS 2.0 for older readers. Both are linked from `BaseLayout.astro` with their standard discovery MIME type, use stable `tag:` book ids/guid values, plain-text 400-character descriptions, XML-illegal-character removal, and `max-age=900, s-maxage=900`. Their bytes are stable until the catalogue changes because each is built once per Astro process. `/feed.xml` and `/index.xml` remain retired old Calibre-Web paths, and neither new feed is in the sitemap (they are feeds, not pages); no Caddy change
 - **Feed verification:** `bun test src/utils/feed.test.ts` covers Atom and RSS (16 tests). A throwaway image of the final Astro build returned 200, `application/atom+xml` for `/feed.atom` and `application/rss+xml` for `/rss.xml`; both were well-formed with 50 entries, and `/rss.xml/` returned 404. A real feed reader, W3C/RSS validator and Cloudflare caching were not checked
 
 ### Accessibility (WCAG 2.2 AA)
@@ -2133,6 +1764,34 @@ Two live search systems (plus the legacy advanced-search form):
 - **TurboOCR `feat/pp-doclayout-v4` compatibility checked 2026-12-04**: the running server advertises GPU/layout/tables/autorotate, and the branch keeps the same `/ocr/stream` NDJSON protocol (`meta`/`page`/`page_error`/`error`/`end`), page fields, `blocks` `{class, content, order_index, bounding_box}` and the same 25 class labels. Our Rust parser therefore remains wire-compatible. Not tested on that feature branch's actual candidate image with a real PDF. Its V4 model/decoder is claimed as default; output differences/quality still need corpus validation before switching the server image.
 - The Flask viewer shells (`/read/<id>/<fmt>` -> epub.js/pdf.js/etc.) send `X-Robots-Tag: noindex`
   (`add_security_headers` in `cps/web.py`); do not also `Disallow` them in robots.txt or crawlers never see it
+
+### PDF compression audit (dry run, 2026-12-10)
+- `GET /admin/pdf-audit` (admin; the dashboard's "Library jobs" has the link) shows the stored report and a "Run dry
+  run" form; the form queues the cancellable queue job `PDFCompressionAudit` (`rust/backend/src/pdf_audit.rs`), which
+  appears on `/tasks` as "PDF Compression Audit". Report: `<OCR cache dir>/../analysis/pdf_audit.json` beside
+  `corpus.json`; a checkpoint every 250 books keeps a cancelled or crashed run useful, and an entry whose size and
+  mtime are unchanged is reused, so a rerun parses only new or changed files.
+- Read-only: no PDF is written. `lopdf` parses the document, and the page's content operators (`q`/`Q`/`cm`/`Do`,
+  including form XObjects) give each image's real placed size, so effective dpi is exact for full-page scans and for
+  the small overlays where a MediaBox guess would be wrong. A content stream this parser cannot read falls back to
+  pixel size against the MediaBox (a lower bound). Images are deduplicated by object id. `BitsPerComponent 1`,
+  `ImageMask` and CCITT/JBIG2 count as monochrome and are never counted as savings.
+- Model: target 300 dpi (TurboOCR's own fallback floor), saving = bytes x (1 - 1.05 x min(1, 300/dx) x
+  min(1, 300/dy)). A file is a `candidate` when the saving is at least 1 MiB and 10% of the file; `text-only`,
+  `no-gain`, `mono` bytes and per-file image bytes are reported for everything else. Encrypted files, files over
+  512 MiB and unreadable files are skipped, never estimated. The 1.05 factor is the downsample-only quality budget:
+  on book 349 (24.9 MB, 120 pages) it projects 2.88 MB (11.5%) from 11.1 MB of >300 dpi images, while Ghostscript
+  at QFactor 0.4 wrote 18.75 MB (-25%) only because it also re-encoded the <=300 dpi pages. Not modelled:
+  Ghostscript's structural savings (duplicate/unused objects) and quality loss from re-encoding untouched images.
+- Limits: inline images (`BI ... ID ... EI`), JPX and other streams this code cannot decode are counted from their
+  encoded bytes and an image above 300 dpi is still a candidate; a shared image drawn at several sizes uses its
+  best placement (the higher dpi). The page shows the top 100 candidates; the report holds every book.
+- Tests: 7 in `pdf_audit::tests` (estimate, threshold, the operator tokenizer, synthetic full-page/monochrome/144 dpi
+  PDFs, and an end-to-end temp library whose report is reused on the second pass), plus `live_sample` (ignored;
+  `PDF_AUDIT_FILES=a.pdf:b.pdf cargo test --release --lib pdf_audit::tests::live_sample -- --ignored --nocapture`).
+  On real books: 349 120p 11.1 MB hi-res / 2.88 MB projected; 14397 58p 0; 25386 11p 0; 8771 (40 of 456p) 0.
+- Not deployed yet: it ships with the next backend image; Caddy already sends `/admin/*` to Rust. No compressor is
+  implemented: this is the dry run the user asked for first.
 
 ## Caching Configuration
 

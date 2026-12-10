@@ -65,6 +65,10 @@ services:
       - NODE_ENV=production
       - BACKEND_URL=http://calibre-web-automated:8084
       - MANTICORE_URL=http://manticore:9308
+    volumes:
+      # Book detail pages read src/data/books/<id>.json at request time. Baking the 28k files into the image made
+      # every reseed's image build copy them into a layer (~12 min on this host); the seed writes them here instead.
+      - ./frontend/src/data/books:/app/src/data/books:ro
     restart: unless-stopped
     networks:
       - caddy_net

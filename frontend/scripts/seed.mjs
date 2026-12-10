@@ -25,8 +25,9 @@
 import { createHmac } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { mkdir, open, readdir, readFile, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { seedClippings } from './seed-clippings.mjs';
 import { buildEntityIndex, storeIsUsable } from './entity-index.mjs';
@@ -45,12 +46,36 @@ const APP_DB_PATH = process.env.APP_DB_PATH
 
 const SITE = 'https://pustaka.taratsa.id';
 
+const madeDirs = new Set();
+
 async function writeJson(relPath, data) {
   const full = join(OUT, relPath);
-  await mkdir(dirname(full), { recursive: true });
+  const directory = dirname(full);
+  if (!madeDirs.has(directory)) {
+    await mkdir(directory, { recursive: true });
+    madeDirs.add(directory);
+  }
   // Minified on purpose: pretty-printing put every number on its own line, so a reseed changed ~50k lines
   // and made omp's commit.draft() line attribution run for 5-15 minutes (see AGENTS.md).
   await writeFile(full, JSON.stringify(data), 'utf8');
+}
+
+/**
+ * Run `worker` over every item with at most `limit` in flight. A reseed writes ~28k small JSON files and inspects
+ * ~30k OCR cache heads; sequential awaits spent minutes waiting on one syscall at a time on the overlay filesystem.
+ */
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(runners);
+  return results;
 }
 
 async function readJsonIfExists(relPath, fallback) {
@@ -66,6 +91,10 @@ async function readJsonIfExists(relPath, fallback) {
 // current renders an indexable /read/<id>/ocr/<format>/ page; the rest show a "not processed" page marked noindex.
 const OCR_CACHE_DIR = process.env.OCR_CACHE_DIR || '/config/ocr-cache/results';
 const OCR_CACHE_HEAD_BYTES = 16384;
+// Parallelism for the per-book JSON writes and the OCR cache scan; the filesystem is the bottleneck, not the CPU.
+const SEED_WRITE_CONCURRENCY = 16;
+const SEED_WRITE_BATCH = 256;
+const OCR_SCAN_CONCURRENCY = 32;
 
 function ocrCacheVersion() {
   // Keep this in sync with rust/backend/src/ocr_status.rs CACHE_VERSION. It is a cache-key contract, not a runtime setting.
@@ -96,9 +125,9 @@ async function loadReadyOcr(db) {
   const requestPrefix = '{"request": ';
   const resultMarker = '}, "result": ';
   const ready = { pdf: new Map(), epub: new Map() };
-  const buffer = Buffer.alloc(OCR_CACHE_HEAD_BYTES);
-  for (const file of files) {
-    if (!file.endsWith('.json') || file.startsWith('.')) continue;
+  const scanned = await mapLimit(files, OCR_SCAN_CONCURRENCY, async (file) => {
+    if (!file.endsWith('.json') || file.startsWith('.')) return null;
+    const buffer = Buffer.alloc(OCR_CACHE_HEAD_BYTES);
     const handle = await open(join(OCR_CACHE_DIR, file), 'r');
     let head;
     let modified;
@@ -110,20 +139,25 @@ async function loadReadyOcr(db) {
       await handle.close();
     }
     const end = head.indexOf(resultMarker);
-    if (!head.startsWith(requestPrefix) || end < 0) continue;
-    if (!head.startsWith('{"status": "ready"', end + resultMarker.length)) continue;
+    if (!head.startsWith(requestPrefix) || end < 0) return null;
+    if (!head.startsWith('{"status": "ready"', end + resultMarker.length)) return null;
     let request;
     try {
       request = JSON.parse(head.slice(requestPrefix.length, end + 1));
     } catch {
-      continue;
+      return null;
     }
-    if (request.version !== version) continue;
+    if (request.version !== version) return null;
     const live = current.get(`${request.book_id}:${request.format}`);
-    if (!live || live.name !== request.name || Number(live.size) !== request.size) continue;
-    const formatReady = ready[String(request.format).toLowerCase()];
-    const previous = formatReady.get(request.book_id);
-    if (!previous || modified > previous) formatReady.set(request.book_id, modified);
+    if (!live || live.name !== request.name || Number(live.size) !== request.size) return null;
+    return { book: request.book_id, format: String(request.format).toLowerCase(), modified };
+  });
+  for (const entry of scanned) {
+    if (!entry) continue;
+    const formatReady = ready[entry.format];
+    if (!formatReady) continue;
+    const previous = formatReady.get(entry.book);
+    if (!previous || entry.modified > previous) formatReady.set(entry.book, entry.modified);
   }
   const toObject = (formatReady) => Object.fromEntries([...formatReady].sort((a, b) => a[0] - b[0]));
   return { pdf: toObject(ready.pdf), epub: toObject(ready.epub) };
@@ -183,9 +217,32 @@ function buildLegacySlugMap(previousBooks, previousAliases, currentBooks) {
 }
 
 function openDb() {
-  const db = new Database(DB_PATH, { readonly: true, fileMustExist: true });
-  db.pragma('query_only = 1');
-  return db;
+  return openReadOnly(DB_PATH);
+}
+
+/**
+ * A read-only SQLite handle. When a WAL exists but its directory is not writable by this user, SQLite cannot open
+ * the `-shm` and every query fails with `SQLITE_READONLY_DIRECTORY`; rebuildd and the manual seed run as the repo
+ * user while Calibre writes as another one. Copy the database and its WAL to a private snapshot first. Copying the
+ * WAL before the database means a checkpoint between the two copies leaves the database no older than the WAL, and
+ * SQLite's WAL salts/checksums ignore frames from an earlier generation.
+ */
+function openReadOnly(path) {
+  try {
+    const db = new Database(path, { readonly: true, fileMustExist: true });
+    db.pragma('query_only = 1');
+    return db;
+  } catch (error) {
+    if (!['SQLITE_READONLY_DIRECTORY', 'SQLITE_CANTOPEN', 'SQLITE_READONLY'].includes(error.code)) throw error;
+    const directory = mkdtempSync(join(tmpdir(), 'pustaka-seed-'));
+    process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+    const snapshot = join(directory, 'snapshot.db');
+    if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${snapshot}-wal`);
+    copyFileSync(path, snapshot);
+    const db = new Database(snapshot, { readonly: true, fileMustExist: true });
+    db.pragma('query_only = 1');
+    return db;
+  }
 }
 
 // Text profiles written next to the corpus statistics by `build_corpus` in rust/backend/src/analysis_job.rs:
@@ -285,6 +342,7 @@ async function loadBooks(db, bookText, sentenceTone, entities) {
     ORDER BY b.timestamp DESC
   `);
   const books = stmt.all();
+  let pending = [];
 
   const authorsStmt = db.prepare(`
     SELECT bal.book AS book_id, a.id AS id, a.name AS name, a.sort AS sort
@@ -467,8 +525,14 @@ async function loadBooks(db, bookText, sentenceTone, entities) {
     };
 
     index.push(summary);
-    await writeJson(`books/${book.id}.json`, detail);
+    pending.push([book.id, detail]);
+    if (pending.length >= SEED_WRITE_BATCH) {
+      const batch = pending;
+      pending = [];
+      await mapLimit(batch, SEED_WRITE_CONCURRENCY, ([id, value]) => writeJson(`books/${id}.json`, value));
+    }
   }
+  await mapLimit(pending, SEED_WRITE_CONCURRENCY, ([id, value]) => writeJson(`books/${id}.json`, value));
 
   return index;
 }
@@ -576,8 +640,7 @@ async function main() {
     // Public shelves live in app.db (SQLAlchemy), not metadata.db.
     const exists = await import('node:fs').then(m => m.existsSync(APP_DB_PATH));
     if (exists) {
-      const appDb = new Database(APP_DB_PATH, { readonly: true, fileMustExist: true });
-      appDb.pragma('query_only = 1');
+      const appDb = openReadOnly(APP_DB_PATH);
       try {
         const shelfRows = appDb.prepare(`SELECT id, name FROM shelf WHERE is_public = 1 ORDER BY name`).all();
         const shelfBooks = appDb.prepare(`

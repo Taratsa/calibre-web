@@ -71,6 +71,7 @@ pub mod opds;
 pub mod opds_download;
 pub mod opds_guard;
 pub mod password;
+pub mod pdf_audit;
 pub mod plain;
 pub mod profile;
 pub mod pyjson;
@@ -276,6 +277,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::schedule_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::tasks_admin::routes())
+        .merge(crate::pdf_audit::routes())
         .merge(crate::thumbnail_admin::routes())
         .merge(crate::stats::routes())
         .merge(crate::opds::routes())
