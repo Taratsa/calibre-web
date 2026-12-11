@@ -32,6 +32,7 @@ response (404/405/501) unless the route is listed as supported.
 | `/me/2fa[/start|/confirm|/disable]` | `src/twofa.rs` | enrolment (QR + secret), the one-time recovery codes, and disabling with a current code; `src/secretbox.rs` seals the secret with the app's `.key` |
 | `/opds`, `/opds/…` | `src/opds.rs`, `src/opds_guard.rs` | public anonymous OPDS; optional Basic identity, 2FA Basic refusal (403), and explicit Rust 404/400/500/501 responses for unsupported shapes/settings |
 | `/opds/cover/<id>`, `/opds/thumb_240_240/<id>`, `/opds/cover_240_240/<id>`, `/opds/cover_90_90/<id>` | `src/cover.rs` | original JPEG shape, Rust-owned |
+| `/oai`, `/oai/` | `src/oai.rs` | OAI-PMH 2.0 with `oai_dc`: Identify, ListMetadataFormats, ListSets (`noSetHierarchy`), GetRecord, ListIdentifiers, ListRecords; guest visibility, `from`/`until`, 100 per page, stateless tokens, `deletedRecord=no` |
 | `/fulltext/run`, `/admin/fulltext/status` | `src/fulltext_index.rs` (chunker `src/fulltext.rs`, writer `src/manticore.rs`) | the full-text index rebuild the dashboard button queues: walks every PDF/EPUB `data` row, indexes the formats with cached text, removes books that left the library; one job at a time, `status` returns its progress. Chunker output and the written rows are identical to the deleted `cps/fulltext.py`/`fulltext_store.py` (2,961 chunks of book 19235, hash equal) |
 | `/internal/fulltext/{replace,delete-book,delete-format}` | `src/fulltext_index.rs` | loopback-only pushes from Flask after fresh OCR text, a deleted book or a deleted format (403 for any other peer) |
 | `/admin/clippings[/…]` | `src/clippings_admin.rs` (store: `src/clippings.rs`) | the clippings dashboard: list with search/status/publication filters and paging, the editor, `raw`, `delete` (to `.trash`), the multipart import, and the admin role check; the files it writes are byte-identical to Flask's (PyYAML-shaped frontmatter, checked by `tests/data/clippings.json`). `POST /admin/clippings/preview` renders locally with pulldown-cmark + ammonia; its CommonMark/fence whitespace differs from markdown2 |
@@ -68,6 +69,23 @@ restricted/custom columns, reverse-proxy login), a locale outside `en`/`id`, `/o
 `/opds/shelfindex` are explicit no-store responses; there is no Flask fallback. Search uses the Rust trigram index and
 the `limit+1` estimate (~15 ms warm). OPDS 2.0 answers when `Accept` ranks `application/opds+json` above Atom and
 validates against `specs.opds.io/schema/feed.schema.json`.
+
+### OAI-PMH (`src/oai.rs`)
+
+`GET` and `POST /oai` (and `/oai/`) serve the mandatory `oai_dc` format from `metadata.db`; no OAI state is stored.
+Datestamps are Calibre's `last_modified` (second granularity), identifiers are `oai:pustaka.taratsa.id:<book id>`,
+and deletions are not tracked (`deletedRecord=no`): a book deleted from Calibre simply stops being listed.
+
+Records are the books the anonymous guest may see (guest language and tag filters); a configured restricted column
+answers 503 because that visibility rule is not modelled. `dc:*` carries title, authors, tags, plain-text comment,
+publisher, a reliable publication date (the 31-day Calibre import-date placeholder is dropped), `Text`, the format
+MIME types, the canonical book URL, ISBN/ISSN/DOI identifiers, languages and series + index.
+
+`ListRecords`/`ListIdentifiers` page at 100 records with a stateless `v1.<offset>.<from>.<until>` resumption token.
+`OAI_BASE_URL` overrides the advertised base URL (otherwise `X-Forwarded-Proto` + `Host`), and `OAI_ADMIN_EMAIL`
+defaults to `redaksi@taratsa.id`. Responses are `text/xml; charset=utf-8` and `private, no-store`; XML-illegal control
+characters are removed. Caddy must route `/oai` and `/oai/*` to `calibre-web-automated:8084` before the Astro
+catch-all. Tests: `tests/oai.rs`.
 
 ### Static files
 

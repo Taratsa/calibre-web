@@ -61,6 +61,7 @@ pub mod metadata_backup_job;
 pub mod metrics;
 pub mod mime;
 pub mod ner_http;
+pub mod oai;
 pub mod ocr_epub;
 pub mod ocr_extract;
 pub mod ocr_job;
@@ -281,6 +282,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::pdf_audit::routes())
         .merge(crate::thumbnail_admin::routes())
         .merge(crate::stats::routes())
+        .merge(crate::oai::routes())
         .merge(crate::opds::routes())
         .merge(crate::opds_guard::routes())
         .layer(axum::middleware::from_fn(metrics::track))

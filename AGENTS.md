@@ -222,6 +222,21 @@ docker compose logs -f
   (`Unknown` for a code outside it). OPDS 2.0 is Rust-only output; Flask never produced it, so there is no parity
   baseline. `/opds` is Rust's only; the Caddyfile comment saying feeds stay Flask's is stale.
 
+### OAI-PMH (`/oai`)
+- Rust serves `GET|POST /oai` (and `/oai/`) from `src/oai.rs` with the mandatory `oai_dc` format: Identify,
+  ListMetadataFormats, ListSets (`noSetHierarchy`), GetRecord, ListIdentifiers and ListRecords. `deletedRecord=no`
+  (Calibre is the source of truth; a deleted book stops being listed and there are no tombstones), second granularity,
+  identifiers `oai:pustaka.taratsa.id:<id>`, 100 records per response and stateless resumption tokens
+  (`v1.<offset>.<from>.<until>`).
+- Records are the books the anonymous guest may see (guest language/tag filters). A configured restricted column answers
+  503 because that visibility rule is not modelled. `dc:*` comes from Calibre: title, author names, tags, plain-text
+  comment, publisher, a reliable publication date (the 31-day import-date placeholder is dropped), `Text`, the format
+  MIME types, the canonical `/book/<id>/` URL, ISBN/ISSN/DOI, languages and series + index.
+- `OAI_BASE_URL` overrides the advertised base URL (otherwise `X-Forwarded-Proto` + `Host`); `OAI_ADMIN_EMAIL` defaults
+  to `redaksi@taratsa.id`. Responses are `text/xml; charset=utf-8`, `private, no-store`; XML-illegal control characters
+  are removed. Caddy must route `/oai /oai/*` to `calibre-web-automated:8084` before the Astro catch-all. Tests:
+  `tests/oai.rs`.
+
 ## Search
 
 Two live search systems (plus the legacy advanced-search form):

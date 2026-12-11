@@ -1433,7 +1433,11 @@ fn in_list(ids: &[i64]) -> String {
     ids.iter().map(|_| "?").collect::<Vec<_>>().join(",")
 }
 
-fn fill_relationships(conn: &Connection, books: &mut [Book], ids: &[i64]) -> Result<(), Refuse> {
+pub(crate) fn fill_relationships(
+    conn: &Connection,
+    books: &mut [Book],
+    ids: &[i64],
+) -> Result<(), Refuse> {
     let mut index: HashMap<i64, usize> = HashMap::with_capacity(ids.len());
     for (position, book) in books.iter().enumerate() {
         index.insert(book.id, position);
