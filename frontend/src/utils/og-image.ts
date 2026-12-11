@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import satori from 'satori';
-import { Transformer } from '@napi-rs/image';
+import { FilterType, Transformer } from '@napi-rs/image';
 import type { BookSummary } from '~/data/types';
 
 const require = createRequire(import.meta.url);
@@ -176,7 +177,9 @@ export async function renderBookOgImage(book: BookSummary, coverDataUri: string 
     fonts,
   });
 
-  return Transformer.fromSvg(svg).png();
+  // Adaptive row filtering is lossless and cuts the PNG to ~64% of the default encoder's bytes (359 KB -> 229 KB for
+  // a book card) for ~60 ms once per cached render.
+  return Transformer.fromSvg(svg).png({ filterType: FilterType.Adaptive });
 }
 
 export async function fetchCoverDataUri(
@@ -209,4 +212,56 @@ export async function fetchCoverDataUri(
   }
 
   return `data:${contentType};base64,${Buffer.from(bytes).toString('base64')}`;
+}
+
+// A rendered card is deterministic for its inputs, and a CDN miss costs a cover fetch + satori + raster (~100 ms in
+// the runtime image). Keep the finished PNGs in process, bounded by OG_CACHE_MB (default 64; 0 disables) and LRU
+// order, so a repeat miss is a buffer lookup. The key covers every field the template reads plus the cover version in
+// `cover_url`; a reseed recreates the process, so a stale entry cannot outlive the data it was drawn from.
+const CACHE_BYTES = Math.max(0, Number(process.env.OG_CACHE_MB ?? 64) || 0) * 1024 * 1024;
+const CACHE_ENTRIES = 1024;
+const cache = new Map<string, Buffer>();
+let cacheBytes = 0;
+
+function cacheKey(book: BookSummary): string {
+  return createHash('sha1')
+    .update(
+      JSON.stringify([
+        book.id,
+        book.title,
+        book.authors.map((author) => author.name),
+        book.tags.slice(0, 3),
+        book.cover_url,
+      ]),
+    )
+    .digest('hex');
+}
+
+function evict() {
+  while ((cacheBytes > CACHE_BYTES || cache.size > CACHE_ENTRIES) && cache.size > 0) {
+    const [key, buffer] = cache.entries().next().value as [string, Buffer];
+    cache.delete(key);
+    cacheBytes -= buffer.length;
+  }
+}
+
+export async function renderBookOgImageCached(
+  book: BookSummary,
+  loadCover: () => Promise<string | null>,
+): Promise<Buffer> {
+  if (CACHE_BYTES === 0) return renderBookOgImage(book, await loadCover());
+  const key = cacheKey(book);
+  const hit = cache.get(key);
+  if (hit) {
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
+  const image = await renderBookOgImage(book, await loadCover());
+  if (image.length <= CACHE_BYTES) {
+    cache.set(key, image);
+    cacheBytes += image.length;
+    evict();
+  }
+  return image;
 }

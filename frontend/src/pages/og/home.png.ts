@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { renderBookOgImage } from '~/utils/og-image';
+import { renderBookOgImageCached } from '~/utils/og-image';
 import type { BookSummary } from '~/data/types';
 
 const homeCard: BookSummary = {
@@ -29,7 +29,7 @@ export const prerender = false;
 
 export const GET: APIRoute = async () => {
   try {
-    const image = await renderBookOgImage(homeCard, null);
+    const image = await renderBookOgImageCached(homeCard, async () => null);
     return new Response(new Uint8Array(image), {
       headers: {
         'Content-Type': 'image/png',

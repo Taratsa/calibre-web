@@ -55,6 +55,13 @@ docker compose logs -f
   cached WebP thumbnails (sm/md/lg, placeholders) behind the CDN, video thumbnails are remote, and the logo sits in
   `public/` (astro:assets does not process public files). `<Image>` would fetch/transform per SSR request and bypass
   that cache, so the configured service only affects future `astro:assets` usage.
+- Rendered OG PNGs are cached in the Astro process (`renderBookOgImageCached`), LRU-bounded by `OG_CACHE_MB`
+  (default 64, `0` disables). The key is a SHA-1 over id, title, author names, the first three tags and `cover_url`
+  (which carries the cover version), so a metadata or cover change is a new key; the cache dies with the process,
+  which the reseed recreates, so it cannot outlive the snapshot. PNGs are encoded with `FilterType.Adaptive`
+  (lossless): a book card is 229,532 B instead of 359,150 B for ~60 ms once. In the image 2026-12-11: first book
+  card 134 ms, repeats 18–21 ms with identical bytes; home card 45 ms -> 5 ms. Cloudflare Polish still recompresses
+  at the edge (`cf-polished: ok, orig_size=…`).
 
 ### Video Transcripts (`/video/<id>/`)
 - The video page renders a collapsible "Subtitel" section from

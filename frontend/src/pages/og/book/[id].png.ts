@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
 import { getAllBooks } from '~/data';
 import { bookByPathSegment } from '~/utils/book-url';
-import { fetchCoverDataUri, renderBookOgImage } from '~/utils/og-image';
+import { fetchCoverDataUri, renderBookOgImageCached } from '~/utils/og-image';
 
 // The cover is cheap (Rust answers a cached one in about 5 ms); the 5 s budget below is for rendering the PNG, so the
 // fetch gets its own short abort instead of sharing the render's controller.
@@ -23,10 +23,11 @@ export const GET: APIRoute = async ({ params, request }) => {
   const timeout = setTimeout(() => controller.abort(), 5000);
 
   try {
-    const coverDataUri = book.cover_url.startsWith('/cover')
-      ? await fetchCoverDataUri(book.cover_url, BACKEND_URL, coverSignal)
-      : null;
-    const image = await renderBookOgImage(book, coverDataUri);
+    const image = await renderBookOgImageCached(book, () =>
+      book.cover_url.startsWith('/cover')
+        ? fetchCoverDataUri(book.cover_url, BACKEND_URL, coverSignal)
+        : Promise.resolve(null),
+    );
 
     return new Response(new Uint8Array(image), {
       headers: {
