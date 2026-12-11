@@ -1,9 +1,11 @@
 //! Cover-thumbnail jobs for the Rust queue.
 //!
-//! Port of `cps/tasks/thumbnail.py::TaskGenerateCoverThumbnails` for local libraries. It keeps the shared contract with
-//! Flask and `cover.rs`: rows live in `app.db`'s `thumbnail` table, JPEG/WebP files live below
-//! `CACHE_DIRECTORY/thumbnails`, and the on-disk JPEG is made by the same ImageMagick `convert` binary. The
-//! `jpeg:preserve-settings` define is important: it makes CMYK and JPEG quality metadata match Wand's save operation.
+//! Port of `cps/tasks/thumbnail.py::TaskGenerateCoverThumbnails` for local libraries. Rows live in `app.db`'s
+//! `thumbnail` table (for `generated_at`, the resolution set and delete bookkeeping), while the bytes live below
+//! `CACHE_DIRECTORY/thumbnails` under the names `/cover_thumb` serves: `cover_<book>_r<resolution>.webp` is
+//! pre-generated; a `.jpg` with the same stem is generated on demand by `cover.rs` for clients without WebP support.
+//! The legacy UUID-named files Flask wrote are no longer produced. Files are made by the same ImageMagick `convert`
+//! binary; the `jpeg:preserve-settings` define matches Wand's save operation.
 //!
 //! Google Drive and series thumbnails stay Flask-owned. Production has a local library and cover rows only; a configured
 //! Drive returns a job error instead of pretending a local file exists.
@@ -30,9 +32,7 @@ struct Book {
 #[derive(Debug, Clone)]
 struct Thumbnail {
     uuid: String,
-    format: String,
     resolution: i64,
-    filename: String,
     generated_at: String,
 }
 
@@ -150,19 +150,15 @@ fn book_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Book> {
 
 fn load_thumbnails(connection: &Connection, book_id: i64) -> rusqlite::Result<Vec<Thumbnail>> {
     let mut statement = connection.prepare(
-        "SELECT uuid, format, resolution, filename, generated_at FROM thumbnail
+        "SELECT uuid, resolution, generated_at FROM thumbnail
          WHERE type = 1 AND entity_id = ?1 AND (expiration IS NULL OR expiration > datetime('now'))",
     )?;
     statement
         .query_map([book_id], |row| {
             Ok(Thumbnail {
                 uuid: row.get(0)?,
-                format: row
-                    .get::<_, Option<String>>(1)?
-                    .unwrap_or_else(|| "jpeg".to_owned()),
-                resolution: row.get(2)?,
-                filename: row.get(3)?,
-                generated_at: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                resolution: row.get(1)?,
+                generated_at: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
             })
         })?
         .collect()
@@ -194,36 +190,39 @@ fn process_book(
             .map_err(|error| error.to_string())?;
             rows.push(Thumbnail {
                 uuid,
-                format: "jpeg".to_owned(),
                 resolution,
-                filename,
                 generated_at: now,
             });
             generated += 1;
         }
     }
     for row in rows {
-        let target = thumbnail_path(cache_directory, &row.filename);
-        let stale = book.last_modified > row.generated_at || !target.is_file();
+        if !RESOLUTIONS.contains(&row.resolution) {
+            continue;
+        }
+        let jpeg = public_thumbnail(cache_directory, book.id, row.resolution, "jpg");
+        let webp = public_thumbnail(cache_directory, book.id, row.resolution, "webp");
+        let stale = book.last_modified > row.generated_at || !webp.is_file();
         if stale {
-            write_thumbnail(&source, &target, row.resolution, &row.format)?;
+            // WebP is what every client gets for `Accept: */*`; the JPEG fallback is generated on demand by
+            // `cover.rs` for clients that do not accept WebP. A stale fallback is removed, never pre-written.
+            let _ = fs::remove_file(&jpeg);
+            let temporary = cache_directory.join("thumbnails").join(format!(
+                ".cover_{}_r{}.{}.jpg",
+                book.id,
+                row.resolution,
+                Uuid::new_v4().simple()
+            ));
+            write_thumbnail(&source, &temporary, row.resolution, "jpeg")?;
+            let converted = convert_webp(&temporary, &webp);
+            let _ = fs::remove_file(&temporary);
+            converted?;
             app.execute(
                 "UPDATE thumbnail SET generated_at = ?1 WHERE uuid = ?2",
                 params![now_string(), row.uuid],
             )
             .map_err(|error| error.to_string())?;
             generated += 1;
-        }
-        // Flask's separate WebP pass uses the JPEG cache row and names the public file by book id/resolution.
-        if row.format == "jpeg" {
-            let jpeg = target;
-            let webp = cache_directory
-                .join("thumbnails")
-                .join(format!("cover_{}_r{}.webp", book.id, row.resolution));
-            if !webp.is_file() {
-                convert_webp(&jpeg, &webp)?;
-                generated += 1;
-            }
         }
     }
     let original_webp = book_path.join(&book.path).join("cover.webp");
@@ -232,6 +231,18 @@ fn process_book(
         generated += 1;
     }
     Ok(generated)
+}
+
+/// The public thumbnail name `/cover_thumb/<id>/<size>` serves: `cover_<book>_r<resolution>.<ext>`.
+fn public_thumbnail(
+    cache_directory: &Path,
+    book: i64,
+    resolution: i64,
+    extension: &str,
+) -> PathBuf {
+    cache_directory
+        .join("thumbnails")
+        .join(format!("cover_{book}_r{resolution}.{extension}"))
 }
 
 pub(crate) fn thumbnail_path(cache_directory: &Path, filename: &str) -> PathBuf {

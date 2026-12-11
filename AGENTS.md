@@ -1904,6 +1904,14 @@ Two live search systems (plus the legacy advanced-search form):
   NEW files use q80: existing cache and `cover.webp` files are untouched until deleted, so regenerate on purpose (delete the
   `cover_<id>_r*.webp` and `cover.webp` you want redone; `library/` is never touched by agents, ask first). Placeholder
   cards stay lossless (flat colour, median 4.9 KB).
+- **Thumbnail store is WebP-only (2026-12-11).** The nightly job pre-generates
+  `cache/thumbnails/cover_<id>_r{1,2,4}.webp` from `cover.jpg` (via a temporary JPEG so the WebP recipe is unchanged)
+  and removes a stale `.jpg` fallback instead of rewriting it; `cover.rs` generates that `.jpg` on demand for clients
+  that do not accept WebP (`Accept: */*` counts as accepting it). The `thumbnail` rows stay (generated_at, resolution
+  set, delete bookkeeping); their `filename`/`format` columns are legacy and unread — `.jpg` is the file extension and
+  `image/jpeg` the MIME type, so the old `jpg` vs `jpeg` split has no behaviour. The legacy UUID- and `book_*`-named
+  files and the stale placeholder cards were deleted (83,175 + 35,624 files): `cache/thumbnails` 9.0 GB -> 2.5 GB
+  (49,517 WebP, zero JPEG) and `cache/placeholders` 385 MB -> ~3 MB; public jpgs are no longer pre-written.
 - **AVIF was benchmarked and NOT adopted (2026-12-04)**: 150 covers, Pillow 12.3, SSIM on luma. At the same SSIM AVIF is
   about 0% (sm 255h), +1% (md 510h) and -7% (lg 1020h) the bytes of WebP q75, with 2-8x the encode time (31/50/88 ms vs
   4/12/39 ms) and 1.5-2x the decode time; matching WebP's size needs AVIF q40-50, which lowers SSIM (p10 0.89-0.93 vs 0.96).
