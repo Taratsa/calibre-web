@@ -1774,7 +1774,7 @@ Two live search systems (plus the legacy advanced-search form):
 - The Flask viewer shells (`/read/<id>/<fmt>` -> epub.js/pdf.js/etc.) send `X-Robots-Tag: noindex`
   (`add_security_headers` in `cps/web.py`); do not also `Disallow` them in robots.txt or crawlers never see it
 
-### PDF compression audit (dry run, 2026-12-10)
+### PDF compression audit and compression (2026-12-10, single book 2026-12-11)
 - `GET /admin/pdf-audit` (admin; the dashboard's "Library jobs" has the link) shows the stored report and a "Run dry
   run" form with "Largest PDFs to audit" (default 500, `0` = every PDF); the form queues the cancellable queue job
   `PDFCompressionAudit` (`rust/backend/src/pdf_audit.rs`), which appears on `/tasks` as "PDF Compression Audit".
@@ -1803,15 +1803,32 @@ Two live search systems (plus the legacy advanced-search form):
   encoded bytes and an image above 300 dpi is still a candidate; a shared image drawn at several sizes uses its
   best placement (the higher dpi). The page shows the top 100 candidates; the report holds the audited PDFs (the
   largest N, or all).
-- Tests: 8 in `pdf_audit::tests` (estimate, threshold, the operator tokenizer, synthetic full-page/monochrome/144 dpi
-  PDFs, an end-to-end temp library whose report is reused on the second pass, and the largest-N cap), plus `live_sample`
-  (ignored; `PDF_AUDIT_FILES=a.pdf:b.pdf cargo test --release --lib pdf_audit::tests::live_sample -- --ignored --nocapture`).
+- Single book: the page's "One book" form (book ID + "Audit this book" / "Compress this book") and the per-row Audit/
+  Compress buttons on the candidate table. `POST /admin/pdf-audit/book/audit` re-audits one PDF **synchronously**
+  (seconds; `audit_book`, merging the entry into the stored report) and `POST /admin/pdf-audit/book/compress` queues
+  `PDF Compression: book <id>` (`PdfCompress`, cancellable: Ghostscript is killed on cancel). Both need admin + CSRF;
+  the book must have a PDF format and the file must exist.
+- Compression is a real Ghostscript pass (`gs_command`): colour and grey images above 300 dpi are downsampled
+  (Bicubic, threshold 1.0), mono (`-dDownsampleMonoImages=false`) is left alone, `-sDEVICE=pdfwrite
+  -dCompatibilityLevel=1.7`. gs 10.05.1 is in the runtime image (the Dockerfile already installed `ghostscript`).
+  `compress_pdf` refuses and deletes the output when gs fails (stderr tail in the message), the page count changes, or
+  the result is not smaller. Measured 2026-12-11: book 349 25.0 -> 18.75 MB (25%) in 103 s, 28395 163.7 -> 135.2 MB
+  (17%) in 69 s, 28274 (5,624 p) 163.7 -> 25.6 MB (84%) in 20 min.
+- **The library file is never written.** Output goes to `<app.db dir>/processed_books/pdf_compression/<id>/<name> -
+  compressed.pdf` with `result.json` (`CompressionRecord`), listed on the page ("Compressed copies", newest first)
+  and served by `GET /admin/pdf-audit/compressed/<id>` as an attachment (`private, no-store`). The admin replaces or
+  re-adds the format in Calibre. Stored copies are not pruned.
+- Tests: 13 in `pdf_audit::tests` (estimate, threshold, the operator tokenizer, synthetic full-page/monochrome/144 dpi
+  PDFs, an end-to-end temp library whose report is reused on the second pass, the largest-N cap, single-book merge,
+  the gs argument set, record round-trip, a failing and an empty-output fake gs) plus two ignored live tests:
+  `live_sample` (`PDF_AUDIT_FILES=a.pdf:b.pdf`) and `live_compress` (`PDF_COMPRESS_FILE=a.pdf`, needs gs; run inside
+  the image: `docker cp` the test binary into `calibre-web-automated` and `docker exec` it).
   On real books: 349 120p 11.1 MB hi-res / 2.88 MB projected; 14397 58p 0; 25386 11p 0; 8771 (40 of 456p) 0.
-- LIVE 2026-12-10 ~16:50 UTC (image `calibre-web:local` built from `9b5968bb0`; rollback
-  `calibre-web:pre-pdf-audit-fix-20261210`): the started task 33 was marked failed "Interrupted by backend restart";
-  `/admin/pdf-audit` answers 303 to login and the binary carries the new "Largest PDFs to audit" form. The live sample
-  parsed book 28274 (5,624 pages, 163.7 MB) in 5.0 s; an authenticated run after deploy was not started.
-- No compressor is implemented: this is the dry run the user asked for first.
+- LIVE 2026-12-11 (image `calibre-web:local`; rollback `calibre-web:pre-pdf-audit-fix-20261210`): the single-book
+  routes answer 303 to login anonymously and the live `live_compress` ran in the image (349, 120 pages verified). An
+  authenticated browser run of the buttons was not done.
+- The audit is still an estimate model (see above) and the compressor is a plain Ghostscript pass; there is no
+  quality comparison or per-page report for a compressed copy.
 
 ## Caching Configuration
 

@@ -21,19 +21,22 @@ use crate::download::escape_html as e;
 use crate::jobs::{Ctx, Job};
 use crate::twofa::{csrf_ok, now, parse_form, redirect};
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::body::{Body, Bytes};
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use chrono::Utc;
 use lopdf::{Dictionary, Document, Object, ObjectId};
-use rusqlite::OpenFlags;
+use rusqlite::{OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
+use tokio_util::io::ReaderStream;
 
 /// Bump when the meaning of a stored entry changes; an older file is ignored as a whole.
 pub const REPORT_VERSION: u32 = 1;
@@ -63,6 +66,9 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/admin/pdf-audit", get(page))
         .route("/admin/pdf-audit/run", post(run))
+        .route("/admin/pdf-audit/book/audit", post(book_audit))
+        .route("/admin/pdf-audit/book/compress", post(book_compress))
+        .route("/admin/pdf-audit/compressed/{id}", get(compressed))
 }
 
 // ------------------------------------------------------------------------------------------------ report
@@ -183,6 +189,204 @@ fn save_report(path: &Path, report: &Report) -> Result<(), String> {
     let body = serde_json::to_vec(report).map_err(|error| error.to_string())?;
     std::fs::write(&temporary, body).map_err(|error| error.to_string())?;
     std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+}
+
+// ------------------------------------------------------------------------------------------------ compression
+
+/// A finished single-book compression. The library file is NOT touched: `output` is a standalone PDF the admin can
+/// download and add back as the book's format in Calibre.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompressionRecord {
+    pub book: i64,
+    pub title: String,
+    pub source: String,
+    pub output: String,
+    pub before: i64,
+    pub after: i64,
+    pub pages: i64,
+    pub at: String,
+}
+
+/// `<app.db dir>/processed_books/pdf_compression`, beside the other processed-book backups.
+pub fn compression_root(app_db: &Path) -> PathBuf {
+    app_db
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("processed_books")
+        .join("pdf_compression")
+}
+
+pub fn compression_dir(root: &Path, book: i64) -> PathBuf {
+    root.join(book.to_string())
+}
+
+fn save_compression(root: &Path, record: &CompressionRecord) -> Result<(), String> {
+    let directory = compression_dir(root, record.book);
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let body = serde_json::to_vec(record).map_err(|error| error.to_string())?;
+    std::fs::write(directory.join("result.json"), body).map_err(|error| error.to_string())
+}
+
+pub fn load_compression(root: &Path, book: i64) -> Option<CompressionRecord> {
+    let bytes = std::fs::read(compression_dir(root, book).join("result.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Every stored result, newest first.
+pub fn list_compressions(root: &Path) -> Vec<CompressionRecord> {
+    let Ok(directory) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut records: Vec<CompressionRecord> = directory
+        .flatten()
+        .filter_map(|entry| {
+            let bytes = std::fs::read(entry.path().join("result.json")).ok()?;
+            serde_json::from_slice(&bytes).ok()
+        })
+        .collect();
+    records.sort_by(|left, right| right.at.cmp(&left.at));
+    records
+}
+
+/// The Ghostscript pass: colour and grey images above 300 dpi are downsampled, 1-bit scans (CCITT/JBIG2) are left
+/// alone because the audit never counts them as savings. `-dDetectDuplicateImages` (default) keeps shared images once.
+pub fn gs_command(program: &str, source: &Path, output: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args([
+            "-q",
+            "-dNOPAUSE",
+            "-dBATCH",
+            "-dSAFER",
+            "-sDEVICE=pdfwrite",
+            "-dCompatibilityLevel=1.7",
+            "-dAutoRotatePages=/None",
+            "-dDownsampleColorImages=true",
+            "-dColorImageDownsampleType=/Bicubic",
+            "-dColorImageResolution=300",
+            "-dColorImageDownsampleThreshold=1.0",
+            "-dDownsampleGrayImages=true",
+            "-dGrayImageDownsampleType=/Bicubic",
+            "-dGrayImageResolution=300",
+            "-dGrayImageDownsampleThreshold=1.0",
+            "-dDownsampleMonoImages=false",
+        ])
+        .arg(format!("-sOutputFile={}", output.display()))
+        .arg(source);
+    command
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Compressed {
+    pub pages: i64,
+    pub before: i64,
+    pub after: i64,
+}
+
+fn tail_of(path: &Path, limit: usize) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let start = bytes.len().saturating_sub(limit);
+    String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
+}
+
+/// Compress one PDF into `output`. Removes `output` and fails when Ghostscript fails, the page count changes, or the
+/// result is not smaller. `cancelled` is polled while Ghostscript runs, and the child is killed when it turns true.
+pub fn compress_pdf(
+    source: &Path,
+    output: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Compressed, String> {
+    compress_with("gs", source, output, cancelled)
+}
+
+/// [`compress_pdf`] with an explicit program, so a test can stand a script in for Ghostscript.
+fn compress_with(
+    program: &str,
+    source: &Path,
+    output: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Compressed, String> {
+    let before = std::fs::metadata(source)
+        .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
+        .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
+    let pages = Document::load(source)
+        .map_err(|error| format!("cannot parse {}: {error}", source.display()))?
+        .get_pages()
+        .len() as i64;
+    if let Some(directory) = output.parent() {
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    }
+    let log_path = output.with_extension("gs.log");
+    let log = std::fs::File::create(&log_path)
+        .map_err(|error| format!("cannot write {}: {error}", log_path.display()))?;
+    let mut child = gs_command(program, source, output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(|error| format!("ghostscript is not available: {error}"))?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if cancelled() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(output);
+                    let _ = std::fs::remove_file(&log_path);
+                    return Err("cancelled".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(output);
+                let _ = std::fs::remove_file(&log_path);
+                return Err(format!("ghostscript failed: {error}"));
+            }
+        }
+    };
+    if !status.success() {
+        let tail = tail_of(&log_path, 2000);
+        let _ = std::fs::remove_file(output);
+        let _ = std::fs::remove_file(&log_path);
+        let reason = if tail.is_empty() {
+            format!("ghostscript failed ({status})")
+        } else {
+            format!("ghostscript failed ({status}): {tail}")
+        };
+        return Err(reason);
+    }
+    let _ = std::fs::remove_file(&log_path);
+    let after = std::fs::metadata(output)
+        .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let written_pages = Document::load(output)
+        .ok()
+        .map(|document| document.get_pages().len() as i64);
+    if after <= 0 || written_pages != Some(pages) {
+        let _ = std::fs::remove_file(output);
+        return Err(format!(
+            "the compressed copy did not verify ({} pages, {after} bytes)",
+            written_pages.map_or_else(|| "-".to_owned(), |pages| pages.to_string())
+        ));
+    }
+    if after >= before {
+        let _ = std::fs::remove_file(output);
+        return Err(format!(
+            "no gain: {} -> {}",
+            megabytes(before),
+            megabytes(after)
+        ));
+    }
+    Ok(Compressed {
+        pages,
+        before,
+        after,
+    })
 }
 
 // ------------------------------------------------------------------------------------------------ analysis
@@ -858,6 +1062,83 @@ fn load_pdfs(metadata_db: &Path) -> Result<Vec<PdfBook>, String> {
         .map_err(|error| error.to_string())
 }
 
+/// One book's PDF row; `None` when the book has no PDF format.
+fn load_pdf(metadata_db: &Path, id: i64) -> Result<Option<PdfBook>, String> {
+    let connection = rusqlite::Connection::open_with_flags(
+        metadata_db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| error.to_string())?;
+    connection
+        .query_row(
+            "SELECT b.id, b.path, d.name, COALESCE(b.title, ''), COALESCE(d.uncompressed_size, 0)
+             FROM books b JOIN data d ON d.book = b.id
+             WHERE b.id = ?1 AND upper(d.format) = 'PDF'",
+            [id],
+            |row| {
+                Ok(PdfBook {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    name: row.get(2)?,
+                    title: row.get(3)?,
+                    size: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| error.to_string())
+}
+
+/// One book's audit entry, reusing `previous` when the file's size and mtime are unchanged.
+fn audit_entry(book: &PdfBook, library: &Path, previous: Option<&BookAudit>) -> BookAudit {
+    let file = find_pdf(library, &book.path, &book.name);
+    let (size, mtime) = match &file {
+        Some(path) => std::fs::metadata(path)
+            .map(|metadata| {
+                (
+                    i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+                    mtime_ns(&metadata),
+                )
+            })
+            .unwrap_or((book.size, 0)),
+        None => (book.size, 0),
+    };
+    let mut entry = match previous {
+        Some(previous) if previous.size == size && previous.mtime_ns == mtime => previous.clone(),
+        _ => match &file {
+            None => BookAudit {
+                size,
+                mtime_ns: mtime,
+                reason: "missing".to_owned(),
+                ..BookAudit::default()
+            },
+            Some(path) => match analyse_pdf(path, size) {
+                Ok(facts) => BookAudit {
+                    size,
+                    mtime_ns: mtime,
+                    pages: facts.pages,
+                    images: facts.images,
+                    image_bytes: facts.image_bytes,
+                    mono_bytes: facts.mono_bytes,
+                    hi_res_bytes: facts.hi_res_bytes,
+                    text_pages: facts.text_pages,
+                    estimate: facts.estimate,
+                    reason: reason(size, facts.images, facts.text_pages, facts.estimate).to_owned(),
+                    ..BookAudit::default()
+                },
+                Err(reason) => BookAudit {
+                    size,
+                    mtime_ns: mtime,
+                    reason: reason.to_owned(),
+                    ..BookAudit::default()
+                },
+            },
+        },
+    };
+    entry.title = book.title.clone();
+    entry
+}
+
 /// The stored file, exact first (the normal case), then a case-insensitive name in the same folder (the 3 ABG
 /// directories whose `name` differs from the file by case).
 fn find_pdf(library: &Path, folder: &str, name: &str) -> Option<PathBuf> {
@@ -984,54 +1265,7 @@ pub fn audit_library(
             &format!("Auditing PDF {}/{total} (largest first)", index + 1),
         );
         let key = book.id.to_string();
-        let file = find_pdf(library, &book.path, &book.name);
-        let (size, mtime) = match &file {
-            Some(path) => std::fs::metadata(path)
-                .map(|metadata| {
-                    (
-                        i64::try_from(metadata.len()).unwrap_or(i64::MAX),
-                        mtime_ns(&metadata),
-                    )
-                })
-                .unwrap_or((book.size, 0)),
-            None => (book.size, 0),
-        };
-        let mut entry = match report.books.get(&key) {
-            Some(previous) if previous.size == size && previous.mtime_ns == mtime => {
-                previous.clone()
-            }
-            _ => match &file {
-                None => BookAudit {
-                    size,
-                    mtime_ns: mtime,
-                    reason: "missing".to_owned(),
-                    ..BookAudit::default()
-                },
-                Some(path) => match analyse_pdf(path, size) {
-                    Ok(facts) => BookAudit {
-                        size,
-                        mtime_ns: mtime,
-                        pages: facts.pages,
-                        images: facts.images,
-                        image_bytes: facts.image_bytes,
-                        mono_bytes: facts.mono_bytes,
-                        hi_res_bytes: facts.hi_res_bytes,
-                        text_pages: facts.text_pages,
-                        estimate: facts.estimate,
-                        reason: reason(size, facts.images, facts.text_pages, facts.estimate)
-                            .to_owned(),
-                        ..BookAudit::default()
-                    },
-                    Err(reason) => BookAudit {
-                        size,
-                        mtime_ns: mtime,
-                        reason: reason.to_owned(),
-                        ..BookAudit::default()
-                    },
-                },
-            },
-        };
-        entry.title = book.title.clone();
+        let entry = audit_entry(book, library, report.books.get(&key));
         report.books.insert(key, entry);
         if (index + 1) % SAVE_EVERY == 0 {
             report.summary = summarize(&report, started.elapsed().as_secs());
@@ -1044,6 +1278,96 @@ pub fn audit_library(
     save_report(report_path, &report)?;
     progress(1.0, "PDF audit finished");
     Ok(report)
+}
+
+/// Audit one PDF and merge the entry into the stored report, leaving the other books untouched.
+pub fn audit_book(
+    metadata_db: &Path,
+    library: &Path,
+    report_path: &Path,
+    id: i64,
+) -> Result<Report, String> {
+    let book = load_pdf(metadata_db, id)?.ok_or_else(|| format!("Book {id} has no PDF format"))?;
+    let mut report = load_report(report_path).unwrap_or_default();
+    report.library = library.display().to_string();
+    let key = book.id.to_string();
+    let entry = audit_entry(&book, library, report.books.get(&key));
+    report.books.insert(key, entry);
+    report.summary = summarize(&report, report.summary.elapsed_seconds as u64);
+    report.built_at = Utc::now().to_rfc3339();
+    save_report(report_path, &report)?;
+    Ok(report)
+}
+
+/// One book's compression, run by the queue so a large scan does not hold a request. The library file is never
+/// written; the result goes to `<app.db dir>/processed_books/pdf_compression/<id>/`.
+pub struct PdfCompress {
+    pub book: i64,
+    pub metadata_db: PathBuf,
+    pub library: PathBuf,
+    pub root: PathBuf,
+}
+
+impl PdfCompress {
+    pub fn from_state(state: &AppState, settings: &crate::settings::Settings, book: i64) -> Self {
+        Self {
+            book,
+            metadata_db: settings.metadata_db(),
+            library: settings.book_path().to_path_buf(),
+            root: compression_root(&state.app_db),
+        }
+    }
+}
+
+impl Job for PdfCompress {
+    fn name(&self) -> String {
+        format!("PDF Compression: book {}", self.book)
+    }
+
+    fn cancellable(&self) -> bool {
+        true
+    }
+
+    fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        let book = load_pdf(&self.metadata_db, self.book)?
+            .ok_or_else(|| format!("Book {} has no PDF format", self.book))?;
+        let source = find_pdf(&self.library, &book.path, &book.name)
+            .ok_or_else(|| format!("The PDF of book {} is missing on disk", self.book))?;
+        let directory = compression_dir(&self.root, book.id);
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+        let name = crate::filename::library_name(&book.name, 96, true)
+            .unwrap_or_else(|| book.id.to_string());
+        let output = directory.join(format!("{name} - compressed.pdf"));
+        ctx.message(format!(
+            "Compressing book {} ({})",
+            book.id,
+            megabytes(book.size)
+        ));
+        let compressed = compress_pdf(&source, &output, &|| ctx.cancelled())?;
+        let record = CompressionRecord {
+            book: book.id,
+            title: book.title.clone(),
+            source: source.display().to_string(),
+            output: output.display().to_string(),
+            before: compressed.before,
+            after: compressed.after,
+            pages: compressed.pages,
+            at: Utc::now().to_rfc3339(),
+        };
+        save_compression(&self.root, &record)?;
+        ctx.progress(1.0);
+        ctx.message(format!(
+            "Book {} compressed: {} -> {} ({:.0}%), {} pages; the library file is unchanged",
+            book.id,
+            megabytes(compressed.before),
+            megabytes(compressed.after),
+            (compressed.after as f64 - compressed.before as f64) * 100.0
+                / compressed.before.max(1) as f64,
+            compressed.pages
+        ));
+        Ok(())
+    }
 }
 
 fn summarize(report: &Report, elapsed_seconds: u64) -> Summary {
@@ -1090,6 +1414,10 @@ async fn page(
         .await
         .ok()
         .flatten();
+    let root = compression_root(&state.app_db);
+    let compressions = tokio::task::spawn_blocking(move || list_compressions(&root))
+        .await
+        .unwrap_or_default();
     let running = state
         .queue()
         .tasks()
@@ -1101,8 +1429,8 @@ async fn page(
         &csrf,
         report.as_ref(),
         running,
-        query.contains_key("queued"),
-        query.contains_key("csrf"),
+        &compressions,
+        &query,
     );
     let shell = auth_page::layout_htmx(
         &admin.settings.title,
@@ -1165,6 +1493,177 @@ async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes
     redirect("/admin/pdf-audit?queued=1", None)
 }
 
+fn encode(value: &str) -> String {
+    form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// Admin + CSRF for the single-book forms, plus the `book` field.
+async fn book_form(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    body: &Bytes,
+    path: &str,
+) -> Result<(crate::admin::Admin, i64), Response> {
+    let admin = match require_admin(state, headers, path, FORBIDDEN).await {
+        Ok(admin) => admin,
+        Err(response) => return Err(*response),
+    };
+    let mut form = parse_form(&String::from_utf8_lossy(body));
+    if let Some(token) = headers
+        .get("x-csrftoken")
+        .and_then(|value| value.to_str().ok())
+        .filter(|token| !token.is_empty())
+    {
+        form.push(("csrf_token".to_owned(), token.to_owned()));
+    }
+    if !csrf_ok(state, headers, &form, &admin.secret, now()).await {
+        return Err(redirect("/admin/pdf-audit?csrf=1", None));
+    }
+    match form
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "book")
+        .and_then(|(_, value)| value.trim().parse::<i64>().ok())
+    {
+        Some(id) => Ok((admin, id)),
+        None => Err(redirect(
+            &format!(
+                "/admin/pdf-audit?error={}",
+                encode("Enter a numeric book ID")
+            ),
+            None,
+        )),
+    }
+}
+
+/// Audit one book now: a single PDF takes seconds, so it does not go through the queue.
+async fn book_audit(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (_, id) = match book_form(&state, &headers, &body, "/admin/pdf-audit/book/audit").await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let settings = match state.settings().await {
+        Ok(settings) => settings,
+        Err(_) => return redirect("/admin/pdf-audit?error=settings", None),
+    };
+    let path = report_path(&state);
+    let (metadata_db, library) = (settings.metadata_db(), settings.book_path().to_path_buf());
+    let outcome =
+        tokio::task::spawn_blocking(move || audit_book(&metadata_db, &library, &path, id)).await;
+    match outcome {
+        Ok(Ok(_)) => redirect(&format!("/admin/pdf-audit?book={id}&audited=1"), None),
+        Ok(Err(message)) => redirect(
+            &format!("/admin/pdf-audit?book={id}&error={}", encode(&message)),
+            None,
+        ),
+        Err(_) => redirect(
+            &format!(
+                "/admin/pdf-audit?book={id}&error={}",
+                encode("the audit failed")
+            ),
+            None,
+        ),
+    }
+}
+
+/// Queue Ghostscript for one book; the library file is never written.
+async fn book_compress(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (admin, id) =
+        match book_form(&state, &headers, &body, "/admin/pdf-audit/book/compress").await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+    let already = state
+        .queue()
+        .tasks()
+        .iter()
+        .any(|task| !task.stat.dead() && task.name == format!("PDF Compression: book {id}"));
+    if already {
+        return redirect(&format!("/admin/pdf-audit?book={id}&compressing=1"), None);
+    }
+    let settings = match state.settings().await {
+        Ok(settings) => settings,
+        Err(_) => return redirect("/admin/pdf-audit?error=settings", None),
+    };
+    let job = PdfCompress::from_state(&state, &settings, id);
+    state.queue().add(Some(&admin.name), job, false);
+    redirect(&format!("/admin/pdf-audit?book={id}&compressing=1"), None)
+}
+
+/// The compressed copy of one book, as a download. `private, no-store`: the object is derived data the admin asked for.
+async fn compressed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let _admin = match require_admin(
+        &state,
+        &headers,
+        &format!("/admin/pdf-audit/compressed/{id}"),
+        FORBIDDEN,
+    )
+    .await
+    {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let root = compression_root(&state.app_db);
+    let record = tokio::task::spawn_blocking(move || load_compression(&root, id))
+        .await
+        .ok()
+        .flatten();
+    let Some(record) = record else {
+        return (StatusCode::NOT_FOUND, "No compressed copy").into_response();
+    };
+    let file = match tokio::fs::File::open(&record.output).await {
+        Ok(file) => file,
+        Err(_) => return (StatusCode::NOT_FOUND, "The compressed copy is gone").into_response(),
+    };
+    let length = file.metadata().await.map(|meta| meta.len()).unwrap_or(0);
+    let name: String = Path::new(&record.output)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("book-{id}-compressed.pdf"))
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ' ') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut response = (
+        StatusCode::OK,
+        Body::from_stream(ReaderStream::new(file.take(length))),
+    )
+        .into_response();
+    let map = response.headers_mut();
+    map.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+        map.insert(header::CONTENT_LENGTH, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        map.insert(header::CONTENT_DISPOSITION, value);
+    }
+    map.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
 fn megabytes(bytes: i64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
@@ -1178,9 +1677,14 @@ fn render_page(
     csrf: &str,
     report: Option<&Report>,
     running: bool,
-    queued: bool,
-    csrf_failed: bool,
+    compressions: &[CompressionRecord],
+    query: &std::collections::HashMap<String, String>,
 ) -> String {
+    let queued = query.contains_key("queued");
+    let csrf_failed = query.contains_key("csrf");
+    let book = query
+        .get("book")
+        .and_then(|value| value.trim().parse::<i64>().ok());
     let english = admin.locale.starts_with("en");
     let label = |en: &'static str, id: &'static str| if english { en } else { id };
     let mut out = String::new();
@@ -1222,6 +1726,21 @@ fn render_page(
             )
         ));
     }
+    if let Some(error) = query.get("error") {
+        out.push_str(&format!(
+            "<p role=\"alert\" class=\"alert flash-error\">{}</p>",
+            e(error)
+        ));
+    }
+    if query.contains_key("compressing") {
+        out.push_str(&format!(
+            "<p role=\"status\">{}</p>",
+            label(
+                "Compression queued. Watch its progress on the Tasks page; the result appears below when it finishes.",
+                "Kompresi dimasukkan ke antrean. Pantau kemajuannya di halaman Tasks; hasilnya muncul di bawah setelah selesai."
+            )
+        ));
+    }
     if running {
         out.push_str(&format!(
             "<p role=\"status\">{}</p>",
@@ -1246,6 +1765,99 @@ fn render_page(
         if running { " disabled" } else { "" },
         label("Run dry run", "Jalankan uji coba")
     ));
+    out.push_str(&format!("<h2>{}</h2>", label("One book", "Satu buku")));
+    out.push_str("<form method=\"post\" action=\"/admin/pdf-audit/book/audit\">");
+    out.push_str(&format!(
+        "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">",
+        e(csrf)
+    ));
+    out.push_str(&format!(
+        "<label>{} <input type=\"number\" name=\"book\" min=\"1\" required value=\"{}\"></label> ",
+        label("Book ID", "ID buku"),
+        book.map_or_else(String::new, |book| book.to_string())
+    ));
+    out.push_str(&format!(
+        "<button type=\"submit\">{}</button>",
+        label("Audit this book", "Audit buku ini")
+    ));
+    out.push_str(&format!(
+        "<button type=\"submit\" formaction=\"/admin/pdf-audit/book/compress\">{}</button></form>",
+        label("Compress this book", "Kompres buku ini")
+    ));
+    out.push_str(&format!(
+        "<p class=\"plain-muted\">{}</p>",
+        label(
+            "Compression runs Ghostscript on a copy: colour and grey images above 300 dpi are downsampled, \
+             1-bit scans are left alone. The library file is never written; download the result below and \
+             replace or re-add the format in Calibre.",
+            "Kompresi menjalankan Ghostscript pada salinan: gambar warna dan abu di atas 300 dpi diperkecil, \
+             pindai 1-bit dibiarkan. Berkas pustaka tidak pernah ditulis; unduh hasilnya di bawah lalu ganti \
+             atau tambahkan ulang formatnya di Calibre."
+        )
+    ));
+    if let Some(book) = book {
+        out.push_str(&format!("<h3>{} {book}</h3>", label("Book", "Buku")));
+        match report.and_then(|report| report.books.get(&book.to_string())) {
+            Some(entry) => {
+                out.push_str("<table><tbody>");
+                out.push_str(&format!(
+                    "<tr><th>{}</th><td>{}</td></tr>",
+                    label("Title", "Judul"),
+                    e(&entry.title)
+                ));
+                out.push_str(&format!(
+                    "<tr><th>{}</th><td>{}</td></tr>",
+                    label("Verdict", "Putusan"),
+                    e(&entry.reason)
+                ));
+                out.push_str(&format!(
+                    "<tr><th>{}</th><td>{}</td></tr>",
+                    label("Pages", "Halaman"),
+                    entry.pages
+                ));
+                out.push_str(&format!(
+                    "<tr><th>{}</th><td>{}</td></tr>",
+                    label("Size", "Ukuran"),
+                    megabytes(entry.size)
+                ));
+                out.push_str(&format!(
+                    "<tr><th>{}</th><td>{}</td></tr>",
+                    label("High-resolution bytes", "Bita resolusi tinggi"),
+                    megabytes(entry.hi_res_bytes)
+                ));
+                out.push_str(&format!(
+                    "<tr><th>{}</th><td>{}</td></tr>",
+                    label("Projected saving", "Proyeksi penghematan"),
+                    megabytes(entry.estimate)
+                ));
+                out.push_str("</tbody></table>");
+            }
+            None => out.push_str(&format!(
+                "<p>{}</p>",
+                label(
+                    "No audit entry for this book yet: run “Audit this book”.",
+                    "Belum ada entri audit untuk buku ini: jalankan “Audit buku ini”."
+                )
+            )),
+        }
+        if let Some(record) = compressions.iter().find(|record| record.book == book) {
+            let saving = if record.before > 0 {
+                (record.after as f64 - record.before as f64) * 100.0 / record.before as f64
+            } else {
+                0.0
+            };
+            out.push_str(&format!(
+                "<p role=\"status\">{} {}: {} -> {} ({saving:.0}%), {} pages, {}. <a href=\"/admin/pdf-audit/compressed/{book}\">{}</a></p>",
+                label("Compressed copy of book", "Salinan terkompresi buku"),
+                book,
+                megabytes(record.before),
+                megabytes(record.after),
+                record.pages,
+                e(&record.at),
+                label("Download", "Unduh")
+            ));
+        }
+    }
     match report {
         None => out.push_str(&format!(
             "<p>{}</p>",
@@ -1319,27 +1931,60 @@ fn render_page(
             candidates.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.estimate));
             if !candidates.is_empty() {
                 out.push_str(&format!(
-                    "<h2>{}</h2><div class=\"plain-table-wrap\"><table><thead><tr><th>ID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+                    "<h2>{}</h2><div class=\"plain-table-wrap\"><table><thead><tr><th>ID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
                     label("Top candidates", "Kandidat teratas"),
                     label("Title", "Judul"),
                     label("Size", "Ukuran"),
                     label("Projected", "Proyeksi"),
                     label("High-resolution bytes", "Bita resolusi tinggi"),
                     label("Images", "Gambar"),
+                    label("Actions", "Tindakan"),
                 ));
                 for (id, entry) in candidates.into_iter().take(100) {
                     out.push_str(&format!(
-                        "<tr><td><a href=\"/admin/book/{id}\">{id}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                        "<tr><td><a href=\"/admin/book/{id}\">{id}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/admin/pdf-audit/book/audit\"><input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\"><input type=\"hidden\" name=\"book\" value=\"{id}\"><button type=\"submit\">{audit}</button></form><form method=\"post\" action=\"/admin/pdf-audit/book/compress\"><input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\"><input type=\"hidden\" name=\"book\" value=\"{id}\"><button type=\"submit\">{compress}</button></form></td></tr>",
                         e(&entry.title),
                         megabytes(entry.size),
                         megabytes(entry.estimate),
                         megabytes(entry.hi_res_bytes),
                         entry.images,
+                        audit = label("Audit", "Audit"),
+                        compress = label("Compress", "Kompres"),
+                        csrf = e(csrf),
                     ));
                 }
                 out.push_str("</tbody></table></div>");
             }
         }
+    }
+    if !compressions.is_empty() {
+        out.push_str(&format!(
+            "<h2>{}</h2><div class=\"plain-table-wrap\"><table><thead><tr><th>ID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+            label("Compressed copies", "Salinan terkompresi"),
+            label("Title", "Judul"),
+            label("Before", "Sebelum"),
+            label("After", "Sesudah"),
+            label("Saved", "Hemat"),
+            label("Finished", "Selesai"),
+            label("Copy", "Salinan"),
+        ));
+        for record in compressions.iter().take(50) {
+            let saving = if record.before > 0 {
+                (record.before - record.after) as f64 * 100.0 / record.before as f64
+            } else {
+                0.0
+            };
+            out.push_str(&format!(
+                "<tr><td><a href=\"/admin/book/{0}\">{0}</a></td><td>{1}</td><td>{2}</td><td>{3}</td><td>{saving:.0}%</td><td>{4}</td><td><a href=\"/admin/pdf-audit/compressed/{0}\">{5}</a></td></tr>",
+                record.book,
+                e(&record.title),
+                megabytes(record.before),
+                megabytes(record.after),
+                e(&record.at),
+                label("Download", "Unduh"),
+            ));
+        }
+        out.push_str("</tbody></table></div>");
     }
     out.push_str("</section>");
     out
@@ -1569,6 +2214,158 @@ mod tests {
         .unwrap();
         assert_eq!(report.summary.pdfs, 3);
         assert_eq!(report.limit, 0);
+    }
+
+    #[test]
+    fn auditing_one_book_merges_its_entry_and_keeps_the_others() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = directory.path().join("library");
+        let folder = library.join("Author/Book (7)");
+        std::fs::create_dir_all(&folder).unwrap();
+        document_with(2993, 3878, vec![7u8; 20_000_000])
+            .save(folder.join("Book - Author.pdf"))
+            .unwrap();
+        let metadata_db = directory.path().join("metadata.db");
+        let connection = rusqlite::Connection::open(&metadata_db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, path TEXT, title TEXT);
+                 CREATE TABLE data (book INTEGER, format TEXT, name TEXT, uncompressed_size INTEGER);
+                 INSERT INTO books VALUES (7, 'Author/Book (7)', 'Book');
+                 INSERT INTO data VALUES (7, 'PDF', 'Book - Author', 20000000);
+                 INSERT INTO books VALUES (8, 'Author/Gone (8)', 'Gone');
+                 INSERT INTO data VALUES (8, 'PDF', 'Gone - Author', 1000);
+                 INSERT INTO books VALUES (9, 'Author/Epub (9)', 'Epub');
+                 INSERT INTO data VALUES (9, 'EPUB', 'Epub - Author', 1000);",
+            )
+            .unwrap();
+        drop(connection);
+        let report_path = directory.path().join("analysis/pdf_audit.json");
+        let report = audit_book(&metadata_db, &library, &report_path, 7).unwrap();
+        assert_eq!(report.books.len(), 1);
+        assert_eq!(report.books["7"].reason, "candidate");
+        assert!(report.books["7"].estimate > 0);
+        // A second single-book run adds the other entry and leaves the first one in place.
+        let report = audit_book(&metadata_db, &library, &report_path, 8).unwrap();
+        assert_eq!(report.books.len(), 2);
+        assert_eq!(report.books["8"].reason, "missing");
+        assert_eq!(report.books["7"].reason, "candidate");
+        assert_eq!(report.summary.pdfs, 2);
+        // An EPUB-only book and an unknown id are refused.
+        assert!(audit_book(&metadata_db, &library, &report_path, 9).is_err());
+        assert!(audit_book(&metadata_db, &library, &report_path, 99).is_err());
+    }
+
+    #[test]
+    fn the_ghostscript_command_downsamples_colour_and_grey_only() {
+        let command = gs_command("gs", Path::new("/in.pdf"), Path::new("/out x.pdf"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        for expected in [
+            "-sDEVICE=pdfwrite",
+            "-dColorImageResolution=300",
+            "-dGrayImageResolution=300",
+            "-dDownsampleMonoImages=false",
+            "-sOutputFile=/out x.pdf",
+            "/in.pdf",
+        ] {
+            assert!(args.iter().any(|arg| arg == expected), "{expected}");
+        }
+        assert_eq!(args.last().map(String::as_str), Some("/in.pdf"));
+    }
+
+    #[test]
+    fn compression_records_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("processed_books/pdf_compression");
+        assert!(load_compression(&root, 5).is_none());
+        let record = CompressionRecord {
+            book: 5,
+            title: "Book".to_owned(),
+            source: "/lib/book.pdf".to_owned(),
+            output: "/processed/5/book - compressed.pdf".to_owned(),
+            before: 10_000,
+            after: 7_000,
+            pages: 3,
+            at: "2026-12-11T00:00:00+00:00".to_owned(),
+        };
+        save_compression(&root, &record).unwrap();
+        let loaded = load_compression(&root, 5).unwrap();
+        assert_eq!(loaded.output, record.output);
+        assert_eq!(loaded.after, 7_000);
+        assert_eq!(list_compressions(&root).len(), 1);
+        assert_eq!(
+            compression_root(Path::new("/config/app.db")),
+            Path::new("/config/processed_books/pdf_compression")
+        );
+    }
+
+    #[cfg(unix)]
+    fn fake_program(directory: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = directory.join("gs");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_ghostscript_reports_stderr_and_removes_its_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = fake_program(directory.path(), "#!/bin/sh\necho 'boom' >&2\nexit 3\n");
+        let source = directory.path().join("in.pdf");
+        document_with(1224, 1584, vec![0u8; 40_000])
+            .save(&source)
+            .unwrap();
+        let output = directory.path().join("out/compressed.pdf");
+        let error =
+            compress_with(program.to_str().unwrap(), &source, &output, &|| false).unwrap_err();
+        assert!(error.contains("ghostscript failed"), "{error}");
+        assert!(error.contains("boom"), "{error}");
+        assert!(!output.exists());
+        assert!(!output.with_extension("gs.log").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_ghostscript_output_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = fake_program(directory.path(), "#!/bin/sh\nexit 0\n");
+        let source = directory.path().join("in.pdf");
+        document_with(1224, 1584, vec![0u8; 40_000])
+            .save(&source)
+            .unwrap();
+        let output = directory.path().join("out/compressed.pdf");
+        let error =
+            compress_with(program.to_str().unwrap(), &source, &output, &|| false).unwrap_err();
+        assert!(error.contains("did not verify"), "{error}");
+        assert!(!output.exists());
+    }
+
+    /// Real file: `PDF_COMPRESS_FILE=a.pdf cargo test --release --lib pdf_audit::tests::live_compress -- --ignored`.
+    #[test]
+    #[ignore = "runs Ghostscript on a real PDF from PDF_COMPRESS_FILE"]
+    fn live_compress_writes_a_verified_smaller_copy() {
+        let source = std::env::var("PDF_COMPRESS_FILE").expect("PDF_COMPRESS_FILE is set");
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("compressed.pdf");
+        let started = Instant::now();
+        let compressed =
+            compress_pdf(Path::new(&source), &output, &|| false).expect("the sample compresses");
+        assert!(compressed.pages > 0);
+        assert!(compressed.after < compressed.before);
+        println!(
+            "{}: pages={} {} -> {} ({:.0}%) in {} ms",
+            source,
+            compressed.pages,
+            compressed.before,
+            compressed.after,
+            (compressed.before - compressed.after) as f64 * 100.0 / compressed.before as f64,
+            started.elapsed().as_millis()
+        );
     }
 
     /// Real files, not generated ones: run with a colon-separated list.

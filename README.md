@@ -101,9 +101,10 @@ flowchart TB
   Manticore for passages inside books and subtitles; OPDS search uses the trigram FTS5 prefilter in `app.db`.
 - **Background work is a Rust queue.** OCR scans, corpus rebuilds, sentence tone/entities, full-text index,
   thumbnails and duplicate scans run as cancellable, idempotent jobs; a restart costs a re-run, not data.
-- **PDF compression audit is read-only.** `/admin/pdf-audit` parses the largest N PDFs (default 500, `0` = every
-  PDF; checkpoints every 10 books), estimates downsample savings and writes `analysis/pdf_audit.json`; no book file
-  is modified.
+- **PDF compression audit and single-book compression.** `/admin/pdf-audit` parses the largest N PDFs (default 500,
+  `0` = every PDF; checkpoints every 10 books) and writes `analysis/pdf_audit.json`. Any book can be audited alone,
+  or compressed with a Ghostscript pass into `processed_books/pdf_compression/<id>/` and downloaded; the library file
+  is never modified.
 
 ## Upstream project documentation
 
