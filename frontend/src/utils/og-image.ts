@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import satori from 'satori';
-import sharp from 'sharp';
+import { Transformer } from '@napi-rs/image';
 import type { BookSummary } from '~/data/types';
 
 const require = createRequire(import.meta.url);
@@ -176,7 +176,7 @@ export async function renderBookOgImage(book: BookSummary, coverDataUri: string 
     fonts,
   });
 
-  return sharp(Buffer.from(svg)).png().toBuffer();
+  return Transformer.fromSvg(svg).png();
 }
 
 export async function fetchCoverDataUri(
@@ -201,7 +201,7 @@ export async function fetchCoverDataUri(
   // the WebP covers served by Flask to PNG before embedding them.
   if (contentType === 'image/webp') {
     try {
-      const pngBytes = await sharp(Buffer.from(bytes)).png().toBuffer();
+      const pngBytes = await new Transformer(bytes).png();
       return `data:image/png;base64,${pngBytes.toString('base64')}`;
     } catch {
       return null;

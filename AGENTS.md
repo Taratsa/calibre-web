@@ -46,11 +46,15 @@ docker compose logs -f
 - The Astro build and SSR runtime are Bun, not Node: `frontend/Dockerfile` uses `oven/bun:1.4.5-slim` for both stages,
   runs `bun run build`, and starts `bun ./dist/server/entry.mjs` (the Node adapter's standalone output runs unchanged
   on Bun; the compose healthcheck is `bun -e` too). Node is only needed on the host for npm lockfile maintenance.
-- OG images (`src/utils/og-image.ts`) use satori + `sharp` directly (SVG → PNG, WebP cover → PNG); no `astro:assets`
-  component is used, so `image.service` is irrelevant. `@astrojs/image-napi` (0.1.0) is an `astro:assets` service, not
-  a drop-in for those calls; its engine `@napi-rs/image` measured 3x faster at SVG → PNG (41.6 vs 124.4 ms) with a
-  1.98/255 RMSE against sharp, and WebP → PNG pixel-identical, but Astro still installs `sharp` as an optional
-  dependency, so swapping would remove no package. Tested 2026-12-11; keep sharp.
+- Images: `@astrojs/image-napi` 0.1.0 is the `astro:assets` service (`astro.config.mjs` `image.service`), and
+  `src/utils/og-image.ts` renders satori SVG → PNG and WebP cover → PNG with the same engine, `@napi-rs/image`
+  1.16.1, directly (sharp is no longer imported; Astro still installs it as an optional dependency, so the package
+  stays in `node_modules`). Measured 2026-12-11: SVG → PNG 41.6 vs 124.4 ms, 1.98/255 RMSE (antialiasing), WebP → PNG
+  pixel-identical; the page's OG images came out byte-for-byte valid 1200×630 PNGs.
+- No `<Image>`/`getImage` is used: book covers are dynamic `/cover_thumb/<id>` URLs that Rust already serves as
+  cached WebP thumbnails (sm/md/lg, placeholders) behind the CDN, video thumbnails are remote, and the logo sits in
+  `public/` (astro:assets does not process public files). `<Image>` would fetch/transform per SSR request and bypass
+  that cache, so the configured service only affects future `astro:assets` usage.
 
 ### Video Transcripts (`/video/<id>/`)
 - The video page renders a collapsible "Subtitel" section from
