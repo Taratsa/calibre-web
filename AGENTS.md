@@ -43,6 +43,14 @@ docker compose logs -f
   `./build-frontend.sh` or `bun run seed` (in `frontend/`; the seed uses `bun:sqlite` and needs Bun >= 1.3).
 - The image bakes the index snapshots; a reseed still needs the rebuild/recreate above for catalogue changes, even
   though new per-book detail files appear at once through the mount.
+- The Astro build and SSR runtime are Bun, not Node: `frontend/Dockerfile` uses `oven/bun:1.4.5-slim` for both stages,
+  runs `bun run build`, and starts `bun ./dist/server/entry.mjs` (the Node adapter's standalone output runs unchanged
+  on Bun; the compose healthcheck is `bun -e` too). Node is only needed on the host for npm lockfile maintenance.
+- OG images (`src/utils/og-image.ts`) use satori + `sharp` directly (SVG → PNG, WebP cover → PNG); no `astro:assets`
+  component is used, so `image.service` is irrelevant. `@astrojs/image-napi` (0.1.0) is an `astro:assets` service, not
+  a drop-in for those calls; its engine `@napi-rs/image` measured 3x faster at SVG → PNG (41.6 vs 124.4 ms) with a
+  1.98/255 RMSE against sharp, and WebP → PNG pixel-identical, but Astro still installs `sharp` as an optional
+  dependency, so swapping would remove no package. Tested 2026-12-11; keep sharp.
 
 ### Video Transcripts (`/video/<id>/`)
 - The video page renders a collapsible "Subtitel" section from
