@@ -579,11 +579,6 @@ pub fn book_ocr_available(config: &Config, book: &Book, format: &str) -> Result<
 ///
 /// Every real extraction (not a cache hit, not a refused `NotReady`) is logged for the `/data` statistics, whatever its
 /// outcome: see [`crate::ocr_stats`].
-#[tracing::instrument(
-    level = "debug",
-    skip(config, book, on_progress),
-    fields(book_id = book.id, format = %format, allow_extract)
-)]
 pub fn extract_book_ocr(
     config: &Config,
     book: &Book,
@@ -591,13 +586,37 @@ pub fn extract_book_ocr(
     on_progress: Option<Progress<'_>>,
     allow_extract: bool,
 ) -> Result<Document, OcrError> {
+    extract_book_ocr_sourced(config, book, format, on_progress, allow_extract)
+        .map(|(document, _)| document)
+}
+
+/// Where a document came from: the cache file already on disk, or an extraction that ran just now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Cached,
+    Extracted,
+}
+
+/// [`extract_book_ocr`], also saying whether the document was a cache hit or was extracted by this call.
+#[tracing::instrument(
+    level = "debug",
+    skip(config, book, on_progress),
+    fields(book_id = book.id, format = %format, allow_extract)
+)]
+pub fn extract_book_ocr_sourced(
+    config: &Config,
+    book: &Book,
+    format: &str,
+    on_progress: Option<Progress<'_>>,
+    allow_extract: bool,
+) -> Result<(Document, Source), OcrError> {
     let format = normalize_format(format)?;
     let file = document_path(config, book, format)?;
     let meta = std::fs::metadata(&file).map_err(|e| OcrError::NotFound(e.to_string()))?;
     let key = cache_key(book, format, &meta)
         .ok_or_else(|| OcrError::Unavailable("file modification time unavailable".to_owned()))?;
     if let Some(document) = load_cached(config, &key) {
-        return Ok(document);
+        return Ok((document, Source::Cached));
     }
     if !allow_extract && format == "PDF" {
         return Err(OcrError::NotReady(format!(
@@ -608,7 +627,7 @@ pub fn extract_book_ocr(
     let started = Instant::now();
     let outcome = extract_uncached(config, book, format, &file, &key, on_progress);
     log_attempt(config, book, format, started, &outcome);
-    outcome
+    outcome.map(|document| (document, Source::Extracted))
 }
 
 /// Record one finished extraction. EPUBs are logged too (their wall time is local parsing, kept apart from OCR figures
@@ -711,6 +730,15 @@ fn index_later(book_id: i64, format: &str, markup: &str) {
     });
 }
 
+/// What one scanned book format came to: from the cache, or freshly extracted (with its size, for the scan summary).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scanned {
+    pub source: Source,
+    pub page_count: i64,
+    pub pages_routed_to_ocr: i64,
+    pub processing_time_ms: i64,
+}
+
 /// `scan_book_ocr`: extract (and cache) one book format.
 #[tracing::instrument(
     level = "debug",
@@ -722,7 +750,14 @@ pub fn scan_book_ocr(
     book: &Book,
     format: &str,
     on_progress: Option<Progress<'_>>,
-) -> Result<(), OcrError> {
+) -> Result<Scanned, OcrError> {
     let format = normalize_format(format)?;
-    extract_book_ocr(config, book, format, on_progress, true).map(|_| ())
+    extract_book_ocr_sourced(config, book, format, on_progress, true).map(|(document, source)| {
+        Scanned {
+            source,
+            page_count: document.page_count,
+            pages_routed_to_ocr: document.pages_routed_to_ocr,
+            processing_time_ms: document.processing_time_ms,
+        }
+    })
 }

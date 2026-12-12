@@ -1812,6 +1812,18 @@ Two live search systems (plus the legacy advanced-search form):
   state JSON, and `/read/<id>/ocr/<fmt>/` says the OCR server cannot be reached instead of the generic failure text. HTTP
   errors, an interrupted stream and incomplete pages are NOT in this class. Test: `rust/backend/tests/ocr_outage.rs` (own binary,
   because `TURBOOCR_URL` is process-wide); with the guard disabled it reproduces the "8 skipped, Success" result
+- **The OCR scan's `/tasks` message says what is NEW** (2026-12-12): "OCR scan complete: 27453 ready, 15 skipped" made a
+  rerun look like a full pass, because a cache hit and a fresh extraction both counted as "ready". `scan_book_ocr` now
+  returns `Scanned { source: Cached | Extracted, page_count, pages_routed_to_ocr, processing_time_ms }`
+  (`ocr_extract::extract_book_ocr_sourced`), and `OcrScan` keeps a `Summary`. The final message reads
+  `OCR scan complete: N new, M already cached, S skipped, F failed (of T files). New: #<book> <FMT> "<name>"[, P p]; ...
+  (first 10, then "+N more"). PDF pages: X (Y by OCR), <server time> server time. Skipped: #<book> <FMT> (<reason>); ...
+  (first 5)`; a rerun with nothing new says `no new files`. While running it shows `Scanning PDF: <name> (i of T, N new
+  so far)`; a cancel reports the same counts; the outage error also says how many of the finished files were new. The
+  server time covers PDFs only (an EPUB's time is local parsing). Names and reasons are cut to 60 characters on one
+  line. The per-file detail beyond the first 10 is in `analysis/ocr_attempts.jsonl` (one line per real extraction) and
+  the log (`[ocr] Skipped book ...`). Tests: `tests/ocr_scan_summary.rs` (a rerun names only the added file), the
+  `ocr_job::tests` message tests.
 - **TurboOCR `feat/pp-doclayout-v4` compatibility checked 2026-12-04**: the running server advertises GPU/layout/tables/autorotate, and the branch keeps the same `/ocr/stream` NDJSON protocol (`meta`/`page`/`page_error`/`error`/`end`), page fields, `blocks` `{class, content, order_index, bounding_box}` and the same 25 class labels. Our Rust parser therefore remains wire-compatible. Not tested on that feature branch's actual candidate image with a real PDF. Its V4 model/decoder is claimed as default; output differences/quality still need corpus validation before switching the server image.
 - The Flask viewer shells (`/read/<id>/<fmt>` -> epub.js/pdf.js/etc.) send `X-Robots-Tag: noindex`
   (`add_security_headers` in `cps/web.py`); do not also `Disallow` them in robots.txt or crawlers never see it

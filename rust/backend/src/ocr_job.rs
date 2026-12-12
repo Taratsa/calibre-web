@@ -194,7 +194,7 @@ fn run_queued(work: &Work) {
         ocr_extract::scan_book_ocr(&work.config, &work.book, &work.key.1, Some(&progress));
     let mut record = lock(&work.record);
     match outcome {
-        Ok(()) => record.status = Status::Done,
+        Ok(_) => record.status = Status::Done,
         Err(error) => {
             tracing::error!(
                 "[ocr] Queued OCR of book {} ({}) failed: {error}",
@@ -257,6 +257,182 @@ pub fn scan_rows(metadata_db: &Path, book_ids: &[i64]) -> Result<Vec<ScanRow>, S
         .collect())
 }
 
+/// How many newly processed files, and how many skipped or failed ones, the task message names before "+N more".
+const NEW_LISTED: usize = 10;
+const PROBLEMS_LISTED: usize = 5;
+/// A file name is cut to this many characters in the message.
+const NAME_CHARS: usize = 60;
+
+/// One file this run extracted (it was not in the cache).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Extracted {
+    book: i64,
+    format: String,
+    name: String,
+    pages: i64,
+    ocr_pages: i64,
+}
+
+/// One file the scan could not process, with the reason it gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Problem {
+    book: i64,
+    format: String,
+    reason: String,
+}
+
+/// What one scan did, so its message can say which files are NEW and not only how many are ready. A rerun mostly
+/// finds everything cached; the useful answer is the handful of files that were not.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Summary {
+    total: usize,
+    done: usize,
+    cached: usize,
+    extracted: Vec<Extracted>,
+    /// Server time of the PDFs extracted in this run (an EPUB's time is local parsing and is left out).
+    pdf_server_ms: i64,
+    skipped: Vec<Problem>,
+    failed: Vec<Problem>,
+}
+
+impl Summary {
+    fn record_ok(&mut self, row: &ScanRow, scanned: &ocr_extract::Scanned) {
+        match scanned.source {
+            ocr_extract::Source::Cached => self.cached += 1,
+            ocr_extract::Source::Extracted => {
+                if row.format == "PDF" {
+                    self.pdf_server_ms += scanned.processing_time_ms;
+                }
+                self.extracted.push(Extracted {
+                    book: row.book,
+                    format: row.format.clone(),
+                    name: row.name.clone(),
+                    pages: scanned.page_count,
+                    ocr_pages: scanned.pages_routed_to_ocr,
+                });
+            }
+        }
+    }
+
+    fn problem(row: &ScanRow, error: &OcrError) -> Problem {
+        Problem {
+            book: row.book,
+            format: row.format.clone(),
+            reason: error.to_string(),
+        }
+    }
+
+    /// The task message: counts first, then which files are new, then what was skipped or failed.
+    fn render(&self, lead: &str) -> String {
+        let new = self.extracted.len();
+        let mut out = format!("{lead}: ");
+        if new == 0 {
+            out.push_str("no new files");
+        } else {
+            out.push_str(&format!("{new} new"));
+        }
+        out.push_str(&format!(
+            ", {} already cached, {} skipped, {} failed (of {} files)",
+            self.cached,
+            self.skipped.len(),
+            self.failed.len(),
+            self.total
+        ));
+        if new > 0 {
+            out.push_str(". New: ");
+            out.push_str(&list(
+                self.extracted.iter().map(Extracted::describe),
+                NEW_LISTED,
+            ));
+            let pdfs = self.extracted.iter().filter(|file| file.format == "PDF");
+            let (pages, ocr_pages) = pdfs.fold((0, 0), |(pages, ocr), file| {
+                (pages + file.pages, ocr + file.ocr_pages)
+            });
+            if pages > 0 {
+                out.push_str(&format!(
+                    ". PDF pages: {pages} ({ocr_pages} by OCR), {} server time",
+                    duration(self.pdf_server_ms)
+                ));
+            }
+        }
+        for (label, problems) in [("Skipped", &self.skipped), ("Failed", &self.failed)] {
+            if !problems.is_empty() {
+                out.push_str(&format!(". {label}: "));
+                out.push_str(&list(
+                    problems.iter().map(Problem::describe),
+                    PROBLEMS_LISTED,
+                ));
+            }
+        }
+        out
+    }
+}
+
+impl Extracted {
+    fn describe(&self) -> String {
+        let size = if self.format == "PDF" && self.pages > 0 {
+            format!(", {} p", self.pages)
+        } else {
+            String::new()
+        };
+        format!(
+            "#{} {} \"{}\"{size}",
+            self.book,
+            self.format,
+            shorten(&self.name)
+        )
+    }
+}
+
+impl Problem {
+    fn describe(&self) -> String {
+        format!("#{} {} ({})", self.book, self.format, shorten(&self.reason))
+    }
+}
+
+/// `a; b; c; +N more` for the first `limit` items.
+fn list(items: impl Iterator<Item = String>, limit: usize) -> String {
+    let items: Vec<String> = items.collect();
+    let mut out = items
+        .iter()
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if items.len() > limit {
+        out.push_str(&format!("; +{} more", items.len() - limit));
+    }
+    out
+}
+
+/// One line, at most [`NAME_CHARS`] characters: file names and error texts can hold newlines and are not bounded.
+fn shorten(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let flat = flat.trim();
+    if flat.chars().count() <= NAME_CHARS {
+        return flat.to_owned();
+    }
+    let mut cut: String = flat.chars().take(NAME_CHARS).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// `4m12s`, `1h05m`, `37s`.
+fn duration(ms: i64) -> String {
+    let seconds = (ms.max(0) + 500) / 1000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h{minutes:02}m")
+    } else if minutes > 0 {
+        format!("{minutes}m{seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 /// `TaskOcrScan`: precompute the OCR cache of every PDF/EPUB (or of `book_ids`). Cancellable.
 pub struct OcrScan {
     pub metadata_db: PathBuf,
@@ -296,13 +472,26 @@ impl Job for OcrScan {
             ctx.message("No PDF or EPUB files require OCR");
             return Ok(());
         }
-        let (mut ready, mut skipped, mut failed) = (0usize, 0usize, 0usize);
+        let mut summary = Summary {
+            total,
+            ..Summary::default()
+        };
         let mut unreachable_run = 0usize;
         for (index, row) in rows.iter().enumerate() {
             if ctx.cancelled() {
+                ctx.message(summary.render(&format!(
+                    "OCR scan cancelled after {} of {total} files",
+                    summary.done
+                )));
                 return Ok(());
             }
-            ctx.message(format!("Scanning {}: {}", row.format, row.name));
+            ctx.message(format!(
+                "Scanning {}: {} ({} of {total}, {} new so far)",
+                row.format,
+                row.name,
+                index + 1,
+                summary.extracted.len()
+            ));
             let book = Book {
                 id: row.book,
                 path: row.path.clone(),
@@ -316,35 +505,39 @@ impl Job for OcrScan {
                 if unreachable_run >= MAX_UNREACHABLE_RUN {
                     return Err(format!(
                         "OCR server unreachable: {unreachable_run} requests in a row got no answer \
-                         (stopped at book {} after {ready} ready, {skipped} skipped). Start TurboOCR and run the scan again.",
-                        row.book
+                         (stopped at book {} after {} ready, {} of them new, {} skipped). Start TurboOCR and run the scan again.",
+                        row.book,
+                        summary.cached + summary.extracted.len(),
+                        summary.extracted.len(),
+                        summary.skipped.len()
                     ));
                 }
             } else {
                 unreachable_run = 0;
             }
             match outcome {
-                Ok(()) => ready += 1,
+                Ok(scanned) => summary.record_ok(row, &scanned),
                 Err(
                     error
                     @ (OcrError::NotFound(_) | OcrError::Unavailable(_) | OcrError::NoText(_)),
                 ) => {
-                    skipped += 1;
                     tracing::warn!(
                         "[ocr] Skipped book {} format {}: {error}",
                         row.book,
                         row.format
                     );
+                    summary.skipped.push(Summary::problem(row, &error));
                 }
                 Err(error) => {
-                    failed += 1;
                     tracing::error!(
                         "[ocr] Failed book {} format {}: {error}",
                         row.book,
                         row.format
                     );
+                    summary.failed.push(Summary::problem(row, &error));
                 }
             }
+            summary.done = index + 1;
             ctx.progress((index + 1) as f64 / total as f64);
         }
         if self.book_ids.is_empty()
@@ -352,9 +545,7 @@ impl Job for OcrScan {
         {
             hook();
         }
-        ctx.message(format!(
-            "OCR scan complete: {ready} ready, {skipped} skipped, {failed} failed"
-        ));
+        ctx.message(summary.render("OCR scan complete"));
         Ok(())
     }
 }
@@ -457,4 +648,124 @@ pub fn scheduled_scan(state: &AppState, settings: &crate::settings::Settings) ->
         &[],
         true,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extracted(book: i64, format: &str, name: &str, pages: i64, ocr_pages: i64) -> Extracted {
+        Extracted {
+            book,
+            format: format.to_owned(),
+            name: name.to_owned(),
+            pages,
+            ocr_pages,
+        }
+    }
+
+    #[test]
+    fn a_rerun_with_nothing_new_says_so() {
+        let summary = Summary {
+            total: 27468,
+            done: 27468,
+            cached: 27453,
+            skipped: (0..15)
+                .map(|book| Problem {
+                    book,
+                    format: "PDF".to_owned(),
+                    reason: "File is not a PDF".to_owned(),
+                })
+                .collect(),
+            ..Summary::default()
+        };
+        let message = summary.render("OCR scan complete");
+        assert!(
+            message.starts_with(
+                "OCR scan complete: no new files, 27453 already cached, 15 skipped, 0 failed (of 27468 files)"
+            ),
+            "{message}"
+        );
+        // Five skipped files are named; the other ten are counted.
+        assert!(message.contains("+10 more"), "{message}");
+        assert!(!message.contains("New:"), "{message}");
+    }
+
+    #[test]
+    fn new_files_are_listed_with_pages_and_the_list_is_capped() {
+        let mut summary = Summary {
+            total: 30,
+            done: 30,
+            cached: 18,
+            pdf_server_ms: 252_000,
+            ..Summary::default()
+        };
+        summary
+            .extracted
+            .push(extracted(7, "PDF", "Laporan", 120, 100));
+        summary.extracted.push(extracted(8, "EPUB", "Novel", 12, 0));
+        for book in 100..110 {
+            summary.extracted.push(extracted(book, "EPUB", "X", 1, 0));
+        }
+        let message = summary.render("OCR scan complete");
+        assert!(
+            message.starts_with(
+                "OCR scan complete: 12 new, 18 already cached, 0 skipped, 0 failed (of 30 files)"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains("#7 PDF \"Laporan\", 120 p; #8 EPUB \"Novel\"; "),
+            "{message}"
+        );
+        // Ten are named, the other two are counted.
+        assert!(message.contains("; +2 more"), "{message}");
+        // Pages and server time cover the PDFs only: an EPUB's time is local parsing.
+        assert!(
+            message.contains("PDF pages: 120 (100 by OCR), 4m12s server time"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn names_and_reasons_are_one_bounded_line() {
+        let long = "x".repeat(200);
+        let shown = shorten(&format!("a\nb\t{long}"));
+        assert!(!shown.contains('\n') && !shown.contains('\t'), "{shown}");
+        assert_eq!(shown.chars().count(), NAME_CHARS + 1);
+        assert!(shown.ends_with('\u{2026}'));
+        assert_eq!(shorten("  short  "), "short");
+        // Multi-byte characters are cut on character boundaries.
+        assert_eq!(
+            shorten(&"\u{4eba}".repeat(70)).chars().count(),
+            NAME_CHARS + 1
+        );
+    }
+
+    #[test]
+    fn durations_read_like_a_clock() {
+        assert_eq!(duration(0), "0s");
+        assert_eq!(duration(37_400), "37s");
+        assert_eq!(duration(252_000), "4m12s");
+        assert_eq!(duration(3_900_000), "1h05m");
+        assert_eq!(duration(-5), "0s");
+    }
+
+    #[test]
+    fn a_cancelled_scan_reports_progress_so_far() {
+        let summary = Summary {
+            total: 100,
+            done: 40,
+            cached: 39,
+            extracted: vec![extracted(5, "EPUB", "Satu", 1, 0)],
+            ..Summary::default()
+        };
+        let message = summary.render("OCR scan cancelled after 40 of 100 files");
+        assert!(
+            message.starts_with(
+                "OCR scan cancelled after 40 of 100 files: 1 new, 39 already cached, 0 skipped, 0 failed (of 100 files)"
+            ),
+            "{message}"
+        );
+    }
 }
