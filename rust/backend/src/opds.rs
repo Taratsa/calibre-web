@@ -911,8 +911,8 @@ fn book_query(feed: &Feed) -> Option<Query> {
         }
         Feed::BooksLetter(letter) if letter == "00" => "1 = 1",
         Feed::BooksLetter(letter) => {
-            values.push(format!("{letter}%").into());
-            "UPPER(COALESCE(b.sort, '')) LIKE ?"
+            values.push(letter_pattern(letter).into());
+            "UPPER(COALESCE(b.sort, '')) LIKE ? ESCAPE '\\'"
         }
         Feed::AuthorDataset(_) => {
             "EXISTS (SELECT 1 FROM books_authors_link l WHERE l.book = b.id AND l.author = ?)"
@@ -1815,6 +1815,20 @@ fn letters(
     })
 }
 
+/// `LIKE` pattern for "starts with this letter": `%` and `_` in the letter are the characters themselves, not
+/// wildcards (the `%` letter feed listed every entity), so they and the escape character are escaped.
+fn letter_pattern(letter: &str) -> String {
+    let mut pattern = String::with_capacity(letter.len() + 1);
+    for ch in letter.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
+
 /// The entity lists behind a letter route (and the publisher index).
 #[allow(clippy::too_many_arguments)]
 fn entities(
@@ -1835,13 +1849,13 @@ fn entities(
     } else {
         // The letter filters the entity's sort/name column, which is what `render_element_index` paginates.
         format!(
-            "UPPER({}) LIKE ?",
+            "UPPER({}) LIKE ? ESCAPE '\\'",
             order.split_whitespace().next().unwrap_or(order)
         )
     };
     let mut values = values;
     if !(letter.is_empty() || letter == "00") {
-        values.push(format!("{letter}%").into());
+        values.push(letter_pattern(letter).into());
     }
     let alias = table.split_whitespace().last().unwrap_or("a");
     let total: i64 = if let Some(total_table) = total_table {
@@ -2051,10 +2065,15 @@ fn feed_header(
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:dc=\"http://purl.org/dc/terms/\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n");
     out.push_str("  <icon>/static/favicon.ico</icon>\n");
-    let feed_id = if self_href == "/opds?" || self_href == "/opds" {
+    // The id hashes the DECODED path, as Flask's `request.full_path` does; the links carry the form a client can follow.
+    let (link_path, link_query) = self_href
+        .split_once('?')
+        .map_or((self_href, ""), |(path, query)| (path, query));
+    let id_href = format!("{}?{}", unlink_path(link_path), link_query);
+    let feed_id = if id_href == "/opds?" || id_href == "/opds" {
         FEED_ID.to_owned()
     } else {
-        catalog_id(self_href)
+        catalog_id(&id_href)
     };
     out.push_str(&format!("  <id>{feed_id}</id>\n"));
     out.push_str(&format!("  <updated>{}</updated>\n", ctx.now));
@@ -2113,6 +2132,41 @@ fn feed_header(
     out.push_str(&format!("    <name>{}</name>\n", e(&ctx.settings.title)));
     out.push_str("    <uri>https://github.com/janeczku/calibre-web</uri>\n");
     out.push_str("  </author>\n");
+    out
+}
+
+/// The characters of a decoded path that would break a link if printed raw: `%` starts an escape, `#` starts a
+/// fragment and `?` the query. Everything else stays as Flask prints it, so the feeds that already work keep their bytes.
+fn link_path(decoded: &str) -> String {
+    let mut out = String::with_capacity(decoded.len());
+    for ch in decoded.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The exact inverse of [`link_path`], in one pass (`%2523` is the text `%23`, not `#`).
+fn unlink_path(link: &str) -> String {
+    let mut out = String::with_capacity(link.len());
+    let mut rest = link;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let (decoded, length) = match tail.get(..3) {
+            Some("%25") => ('%', 3),
+            Some("%23") => ('#', 3),
+            Some("%3F") => ('?', 3),
+            _ => ('%', 1),
+        };
+        out.push(decoded);
+        rest = &tail[length..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -2458,7 +2512,7 @@ async fn serve(state: Arc<AppState>, uri: OriginalUri, headers: HeaderMap, feed:
     // `request.full_path`: the path, a `?` and the raw query (a `?` even when the query is empty).
     let self_href = format!(
         "{}?{}",
-        percent_decode(uri.0.path()),
+        link_path(&percent_decode(uri.0.path())),
         uri.0.query().unwrap_or("")
     );
     let origin = origin_of(&headers);
@@ -3450,10 +3504,20 @@ fn render_osd(ctx: &Ctx) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Catalog, Pagination, atom_time, format_float, fts_expression, language_tag, media_score,
-        percent_decode, percent_decode_plus, py_slice, wants_json, werkzeug_quote,
+        Catalog, Pagination, atom_time, format_float, fts_expression, language_tag, letter_pattern,
+        link_path, media_score, percent_decode, percent_decode_plus, py_slice, unlink_path,
+        wants_json, werkzeug_quote,
     };
     use axum::http::{HeaderMap, HeaderValue, header};
+
+    #[test]
+    fn letter_patterns_match_the_character_not_the_like_wildcard() {
+        assert_eq!(letter_pattern("A"), "A%");
+        assert_eq!(letter_pattern("%"), "\\%%");
+        assert_eq!(letter_pattern("_"), "\\_%");
+        assert_eq!(letter_pattern("\\"), "\\\\%");
+        assert_eq!(letter_pattern("\u{4eba}"), "\u{4eba}%");
+    }
 
     fn accepts(value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -3529,6 +3593,36 @@ mod tests {
             "/opds/books/letter/\""
         );
         assert_eq!(percent_decode_plus("buku+sekolah"), "buku sekolah");
+    }
+
+    #[test]
+    fn link_paths_escape_only_what_breaks_a_link_and_round_trip() {
+        assert_eq!(
+            link_path("/opds/category/letter/%"),
+            "/opds/category/letter/%25"
+        );
+        assert_eq!(
+            link_path("/opds/category/letter/#"),
+            "/opds/category/letter/%23"
+        );
+        // Everything else keeps Flask's bytes.
+        assert_eq!(
+            link_path("/opds/category/letter/\"&+-"),
+            "/opds/category/letter/\"&+-"
+        );
+        for path in [
+            "/opds/books/letter/%",
+            "/a%23b",
+            "/a#b",
+            "/%25",
+            "/50%/?x",
+            "%%",
+        ] {
+            assert_eq!(unlink_path(&link_path(path)), path, "{path}");
+        }
+        // One pass: the text `%23` encodes to `%2523` and decodes back to `%23`, not to `#`.
+        assert_eq!(link_path("%23"), "%2523");
+        assert_eq!(unlink_path("%2523"), "%23");
     }
 
     #[test]

@@ -221,6 +221,14 @@ docker compose logs -f
   `{} Stars` over a ten-place Decimal (`4.0000000000 Stars`, `0E-10 Stars`) and ISO language names for `en`/`id`
   (`Unknown` for a code outside it). OPDS 2.0 is Rust-only output; Flask never produced it, so there is no parity
   baseline. `/opds` is Rust's only; the Caddyfile comment saying feeds stay Flask's is stale.
+- **Letter feeds and link encoding (2026-12-12)**: the `self`/`next`/`previous`/`first` links print the decoded path as
+  Flask's `request.full_path` does, EXCEPT `%`, `#` and `?`, which are written as `%25`, `%23` and `%3F`: the `%`
+  letter feed printed `/opds/category/letter/%?offset=30`, which Cloudflare answers 400, so a client could not reach
+  page 2 (7 categories start with `%`). The feed `<id>` still hashes the DECODED path, so ids do not change. The
+  letter filter treats `%` and `_` as characters (`LIKE ... ESCAPE '\'`, `letter_pattern`): before, `/opds/category/letter/_`
+  and the `%` feed listed every category (5,297) and `/opds/books/letter/_` returned malformed XML. Tests:
+  `a_percent_letter_feed_links_to_pages_a_client_can_follow`, `link_paths_escape_only_what_breaks_a_link_and_round_trip`.
+  Not deployed when this was written.
 
 ### OAI-PMH (`/oai`)
 - Rust serves `GET|POST /oai` (and `/oai/`) from `src/oai.rs` with the mandatory `oai_dc` format: Identify,

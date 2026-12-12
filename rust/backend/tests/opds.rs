@@ -545,6 +545,113 @@ async fn search_builds_and_refreshes_the_trigram_index_itself() {
 }
 
 #[tokio::test]
+async fn a_percent_letter_feed_links_to_pages_a_client_can_follow() {
+    let f = fixture();
+    // 3 categories starting with `%` and `#` with `config_books_per_page` 2: the letter feed has a second page.
+    Connection::open(f._dir.path().join("library/metadata.db"))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO tags VALUES (2, '%one'), (3, '%two'), (4, '%three'), (5, '#hash'), (6, '_under');
+             INSERT INTO books_tags_link (book, tag) VALUES (1, 2), (2, 3), (3, 4), (1, 5), (2, 6);",
+        )
+        .unwrap();
+
+    // The index lists the `#` and `%` letters with encoded hrefs (2 per page: All, #, then %).
+    let (status, _, index) = get(&f, "/opds/category?offset=2", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        index.contains("href=\"/opds/category/letter/%25\""),
+        "{index}"
+    );
+
+    let (status, _, page) = get(&f, "/opds/category/letter/%25", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("%one") && page.contains("%three"), "{page}");
+    // `%` is the character, not a LIKE wildcard: the other letters' categories are not listed under it.
+    assert!(
+        !page.contains("#hash") && !page.contains("Sejarah"),
+        "{page}"
+    );
+    // Every link this page prints must be a URL a client can request: no bare `%`, no `#`.
+    assert!(
+        page.contains("href=\"/opds/category/letter/%25?\""),
+        "self link: {page}"
+    );
+    assert!(
+        page.contains("href=\"/opds/category/letter/%25?offset=2\""),
+        "next link: {page}"
+    );
+    assert!(!page.contains("letter/%?"), "{page}");
+
+    // And following it works, with its own previous/first links encoded the same way.
+    let (status, _, second) = get(&f, "/opds/category/letter/%25?offset=2", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert!(
+        second.contains("rel=\"previous\"\n        href=\"/opds/category/letter/%25?offset=0\""),
+        "{second}"
+    );
+    assert!(
+        second.contains("%two") || second.contains("%three"),
+        "{second}"
+    );
+
+    // The feed id still hashes the decoded path, so it does not change with the link encoding.
+    let id = |body: &str| {
+        body.split("<id>")
+            .nth(1)
+            .unwrap()
+            .split("</id>")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let (_, _, again) = get(&f, "/opds/category/letter/%25", &[]).await;
+    assert_eq!(id(&page), id(&again));
+
+    // `_` is the other LIKE wildcard: it lists only the category that starts with an underscore.
+    let (status, _, under) = get(&f, "/opds/category/letter/_", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{under}");
+    assert!(
+        under.contains("_under") && !under.contains("%one"),
+        "{under}"
+    );
+
+    // `#` is the other character that breaks a link.
+    let (status, _, hash) = get(&f, "/opds/category/letter/%23", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{hash}");
+    assert!(
+        hash.contains("href=\"/opds/category/letter/%23?\""),
+        "{hash}"
+    );
+
+    // OPDS 2.0 prints the same encoded links.
+    let (status, _, json) = get(
+        &f,
+        "/opds/category/letter/%25",
+        &[("accept", "application/opds+json")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let hrefs: Vec<&str> = doc["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| link["href"].as_str().unwrap())
+        .collect();
+    assert!(
+        hrefs
+            .iter()
+            .any(|href| href.ends_with("/opds/category/letter/%25?offset=2")),
+        "{hrefs:?}"
+    );
+    assert!(
+        hrefs.iter().all(|href| !href.contains("letter/%?")),
+        "{hrefs:?}"
+    );
+}
+
+#[tokio::test]
 async fn rated_feed_lists_five_star_books_for_a_guest_that_may_see_it() {
     let f = fixture_with_view(RATED_VIEW);
     // rating > 9 only (book 2 holds 8), newest `timestamp` first (book 1 is 2026-01-02, book 3 is 2026-01-01)
