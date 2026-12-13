@@ -1,12 +1,12 @@
 import { slugify as transliterateSlug } from './book-url';
-import authorsIndex from '~/data/authors.json';
+import { readDataJson } from '~/data/load';
 
 export interface AuthorLike {
   id: number;
   name: string;
 }
 
-const authors = authorsIndex as AuthorLike[];
+const authors = readDataJson<AuthorLike[]>('authors');
 const authorSlugs = new Map<number, string>();
 const authorBySlug = new Map<string, AuthorLike>();
 const authorBases = authors.map((author) => ({ author, base: slugify(author.name) }));

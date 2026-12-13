@@ -1,5 +1,4 @@
-import booksIndex from '~/data/books.json';
-import legacyBookSlugs from '~/data/legacy-book-slugs.json';
+import { readDataJson } from '~/data/load';
 
 export interface BookLike {
   id: number;
@@ -8,9 +7,9 @@ export interface BookLike {
   authors: Array<{ id: number; name: string }>;
 }
 
-const books = booksIndex as BookLike[];
+const books = readDataJson<BookLike[]>('books');
 const slugsById = new Map(books.map((book) => [book.id, book.slug].filter((entry): entry is [number, string] => Boolean(entry[1]))));
-const legacyBookIds = legacyBookSlugs as Record<string, number>;
+const legacyBookIds = readDataJson<Record<string, number>>('legacy-book-slugs');
 
 const TRANSLITERATIONS: Record<string, string> = {
   'ı': 'i',

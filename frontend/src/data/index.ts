@@ -1,17 +1,21 @@
 import type { BookSummary, BookDetail, Author, AuthorText, EntityIndex, EntityPage, SeriesEntry, Publisher, Category, Language, RatingBucket } from './types';
 import { kindPath } from '~/utils/entities';
-import booksIndex from '~/data/books.json';
-import authorsIndex from '~/data/authors.json';
-import seriesIndex from '~/data/series.json';
-import publishersIndex from '~/data/publishers.json';
-import categoriesIndex from '~/data/categories.json';
-import languagesIndex from '~/data/languages.json';
-import ratingsIndex from '~/data/ratings.json';
-import shelvesIndex from '~/data/shelves.json';
-import popularIndex from '~/data/popular.json';
-import authorTextIndex from '~/data/author-text.json';
-import entityIndex from '~/data/entity-index.json';
-import entityPages from '~/data/entity-pages.json';
+import { readDataJson } from './load';
+
+const booksIndex = readDataJson<BookSummary[]>('books');
+const authorsIndex = readDataJson<Author[]>('authors');
+const seriesIndex = readDataJson<SeriesEntry[]>('series');
+const publishersIndex = readDataJson<Publisher[]>('publishers');
+const categoriesIndex = readDataJson<Category[]>('categories');
+const languagesIndex = readDataJson<Language[]>('languages');
+const ratingsIndex = readDataJson<RatingBucket[]>('ratings');
+const shelvesIndex = readDataJson<ShelfSummary[]>('shelves');
+const popularIndex = readDataJson<PopularEntry[]>('popular');
+const entityIndex = readDataJson<EntityIndex>('entity-index');
+
+// entity-pages.json (4 MB, 22 MB parsed) is kept only for the name pages that read one entry from it; the two lookups
+// built from it below parse it without keeping it.
+const entityPagesData = (keep = true) => readDataJson<Record<string, EntityPage>>('entity-pages', keep);
 
 export function getAllBooks(): BookSummary[] {
   return booksIndex as BookSummary[];
@@ -36,7 +40,7 @@ export function getAllAuthors(): Author[] {
 
 /** The word cloud of an author's books, or null when the author has none (too few books with text). */
 export function authorText(authorId: number): AuthorText | null {
-  return (authorTextIndex as Record<string, AuthorText>)[authorId] ?? null;
+  return readDataJson<Record<string, AuthorText>>('author-text')[authorId] ?? null;
 }
 
 export function getAllSeries(): SeriesEntry[] {
@@ -50,7 +54,7 @@ export function getEntityIndex(): EntityIndex {
 
 /** One name's page entry, or null when no such page exists (a name below the two-book threshold has none). */
 export function getEntityPage(category: string, slug: string): EntityPage | null {
-  return (entityPages as unknown as Record<string, EntityPage>)[`${category}/${slug}`] ?? null;
+  return entityPagesData()[`${category}/${slug}`] ?? null;
 }
 
 let entityByName: Map<string, string> | null = null;
@@ -62,7 +66,7 @@ let entityByName: Map<string, string> | null = null;
 export function entityPath(category: string, name: string): string | null {
   if (!entityByName) {
     entityByName = new Map();
-    for (const [key, page] of Object.entries(entityPages as unknown as Record<string, EntityPage>)) {
+    for (const [key, page] of Object.entries(entityPagesData(false))) {
       entityByName.set(`${key.split('/')[0]}:${page.name.toLowerCase()}`, key);
     }
   }
@@ -89,7 +93,7 @@ let entityNamesByCategory: Map<string, EntityNameEntry[]> | null = null;
 export function getEntityNames(category: string): EntityNameEntry[] {
   if (!entityNamesByCategory) {
     entityNamesByCategory = new Map();
-    for (const [key, page] of Object.entries(entityPages as unknown as Record<string, EntityPage>)) {
+    for (const [key, page] of Object.entries(entityPagesData(false))) {
       const [categoryKey, slug] = key.split('/');
       const list = entityNamesByCategory.get(categoryKey) ?? [];
       list.push({ name: page.name, mentions: page.mentions, books: page.books.length, slug });

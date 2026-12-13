@@ -1,4 +1,6 @@
-import rawData from './wordpress-videos.json'
+import { readDataJson } from './load'
+
+const rawData = readDataJson<{ totalPosts: number; videos: unknown[] }>('wordpress-videos', false)
 
 export type VideoSource = 'youtube' | 'vimeo' | 'video' | 'archive'
 

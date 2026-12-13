@@ -1,9 +1,9 @@
 import type { APIRoute } from 'astro';
-import { getCachedSitemapChunks, renderSitemap, renderSitemapIndex } from '~/utils/sitemap';
+import { getCachedSitemapXml, renderSitemapIndex } from '~/utils/sitemap';
 
 export const GET: APIRoute = () => {
-  const chunks = getCachedSitemapChunks();
-  const body = chunks.length === 1 ? renderSitemap(chunks[0]) : renderSitemapIndex(chunks.length);
+  const xml = getCachedSitemapXml();
+  const body = xml.length === 1 ? xml[0] : renderSitemapIndex(xml.length);
 
   return new Response(body, {
     headers: {

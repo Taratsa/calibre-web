@@ -1,8 +1,8 @@
 ---
 import { getAllBooks } from '~/data';
-import readyData from '~/data/ocr-ready.json';
+import { readDataJson } from '~/data/load';
 
-const ready = readyData as Record<'pdf' | 'epub', Record<string, string>>;
+const ready = readDataJson<Record<'pdf' | 'epub', Record<string, string>>>('ocr-ready');
 const coverage = (['pdf', 'epub'] as const).map(format => {
   const books = getAllBooks().filter(book => book.formats.some(value => value.toLowerCase() === format));
   const cached = books.filter(book => Boolean(ready[format]?.[book.id])).length;

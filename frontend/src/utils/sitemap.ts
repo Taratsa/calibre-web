@@ -1,7 +1,6 @@
 import { getAllAuthors, getAllBooks, getAllCategories, getAllLanguages, getAllPublishers, getAllSeries, getShelves } from '~/data';
 import { clippings, clippingPath } from '~/data/clippings';
-import ocrReady from '~/data/ocr-ready.json';
-import fileUrls from '~/data/file-urls.json';
+import { readDataJson } from '~/data/load';
 import { videos } from '~/data/videos';
 import { authorPath } from './author-url';
 import { bookPath } from './book-url';
@@ -88,11 +87,12 @@ function imageUrl(path: string): string | undefined {
   return url.href;
 }
 
-// Per format, book id -> date (YYYY-MM-DD) the cached text was last written; see loadReadyOcr() in seed.mjs.
-const readyOcrDates = ocrReady as { pdf: Record<string, string>; epub: Record<string, string> };
-
 export function getSitemapEntries(): SitemapEntry[] {
   const entries = new Map<string, SitemapEntry>();
+  // Read for this one build and dropped: the finished chunks are cached by getCachedSitemapChunks().
+  // ocr-ready: per format, book id -> date (YYYY-MM-DD) the cached text was last written; see loadReadyOcr() in seed.mjs.
+  const readyOcrDates = readDataJson<{ pdf: Record<string, string>; epub: Record<string, string> }>('ocr-ready', false);
+  const fileUrls = readDataJson<{ url: string; lastmod?: string }[]>('file-urls', false);
 
   for (const path of STATIC_PATHS) addEntry(entries, path);
   for (const book of getAllBooks()) {
@@ -117,7 +117,7 @@ export function getSitemapEntries(): SitemapEntry[] {
   for (const video of videos) addEntry(entries, `/video/${encodeURIComponent(video.id)}`);
   // Canonical PDF/EPUB URLs, the target of the Link: rel="canonical" header on /files and /show.
   // Added directly: addEntry would append a trailing slash these URLs do not have.
-  for (const file of fileUrls as { url: string; lastmod?: string }[]) {
+  for (const file of fileUrls) {
     const loc = `${SITE_URL}${file.url}`;
     entries.set(loc, { loc, lastmod: file.lastmod });
   }
@@ -159,11 +159,12 @@ export function getSitemapChunks(entries = getSitemapEntries()): SitemapChunk[] 
   return chunks;
 }
 
-let cachedSitemapChunks: SitemapChunk[] | undefined;
+let cachedSitemapXml: string[] | undefined;
 
-export function getCachedSitemapChunks(): SitemapChunk[] {
-  if (!cachedSitemapChunks) cachedSitemapChunks = getSitemapChunks();
-  return cachedSitemapChunks;
+/** Each sitemap chunk as finished XML. Only the text is kept (~12 MB); the entry objects are garbage once it is built. */
+export function getCachedSitemapXml(): string[] {
+  if (!cachedSitemapXml) cachedSitemapXml = getSitemapChunks().map((chunk) => renderSitemap(chunk));
+  return cachedSitemapXml;
 }
 
 export function renderSitemapIndex(chunkCount: number): string {

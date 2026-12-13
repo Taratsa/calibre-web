@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { getCachedSitemapChunks, renderSitemap } from '~/utils/sitemap';
+import { getCachedSitemapXml } from '~/utils/sitemap';
 
 export const GET: APIRoute = ({ params }) => {
   const chunkNumber = Number(params.chunk);
@@ -7,10 +7,10 @@ export const GET: APIRoute = ({ params }) => {
     return new Response(null, { status: 404 });
   }
 
-  const chunk = getCachedSitemapChunks()[chunkNumber];
-  if (!chunk) return new Response(null, { status: 404 });
+  const xml = getCachedSitemapXml()[chunkNumber];
+  if (xml === undefined) return new Response(null, { status: 404 });
 
-  return new Response(renderSitemap(chunk), {
+  return new Response(xml, {
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
       'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400',

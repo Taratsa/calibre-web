@@ -1,5 +1,5 @@
 import MiniSearch from 'minisearch';
-import booksData from '~/data/books.json';
+import { readDataJson } from '~/data/load';
 import type { BookSummary } from '~/data/types';
 import { reliablePubdate } from '~/utils/pubdate';
 
@@ -14,7 +14,7 @@ let slimCache: SearchableBook[] | null = null;
 
 function slimAllBooks(): SearchableBook[] {
   if (slimCache) return slimCache;
-  const books = booksData as BookSummary[];
+  const books = readDataJson<BookSummary[]>('books');
   slimCache = books.map(b => {
     const published = reliablePubdate(b);
     const year = published ? Number.parseInt(published.slice(0, 4), 10) : Number.NaN;
