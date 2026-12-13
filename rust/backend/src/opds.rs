@@ -1017,16 +1017,20 @@ pub fn build(
         Feed::Discover => return discover_page(app_db, metadata_db, access, per_page),
         _ => {}
     }
-    let conn = settings::open_read_only(metadata_db)
+    let mut conn = settings::read_only_reader(metadata_db)
         .map_err(|error| Refuse(format!("metadata.db: {error}")))?;
     let (visibility, mut values) = visible(app_db, access)?;
     if let Some(query) = book_query(feed) {
         // The filter's placeholders come before the visibility clause's in the SQL.
         let mut ordered = query.values.clone();
         ordered.append(&mut values);
-        return book_page(&conn, feed, query, &visibility, ordered, per_page, offset);
+        let result = book_page(&conn, feed, query, &visibility, ordered, per_page, offset);
+        if result.is_ok() && !matches!(feed, Feed::Search(_)) {
+            conn.success();
+        }
+        return result;
     }
-    element_page(
+    let result = element_page(
         &conn,
         feed,
         &visibility,
@@ -1037,7 +1041,11 @@ pub fn build(
         stars_label,
         locale,
         &access.language,
-    )
+    );
+    if result.is_ok() {
+        conn.success();
+    }
+    result
 }
 
 fn shelf_index_page(app_db: &FsPath, per_page: i64, offset: i64) -> Render {

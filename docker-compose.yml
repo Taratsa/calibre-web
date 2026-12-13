@@ -11,6 +11,10 @@ services:
       - PUID=1000
       - PGID=1000
       - TZ=UTC
+      # glibc keeps one malloc arena per thread; the tokio pool (one worker per core) plus spawn_blocking threads
+      # fragmented the heap. Measured on a copy of the databases under 1,200 mixed OPDS/OAI/search requests: 67 MB RSS
+      # with the default, 30 MB with 2 arenas.
+      - MALLOC_ARENA_MAX=2
       - NETWORK_SHARE_MODE=false
       - OAUTHLIB_RELAX_TOKEN_SCOPE=1
       - ONION_LOCATION=${ONION_LOCATION:-}

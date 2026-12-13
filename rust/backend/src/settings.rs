@@ -2,7 +2,10 @@
 //! Read on every request, so an admin change in the Flask UI applies at once, as it does there.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use std::ops::Deref;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
@@ -77,6 +80,104 @@ pub fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
     Ok(conn)
+}
+
+// Idle connections only: checked-out connections are exclusively owned by their caller.
+const MAX_IDLE_READERS: usize = 16;
+type FileIdentity = (u64, u64);
+type IdleReader = (PathBuf, FileIdentity, Connection);
+static IDLE_READERS: LazyLock<Mutex<Vec<IdleReader>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn file_identity(path: &Path) -> rusqlite::Result<FileIdentity> {
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(error.to_string()),
+        )
+    })?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+pub(crate) struct ReadOnlyReader {
+    path: PathBuf,
+    identity: FileIdentity,
+    conn: Option<Connection>,
+    reusable: bool,
+}
+
+impl Deref for ReadOnlyReader {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("reader owns its connection")
+    }
+}
+
+impl ReadOnlyReader {
+    // A failed operation may have left connection-local state behind.
+    pub(crate) fn success(&mut self) {
+        self.reusable = true;
+    }
+}
+
+impl Drop for ReadOnlyReader {
+    fn drop(&mut self) {
+        if !self.reusable || std::thread::panicking() {
+            return;
+        }
+        let Some(conn) = self.conn.take() else { return };
+        if !conn.is_autocommit() || file_identity(&self.path).ok() != Some(self.identity) {
+            return;
+        }
+        if let Ok(mut idle) = IDLE_READERS.lock()
+            && idle.len() < MAX_IDLE_READERS
+        {
+            idle.push((self.path.clone(), self.identity, conn));
+        }
+    }
+}
+
+pub(crate) fn read_only_reader(path: &Path) -> rusqlite::Result<ReadOnlyReader> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| {
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                    Some(error.to_string()),
+                )
+            })?
+            .join(path)
+    };
+    let identity = file_identity(&path)?;
+    let conn = IDLE_READERS.lock().ok().and_then(|mut idle| {
+        // Drop entries for older files at this path rather than retaining stale descriptors.
+        idle.retain(|(cached_path, cached_identity, _)| {
+            cached_path != &path || *cached_identity == identity
+        });
+        idle.iter()
+            .position(|(cached_path, cached_identity, _)| {
+                cached_path == &path && *cached_identity == identity
+            })
+            .map(|index| idle.swap_remove(index).2)
+    });
+    let conn = match conn {
+        Some(conn) => conn,
+        None => open_read_only(&path)?,
+    };
+    if file_identity(&path)? != identity {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some("database replaced while opening".to_owned()),
+        ));
+    }
+    Ok(ReadOnlyReader {
+        path,
+        identity,
+        conn: Some(conn),
+        reusable: false,
+    })
 }
 
 pub fn load(app_db: &Path) -> rusqlite::Result<Settings> {
@@ -229,13 +330,15 @@ pub struct Access {
 
 /// The anonymous visitor's row (the user carrying `ROLE_ANONYMOUS`).
 pub fn load_guest_access(app_db: &Path) -> rusqlite::Result<Access> {
-    let conn = open_read_only(app_db)?;
+    let mut conn = read_only_reader(app_db)?;
     let id: i64 = conn.query_row(
         "SELECT id FROM user WHERE (role & 32) = 32 ORDER BY id LIMIT 1",
         [],
         |row| row.get(0),
     )?;
-    access_row(&conn, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+    let access = access_row(&conn, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    conn.success();
+    Ok(access)
 }
 
 /// The row of `user_id`, or `None` when that user does not exist (Flask's `load_user` then has no user either).
@@ -301,4 +404,63 @@ pub fn has_custom_columns(metadata_db: &Path) -> rusqlite::Result<bool> {
         |row| row.get::<_, i64>(0),
     )
     .map(|found| found != 0)
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    fn setup(path: &Path, language: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("CREATE TABLE user (id INTEGER, default_language TEXT, role INTEGER, denied_tags TEXT, allowed_tags TEXT, sidebar_view INTEGER, locale TEXT); CREATE TABLE archived_book (user_id INTEGER, is_archived INTEGER);").unwrap();
+        conn.execute(
+            "INSERT INTO user VALUES (1, ?1, 32, '', '', 0, 'en')",
+            [language],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn guest_access_observes_external_updates_and_schema_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        setup(&path, "eng");
+        assert_eq!(load_guest_access(&path).unwrap().language, "eng");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "UPDATE user SET default_language = 'ind'; ALTER TABLE user ADD COLUMN extra TEXT;",
+            )
+            .unwrap();
+        assert_eq!(load_guest_access(&path).unwrap().language, "ind");
+        writer.execute_batch("DROP TABLE archived_book;").unwrap();
+        assert!(load_guest_access(&path).is_err());
+        writer.execute_batch("CREATE TABLE archived_book (user_id INTEGER, is_archived INTEGER); INSERT INTO archived_book VALUES (1, 1);").unwrap();
+        assert!(load_guest_access(&path).unwrap().has_archived);
+    }
+
+    #[test]
+    fn cached_reader_observes_atomic_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let replacement = dir.path().join("replacement.db");
+        setup(&path, "eng");
+        setup(&replacement, "ind");
+        assert_eq!(load_guest_access(&path).unwrap().language, "eng");
+        std::fs::rename(&replacement, &path).unwrap();
+        assert_eq!(load_guest_access(&path).unwrap().language, "ind");
+    }
+
+    #[test]
+    fn open_transaction_is_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        setup(&path, "eng");
+        let mut reader = read_only_reader(&path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        reader.success();
+        drop(reader);
+        let reader = read_only_reader(&path).unwrap();
+        assert!(reader.is_autocommit());
+    }
 }
