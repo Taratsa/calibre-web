@@ -62,6 +62,17 @@ docker compose logs -f
   (lossless): a book card is 229,532 B instead of 359,150 B for ~60 ms once. In the image 2026-12-11: first book
   card 134 ms, repeats 18–21 ms with identical bytes; home card 45 ms -> 5 ms. Cloudflare Polish still recompresses
   at the edge (`cf-polished: ok, orig_size=…`).
+- **JSON snapshots are read at run time, not imported** (2026-12-13, `frontend/src/data/load.ts`, `readDataJson(name, keep)`).
+  A `import x from '~/data/*.json'` is bundled into one JavaScript module (`books.json` alone made a 37 MB chunk) and
+  the engine keeps that module's source and parse state resident beside the parsed objects. Measured on the built
+  bundle: the first request took RSS 72 -> 728 MB, and importing the chunk alone cost +387 MB where `JSON.parse` of the
+  same files is ~100 MB of heap. Every consumer now calls `readDataJson`, which memoises per name; pass `keep: false`
+  for a file only needed to build something smaller (`ocr-ready` and `file-urls` for the sitemap, `wordpress-videos`,
+  `entity-pages` for the two name lookups) so the parsed copy can be collected. NEVER add a new `.json` import for a
+  snapshot in `src/data`. The sitemap caches finished XML strings (`getCachedSitemapXml`, ~12 MB) instead of entry
+  objects. Same request sequence before/after: first `/` 728 -> 334 MB, peak 1230 -> 894 MB; 25 routes were
+  byte-identical to the running image (the video sitemap only matches with `TZ=UTC`, as in the container). Still large:
+  the MiniSearch index and the first sitemap build (~100-150 MB while building).
 
 ### Video Transcripts (`/video/<id>/`)
 - The video page renders a collapsible "Subtitel" section from
@@ -941,6 +952,29 @@ Two live search systems (plus the legacy advanced-search form):
   share the cache layout. Google Drive libraries and kepub-with-metadata answer 501 on purpose.
 - **Errors:** 404/500 carry `no-store, no-cache, must-revalidate` + `Cloudflare-CDN-Cache-Control: no-store`.
 - **Checks:** `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
+- **Allocator arenas** (2026-12-13): `docker-compose.yml` sets `MALLOC_ARENA_MAX=2` for the backend. glibc keeps one
+  malloc arena per thread, and the tokio workers plus `spawn_blocking` threads left ~30 MB of freed memory resident.
+  Same 1,200-request OPDS/OAI/search mix on copies of the databases: RSS 57-67 MB (default) vs 30 MB (2 arenas) vs
+  34 MB (jemalloc). dhat showed under 2 MB of live Rust heap at peak, so this is allocator slack, not a leak; jemalloc
+  would be a new dependency for the same result. The 259 MB seen in production RSS includes uploads, thumbnails, OCR
+  and downloads, which this mix did not exercise.
+- **Read-only SQLite connections are reused** (2026-12-13, `settings::read_only_reader`): `perf record` showed
+  `sqlite3ReadSchema` at 10-14% of CPU, because almost every request opened a fresh `metadata.db`/`app.db` connection
+  and re-parsed the schema (`open_read_only` has ~54 call sites). `load_guest_access` (the anonymous visitor; a
+  signed-in `load_access` still opens per call) and the ordinary
+  OPDS book/element feeds now check out a bounded (16 idle) exclusive connection keyed by path plus device/inode, so a
+  file replaced at the same path (atomic rename) is never served from the old descriptor. A handle is returned only
+  after a SUCCESSFUL use, in autocommit, with the file identity unchanged; errors, panics, an open transaction and
+  `Feed::Search` (which registers a connection-local `lower()`) discard it. Access is still read fresh on every
+  request (a revocation applies to the next one) and SQLite itself sees external commits, WAL included. The other call
+  sites still open per call; move one only with a test that proves freshness. Tests: `settings::reader_tests`.
+  Not exercised: Calibre schema changes under a live pool beyond the unit test, and a real Calibre writer.
+- **Profiling this backend** (2026-12-13): `perf record -F 999 -g -p <pid>` works unprivileged only with
+  `kernel.perf_event_paranoid=1`. Build a scratch copy with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`,
+  `CARGO_PROFILE_RELEASE_STRIP=none` and `RUSTFLAGS="-C force-frame-pointers=yes"` in its own `CARGO_TARGET_DIR`; never
+  profile against `library/` or the live `app.db` (use copies, and delete them: `app.db` holds password hashes).
+  dhat sees only Rust allocations, not SQLite's C `malloc`. Production traffic is ~77% bots, ~22% book pages, ~13%
+  reader/show, ~7% files/download and only ~2% OPDS (25-minute Caddy sample), so weight a synthetic mix accordingly.
 
 ### Admin UI
 - Server-rendered Rust (askama templates in `rust/backend/templates`, styles in `assets/static/plain.css`); the Flask
