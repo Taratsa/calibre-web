@@ -355,7 +355,9 @@ fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed,
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let url = turboocr_url()?;
     let mode = turboocr_mode()?;
-    let idle = env_seconds("TURBOOCR_IDLE_SECONDS", 120)?;
+    // Silence between chunks, not the whole run: TurboOCR reads the uploaded PDF before it answers, so a big
+    // file legitimately produces no bytes for minutes (2026-12-14: 150-186 MB PDFs were aborted at 120 s).
+    let idle = env_seconds("TURBOOCR_IDLE_SECONDS", timeout)?;
     let handle = tokio::runtime::Handle::try_current().map_err(|_| {
         OcrError::Unavailable("no async runtime for the TurboOCR request".to_owned())
     })?;

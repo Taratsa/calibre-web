@@ -30,8 +30,10 @@ use tokio::sync::mpsc;
 pub const MAX_PENDING_JOBS: usize = 5;
 /// How long a failed job stays visible to the reader page before it is forgotten.
 pub const FAILED_VISIBLE_SECONDS: u64 = 600;
-/// A scan stops after this many TurboOCR requests in a row that got no answer at all.
+/// A scan stops after this many TurboOCR requests got no answer at all.
 pub const MAX_UNREACHABLE_RUN: usize = 3;
+/// Pause before the one retry of a book whose request got no answer.
+const RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 // ------------------------------------------------------------------------------------------------ reader queue
 
@@ -476,7 +478,7 @@ impl Job for OcrScan {
             total,
             ..Summary::default()
         };
-        let mut unreachable_run = 0usize;
+        let mut unanswered = 0usize;
         for (index, row) in rows.iter().enumerate() {
             if ctx.cancelled() {
                 ctx.message(summary.render(&format!(
@@ -497,14 +499,25 @@ impl Job for OcrScan {
                 path: row.path.clone(),
                 name: row.name.clone(),
             };
-            let outcome = ocr_extract::scan_book_ocr(&self.config, &book, &row.format, None);
-            // A books-long run of refused connections is an outage, not a bad file: stop and say so, instead of
-            // skipping the rest of the library and reporting "complete" (2026-12-09: 1,272 books in 3 s).
-            if outcome.as_ref().is_err_and(OcrError::is_server_unreachable) {
-                unreachable_run += 1;
-                if unreachable_run >= MAX_UNREACHABLE_RUN {
+            let mut attempt = 0;
+            let outcome = loop {
+                let outcome = ocr_extract::scan_book_ocr(&self.config, &book, &row.format, None);
+                if !outcome.as_ref().is_err_and(OcrError::is_server_unreachable) {
+                    // A success or a server answer (HTTP error, incomplete result) proves it is up. A file
+                    // error neither proves that nor ends the run, so it leaves the count alone.
+                    if !outcome.as_ref().is_err_and(|error| {
+                        matches!(error, OcrError::NotFound(_) | OcrError::NoText(_))
+                    }) {
+                        unanswered = 0;
+                    }
+                    break outcome;
+                }
+                // One stuck upload is not an outage (2026-12-14: 45 MB PDFs got no answer, then a clean
+                // retry of the next file succeeded), so the same book is tried once more before it counts.
+                unanswered += 1;
+                if unanswered >= MAX_UNREACHABLE_RUN {
                     return Err(format!(
-                        "OCR server unreachable: {unreachable_run} requests in a row got no answer \
+                        "OCR server unreachable: {unanswered} requests in a row got no answer \
                          (stopped at book {} after {} ready, {} of them new, {} skipped). Start TurboOCR and run the scan again.",
                         row.book,
                         summary.cached + summary.extracted.len(),
@@ -512,9 +525,13 @@ impl Job for OcrScan {
                         summary.skipped.len()
                     ));
                 }
-            } else {
-                unreachable_run = 0;
-            }
+                if attempt == 0 {
+                    attempt = 1;
+                    std::thread::sleep(RETRY_PAUSE);
+                    continue;
+                }
+                break outcome;
+            };
             match outcome {
                 Ok(scanned) => summary.record_ok(row, &scanned),
                 Err(

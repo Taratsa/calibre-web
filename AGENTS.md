@@ -1846,6 +1846,15 @@ Two live search systems (plus the legacy advanced-search form):
   state JSON, and `/read/<id>/ocr/<fmt>/` says the OCR server cannot be reached instead of the generic failure text. HTTP
   errors, an interrupted stream and incomplete pages are NOT in this class. Test: `rust/backend/tests/ocr_outage.rs` (own binary,
   because `TURBOOCR_URL` is process-wide); with the guard disabled it reproduces the "8 skipped, Success" result
+- **Idle timeout and per-book retry** (2026-12-14): the scan's `TURBOOCR_IDLE_SECONDS` (then default 120 s, from `docker-compose.yml`)
+  was the whole time allowed between stream bytes, but TurboOCR reads the uploaded PDF before it sends anything, so the
+  150-186 MB PDFs (28549, 28643, 28731) and 45 MB scans got no answer and were counted as an outage. A direct request for
+  28857 (2.5 MB, 31 pages) and 8365 (102 pages) succeeded in 14-37 s on retry. The read timeout now defaults to
+  `TURBOOCR_TIMEOUT_SECONDS` (900 s) in code and compose, and a book whose request got no answer is retried once after 1 s
+  before it counts; `unanswered` counts requests (not books) and is reset only by a success or by a server answer, not by
+  a file-not-found/no-text skip. Test: `tests/ocr_outage.rs` (3 requests, 3 attempt-log lines, stop at the second book).
+  Still open, not this change: 17326 and 17813 (60-66 MB) answer HTTP 400 `INVALID_PDF` directly; 8365 renders 102/110
+  pages then ends without `end`; 28853 (45 MB) got no answer in 130 s from curl
 - **The OCR scan's `/tasks` message says what is NEW** (2026-12-12): "OCR scan complete: 27453 ready, 15 skipped" made a
   rerun look like a full pass, because a cache hit and a fresh extraction both counted as "ready". `scan_book_ocr` now
   returns `Scanned { source: Cached | Extracted, page_count, pages_routed_to_ocr, processing_time_ms }`
