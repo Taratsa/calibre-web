@@ -127,14 +127,18 @@ async fn main() {
             ),
             index_fulltext: true,
         };
-        let outcome = taratsa_backend::ocr_job::run_scan(
-            &settings.metadata_db(),
-            &config,
-            &ids,
-            &mut |message| println!("{message}"),
-            &mut |_| {},
-            &mut || false,
-        );
+        // `#[tokio::main]` runs this body on a runtime worker, where `Handle::block_on` (inside `stream_pdf`)
+        // panics. A blocking thread has the runtime context the queue's `spawn_blocking` jobs have.
+        let outcome = tokio::task::block_in_place(|| {
+            taratsa_backend::ocr_job::run_scan(
+                &settings.metadata_db(),
+                &config,
+                &ids,
+                &mut |message| println!("{message}"),
+                &mut |_| {},
+                &mut || false,
+            )
+        });
         match outcome {
             Ok(message) => println!("{message}"),
             Err(error) => {
