@@ -155,6 +155,33 @@ fn render(
     let can_upload = editor.access.role & ROLE_UPLOAD != 0 && !editor.settings.use_google_drive;
     let l = |a: &str, b: &str| e(label(en, a, b));
 
+    // `/admin/pdf-audit/book/compress` is admin-only (`require_admin`), so an edit-role account gets no button.
+    let pdf_compress = if view
+        .formats
+        .iter()
+        .any(|format| format.eq_ignore_ascii_case("pdf"))
+        && editor.access.role & crate::books_admin::ROLE_ADMIN != 0
+    {
+        format!(
+            "<section class=\"plain-section\"><h2>{heading}</h2><p>{hint}</p>\
+             <form method=\"post\" action=\"/admin/pdf-audit/book/compress\">\
+             <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+             <input type=\"hidden\" name=\"book\" value=\"{id}\">\
+             <div class=\"plain-actions\"><button type=\"submit\">{button}</button>\
+             <a class=\"button\" href=\"/admin/pdf-audit?book={id}\">{audit}</a></div></form></section>\n",
+            heading = l("PDF compression", "Kompresi PDF"),
+            hint = l(
+                "Writes a smaller copy to the processed books folder; the PDF in the library is not changed.",
+                "Membuat salinan yang lebih kecil di folder processed books; PDF di perpustakaan tidak diubah."
+            ),
+            button = l("Compress PDF", "Kompres PDF"),
+            audit = l("Compression audit", "Audit kompresi"),
+            csrf = e(&csrf),
+            id = id,
+        )
+    } else {
+        String::new()
+    };
     let banner = notice.as_ref().map_or(String::new(), |(error, message)| {
         format!(
             "<p class=\"plain-notice{}\" role=\"{}\">{}</p>",
@@ -306,7 +333,7 @@ fn render(
          <p><label class=\"plain-inline\"><input name=\"detail_view\" type=\"checkbox\"> {view_on_save}</label></p>\
          <div class=\"plain-actions\"><button type=\"submit\" id=\"submit\">{save}</button>\
          <a href=\"/book/{id}/\" class=\"button\">{cancel}</a></div></form>\n\
-         {delete_book}\
+        {delete_book}{pdf_compress}\
          <script src=\"/static/js/edit-suggest.js\" defer></script>\n",
         view_book = l("View book", "Lihat buku"),
         manager = l("Book manager", "Pengelola buku"),
@@ -354,6 +381,7 @@ fn render(
         save = l("Save", "Simpan"),
         cancel = l("Cancel", "Batal"),
         csrf = e(&csrf),
+        pdf_compress = pdf_compress,
     );
     auth_page::layout_htmx(
         &editor.settings.title,
@@ -989,4 +1017,85 @@ async fn convert(
         )),
     );
     twofa::page(body, StatusCode::NOT_IMPLEMENTED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor(role: i64) -> Editor {
+        Editor {
+            settings: crate::settings::Settings::default(),
+            access: crate::settings::Access {
+                id: 1,
+                language: "eng".to_owned(),
+                role,
+                denied: String::new(),
+                allowed: String::new(),
+                sidebar_view: 0,
+                locale: "en".to_owned(),
+                has_archived: false,
+            },
+            name: "adminzxc".to_owned(),
+            secret: b"0123456789abcdef0123456789abcdef".to_vec(),
+            locale: "en",
+            user_locale: "en".to_owned(),
+        }
+    }
+
+    fn view(formats: &[&str]) -> BookView {
+        BookView {
+            title: "T".to_owned(),
+            authors: String::new(),
+            tags: String::new(),
+            series: String::new(),
+            series_index: "1.00".to_owned(),
+            pubdate: String::new(),
+            publisher: String::new(),
+            languages: String::new(),
+            rating: String::new(),
+            comments: String::new(),
+            identifiers: Vec::new(),
+            formats: formats.iter().map(|format| (*format).to_owned()).collect(),
+            has_cover: false,
+        }
+    }
+
+    // The compress route is admin-only; the editor is also served to the edit role.
+    #[test]
+    fn an_admin_sees_the_compress_button_for_a_pdf() {
+        let page = render(
+            &editor(crate::books_admin::ROLE_ADMIN),
+            &HeaderMap::new(),
+            28274,
+            &view(&["PDF"]),
+            &None,
+        );
+        assert!(
+            page.contains("action=\"/admin/pdf-audit/book/compress\""),
+            "{page}"
+        );
+        assert!(page.contains("name=\"book\" value=\"28274\""));
+        assert!(page.contains(">Compress PDF<"));
+    }
+
+    #[test]
+    fn no_compress_button_without_admin_or_without_a_pdf() {
+        let edit_role = render(
+            &editor(1 << 2),
+            &HeaderMap::new(),
+            1,
+            &view(&["PDF"]),
+            &None,
+        );
+        assert!(!edit_role.contains("/admin/pdf-audit/book/compress"));
+        let epub = render(
+            &editor(crate::books_admin::ROLE_ADMIN),
+            &HeaderMap::new(),
+            1,
+            &view(&["EPUB"]),
+            &None,
+        );
+        assert!(!epub.contains("/admin/pdf-audit/book/compress"));
+    }
 }
