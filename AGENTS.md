@@ -1861,6 +1861,11 @@ Two live search systems (plus the legacy advanced-search form):
   a file-not-found/no-text skip. Test: `tests/ocr_outage.rs` (3 requests, 3 attempt-log lines, stop at the second book).
   Still open, not this change: 17326 and 17813 (60-66 MB) answer HTTP 400 `INVALID_PDF` directly; 8365 renders 102/110
   pages then ends without `end`; 28853 (45 MB) got no answer in 130 s from curl
+- **`ocr-scan` subcommand** (2026-12-14, `fac092f64` + `main.rs`): `run_scan` is the scan loop with callbacks, used by
+  `OcrScan` and by `docker exec calibre-web-automated /usr/local/bin/taratsa_backend ocr-scan [ids]` (comma-separated
+  book ids, omit for the whole library). It exists because the admin "Scan" button needs a browser session, and it retries
+  the books an outage skipped. The CLI is not a queue task (`/tasks` shows nothing) and its pushes into Manticore go
+  through the running server; progress prints one "Scanning ..." line per file and the final summary.
 - **The OCR scan's `/tasks` message says what is NEW** (2026-12-12): "OCR scan complete: 27453 ready, 15 skipped" made a
   rerun look like a full pass, because a cache hit and a fresh extraction both counted as "ready". `scan_book_ocr` now
   returns `Scanned { source: Cached | Extracted, page_count, pages_routed_to_ocr, processing_time_ms }`

@@ -96,6 +96,54 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend ocr-scan [ids]`: the admin "Scan" button's job (`ocr_job::run_scan`) from the shell, for
+    // retrying the books an outage skipped. `ids` is a comma-separated list of book ids; omit it for the whole library.
+    if subcommand.as_deref() == Some("ocr-scan") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let mut ids: Vec<i64> = args
+            .next()
+            .map(|list| {
+                list.split(',')
+                    .filter_map(|value| value.trim().parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        ids.sort_unstable();
+        ids.dedup();
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        let config = taratsa_backend::ocr_extract::Config {
+            library: settings.book_path().to_path_buf(),
+            cache_dir: PathBuf::from(
+                std::env::var("OCR_CACHE_DIR")
+                    .unwrap_or_else(|_| "/config/ocr-cache/results".into()),
+            ),
+            index_fulltext: true,
+        };
+        let outcome = taratsa_backend::ocr_job::run_scan(
+            &settings.metadata_db(),
+            &config,
+            &ids,
+            &mut |message| println!("{message}"),
+            &mut |_| {},
+            &mut || false,
+        );
+        match outcome {
+            Ok(message) => println!("{message}"),
+            Err(error) => {
+                eprintln!("OCR scan failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend init-db`: create or upgrade `app.db` and exit (what the entrypoint ran Flask for).
     if subcommand.as_deref() == Some("init-db") {
         let app_db =

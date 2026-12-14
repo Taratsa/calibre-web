@@ -468,103 +468,121 @@ impl Job for OcrScan {
     }
 
     fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
-        let rows = scan_rows(&self.metadata_db, &self.book_ids)?;
-        let total = rows.len();
-        if total == 0 {
-            ctx.message("No PDF or EPUB files require OCR");
-            return Ok(());
-        }
-        let mut summary = Summary {
-            total,
-            ..Summary::default()
-        };
-        let mut unanswered = 0usize;
-        for (index, row) in rows.iter().enumerate() {
-            if ctx.cancelled() {
-                ctx.message(summary.render(&format!(
-                    "OCR scan cancelled after {} of {total} files",
-                    summary.done
-                )));
-                return Ok(());
-            }
-            ctx.message(format!(
-                "Scanning {}: {} ({} of {total}, {} new so far)",
-                row.format,
-                row.name,
-                index + 1,
-                summary.extracted.len()
-            ));
-            let book = Book {
-                id: row.book,
-                path: row.path.clone(),
-                name: row.name.clone(),
-            };
-            let mut attempt = 0;
-            let outcome = loop {
-                let outcome = ocr_extract::scan_book_ocr(&self.config, &book, &row.format, None);
-                if !outcome.as_ref().is_err_and(OcrError::is_server_unreachable) {
-                    // A success or a server answer (HTTP error, incomplete result) proves it is up. A file
-                    // error neither proves that nor ends the run, so it leaves the count alone.
-                    if !outcome.as_ref().is_err_and(|error| {
-                        matches!(error, OcrError::NotFound(_) | OcrError::NoText(_))
-                    }) {
-                        unanswered = 0;
-                    }
-                    break outcome;
-                }
-                // One stuck upload is not an outage (2026-12-14: 45 MB PDFs got no answer, then a clean
-                // retry of the next file succeeded), so the same book is tried once more before it counts.
-                unanswered += 1;
-                if unanswered >= MAX_UNREACHABLE_RUN {
-                    return Err(format!(
-                        "OCR server unreachable: {unanswered} requests in a row got no answer \
-                         (stopped at book {} after {} ready, {} of them new, {} skipped). Start TurboOCR and run the scan again.",
-                        row.book,
-                        summary.cached + summary.extracted.len(),
-                        summary.extracted.len(),
-                        summary.skipped.len()
-                    ));
-                }
-                if attempt == 0 {
-                    attempt = 1;
-                    std::thread::sleep(RETRY_PAUSE);
-                    continue;
-                }
-                break outcome;
-            };
-            match outcome {
-                Ok(scanned) => summary.record_ok(row, &scanned),
-                Err(
-                    error
-                    @ (OcrError::NotFound(_) | OcrError::Unavailable(_) | OcrError::NoText(_)),
-                ) => {
-                    tracing::warn!(
-                        "[ocr] Skipped book {} format {}: {error}",
-                        row.book,
-                        row.format
-                    );
-                    summary.skipped.push(Summary::problem(row, &error));
-                }
-                Err(error) => {
-                    tracing::error!(
-                        "[ocr] Failed book {} format {}: {error}",
-                        row.book,
-                        row.format
-                    );
-                    summary.failed.push(Summary::problem(row, &error));
-                }
-            }
-            summary.done = index + 1;
-            ctx.progress((index + 1) as f64 / total as f64);
-        }
-        if self.book_ids.is_empty()
-            && let Some(hook) = FULL_SCAN_HOOK.get()
-        {
-            hook();
-        }
-        ctx.message(summary.render("OCR scan complete"));
+        let message = run_scan(
+            &self.metadata_db,
+            &self.config,
+            &self.book_ids,
+            &mut |text| ctx.message(text),
+            &mut |fraction| ctx.progress(fraction),
+            &mut || ctx.cancelled(),
+        )?;
+        ctx.message(message);
         Ok(())
     }
+}
+
+/// The scan loop, with the job's notifications passed in so the `ocr-scan` subcommand can run it without a queue
+/// (no admin browser session is needed to retry skipped books). Returns the message the job would show.
+pub fn run_scan(
+    metadata_db: &Path,
+    config: &Config,
+    book_ids: &[i64],
+    notify: &mut dyn FnMut(String),
+    progress: &mut dyn FnMut(f64),
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<String, String> {
+    let rows = scan_rows(metadata_db, book_ids)?;
+    let total = rows.len();
+    if total == 0 {
+        return Ok("No PDF or EPUB files require OCR".to_owned());
+    }
+    let mut summary = Summary {
+        total,
+        ..Summary::default()
+    };
+    let mut unanswered = 0usize;
+    for (index, row) in rows.iter().enumerate() {
+        if cancelled() {
+            return Ok(summary.render(&format!(
+                "OCR scan cancelled after {} of {total} files",
+                summary.done
+            )));
+        }
+        notify(format!(
+            "Scanning {}: {} ({} of {total}, {} new so far)",
+            row.format,
+            row.name,
+            index + 1,
+            summary.extracted.len()
+        ));
+        let book = Book {
+            id: row.book,
+            path: row.path.clone(),
+            name: row.name.clone(),
+        };
+        let mut attempt = 0;
+        let outcome = loop {
+            let outcome = ocr_extract::scan_book_ocr(config, &book, &row.format, None);
+            if !outcome.as_ref().is_err_and(OcrError::is_server_unreachable) {
+                // A success or a server answer (HTTP error, incomplete result) proves it is up. A file
+                // error neither proves that nor ends the run, so it leaves the count alone.
+                if !outcome.as_ref().is_err_and(|error| {
+                    matches!(error, OcrError::NotFound(_) | OcrError::NoText(_))
+                }) {
+                    unanswered = 0;
+                }
+                break outcome;
+            }
+            // One stuck upload is not an outage (2026-12-14: 45 MB PDFs got no answer, then a clean
+            // retry of the next file succeeded), so the same book is tried once more before it counts.
+            unanswered += 1;
+            if unanswered >= MAX_UNREACHABLE_RUN {
+                return Err(format!(
+                    "OCR server unreachable: {unanswered} requests in a row got no answer \
+                     (stopped at book {} after {} ready, {} of them new, {} skipped). Start TurboOCR and run the scan again.",
+                    row.book,
+                    summary.cached + summary.extracted.len(),
+                    summary.extracted.len(),
+                    summary.skipped.len()
+                ));
+            }
+            if attempt == 0 {
+                attempt = 1;
+                std::thread::sleep(RETRY_PAUSE);
+                continue;
+            }
+            break outcome;
+        };
+        match outcome {
+            Ok(scanned) => summary.record_ok(row, &scanned),
+            Err(
+                error @ (OcrError::NotFound(_) | OcrError::Unavailable(_) | OcrError::NoText(_)),
+            ) => {
+                tracing::warn!(
+                    "[ocr] Skipped book {} format {}: {error}",
+                    row.book,
+                    row.format
+                );
+                summary.skipped.push(Summary::problem(row, &error));
+            }
+            Err(error) => {
+                tracing::error!(
+                    "[ocr] Failed book {} format {}: {error}",
+                    row.book,
+                    row.format
+                );
+                summary.failed.push(Summary::problem(row, &error));
+            }
+        }
+        summary.done = index + 1;
+        progress((index + 1) as f64 / total as f64);
+    }
+    if book_ids.is_empty()
+        && let Some(hook) = FULL_SCAN_HOOK.get()
+    {
+        hook();
+    }
+    Ok(summary.render("OCR scan complete"))
 }
 
 // ------------------------------------------------------------------------------------------------ POST /ocr/scan
