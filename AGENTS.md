@@ -1855,12 +1855,20 @@ Two live search systems (plus the legacy advanced-search form):
 - **Idle timeout and per-book retry** (2026-12-14): the scan's `TURBOOCR_IDLE_SECONDS` (then default 120 s, from `docker-compose.yml`)
   was the whole time allowed between stream bytes, but TurboOCR reads the uploaded PDF before it sends anything, so the
   150-186 MB PDFs (28549, 28643, 28731) and 45 MB scans got no answer and were counted as an outage. A direct request for
-  28857 (2.5 MB, 31 pages) and 8365 (102 pages) succeeded in 14-37 s on retry. The read timeout now defaults to
-  `TURBOOCR_TIMEOUT_SECONDS` (900 s) in code and compose, and a book whose request got no answer is retried once after 1 s
-  before it counts; `unanswered` counts requests (not books) and is reset only by a success or by a server answer, not by
-  a file-not-found/no-text skip. Test: `tests/ocr_outage.rs` (3 requests, 3 attempt-log lines, stop at the second book).
-  Still open, not this change: 17326 and 17813 (60-66 MB) answer HTTP 400 `INVALID_PDF` directly; 8365 renders 102/110
-  pages then ends without `end`; 28853 (45 MB) got no answer in 130 s from curl
+  28857 (2.5 MB, 31 pages) succeeded in 13.7 s on a direct request. The idle timeout now defaults to
+  `TURBOOCR_TIMEOUT_SECONDS` in code and compose (2026-12-14: 7200 s, because 28274 has 5,624 pages at ~1 s/page; the
+  idle itself is 900 s between stream bytes), and a book whose request got no answer is retried once after 1 s before
+  it counts; `unanswered` counts requests (not books) and is reset only by a success or by a server answer, not by a
+  file-not-found/no-text skip. Test: `tests/ocr_outage.rs` (3 requests, 3 attempt-log lines, stop at the second book).
+- **TurboOCR's own limits** (2026-12-14, read from its `/capabilities` and the GPU host's compose): request body
+  `MAX_BODY_MB=512` (largest book 186 MB, fine), `MAX_PDF_PAGES=2000` (default; 17326 3,053, 17813 2,595, 28274
+  5,624, 28643 >2,000 answer `400 PDF_TOO_LARGE`), PDF page area `MAX_PDF_PAGE_PIXELS_MP=40` at `?dpi=100` (covers
+  ~136x189 cm, not the cause; raising it costs VRAM), image side 16,384 px / 128 MP, batch 1,024. To OCR the four
+  biggest books, raise `MAX_PDF_PAGES` to 8000 on that host and restart TurboOCR, then run
+  `taratsa_backend ocr-scan 17326,17813,28274,28643` (about 1 s/page: 28274 alone ~1.6 h, the 2 h client budget).
+  Not verified: a run above 2,000 pages. `PDF_RENDER_FAILED` on books that worked earlier the same day (28857) is a
+  degraded renderer, not a limit; restart TurboOCR. Still open: 8365 streams 110/296 pages; server reports
+  `PDF_RENDER_FAILED` for 28549, 28731, 28853, 28855, 28856, 28857 at any client timeout
 - **`ocr-scan` subcommand** (2026-12-14, `fac092f64` + `main.rs`): `run_scan` is the scan loop with callbacks, used by
   `OcrScan` and by `docker exec calibre-web-automated /usr/local/bin/taratsa_backend ocr-scan [ids]` (comma-separated
   book ids, omit for the whole library). It exists because the admin "Scan" button needs a browser session, and it retries

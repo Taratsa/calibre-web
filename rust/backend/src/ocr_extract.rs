@@ -348,7 +348,9 @@ fn invalid_stream(error: impl std::fmt::Display) -> OcrError {
 /// `_stream_pdf`: POST the PDF to `/ocr/stream` and collect the NDJSON page events.
 fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed, OcrError> {
     let started = Instant::now();
-    let timeout = env_seconds("TURBOOCR_TIMEOUT_SECONDS", 900)?;
+    // Total per-request budget. A page takes ~1 s on the GPU host, so the server's 2,000-page cap hid nothing;
+    // 28274 alone has 5,624 pages (~1.6 h), and 900 s aborted such books mid-stream.
+    let timeout = env_seconds("TURBOOCR_TIMEOUT_SECONDS", 7200)?;
     let deadline = started + Duration::from_secs(timeout);
     let _guard = OCR_LOCK
         .lock()
