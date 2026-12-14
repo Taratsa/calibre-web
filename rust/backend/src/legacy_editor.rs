@@ -173,12 +173,12 @@ fn render(
              <a class=\"button\" href=\"/admin/pdf-audit?book={id}\">{audit}</a></div></form></section>\n",
             heading = l("PDF compression", "Kompresi PDF"),
             hint = l(
-                "Compresses the PDF and replaces the copy in the library with it; the original is kept in the processed books folder. Calibre's file size and the book's modification date are updated.",
-                "Memampatkan PDF lalu mengganti berkas di perpustakaan; berkas asli disimpan di folder processed books. Ukuran berkas dan tanggal ubah buku di Calibre ikut diperbarui."
+                "Compression may reduce image quality. After a successful replacement, the original PDF is deleted. Keep a separate backup if needed.",
+                "Kompresi dapat menurunkan kualitas gambar. Setelah penggantian berhasil, PDF asli dihapus. Simpan cadangan terpisah jika diperlukan."
             ),
             confirm = l(
-                "Replace the PDF in the library with the compressed copy? The original is kept in processed books.",
-                "Ganti PDF di perpustakaan dengan salinan terkompresi? Berkas asli disimpan di processed books."
+                "Replace the library PDF and permanently delete the original?",
+                "Ganti PDF di perpustakaan dan hapus berkas asli secara permanen?"
             ),
             button = l("Compress and replace PDF", "Kompres dan ganti PDF"),
             audit = l("Compression audit", "Audit kompresi"),

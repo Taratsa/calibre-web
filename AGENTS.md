@@ -1362,12 +1362,11 @@ Two live search systems (plus the legacy advanced-search form):
 - **PDF compress button in the editor** (2026-12-14): an admin (not the edit role; the compress route uses `require_admin`)
   sees a "Kompres dan ganti PDF" section when the book has a `data` row in PDF. It posts `book=<id>`, the CSRF token and
   `replace=1` to `/admin/pdf-audit/book/compress` (queues `PdfCompress`, redirects to the audit page) after a confirm.
-  **Replace mode writes the library PDF**: the compressed copy is first saved under
-  `<app.db dir>/processed_books/pdf_compression/<id>/<name> - compressed.pdf` with the original beside it
-  (`... - original.pdf`); the compressed file is copied into the book folder and renamed over the source (atomic), then
-  one metadata.db transaction sets `data.uncompressed_size` and `books.last_modified` and marks `metadata_dirtied`, and
-  `scan_pending=1` (as `format_upload` does). A failed metadata update restores the original; the audit page's per-row
-  buttons do NOT send `replace` and stay copy-only. One `pdf_compress` audit row per replace. The library PDF content
+  **Editor replacement is permanent.** A temporary file in the book folder replaces the PDF by atomic rename.
+  A temporary hard link to the original allows rollback if the metadata transaction fails. After commit the link is
+  removed; no new PDF copy is retained. Keep an external backup before compressing. The job updates the format size,
+  modification date and metadata_dirtied, marks the duplicate scan pending and records statistics and a pdf_compress
+  audit entry. Earlier saved copies are not pruned. The library PDF content
   changes, so the OCR cache and full-text chunks for that book still describe the old raster (same pages, re-encoded).
   Tests: `legacy_editor::tests` (button only for admin + PDF, `replace=1`), `pdf_audit::tests::replacing_swaps_…`.
 - **Inactive public route retirement boundary (2026-12-01):** `/register` is disabled by `config_public_reg=0`, `/remote/login`,
@@ -1941,8 +1940,8 @@ Two live search systems (plus the legacy advanced-search form):
   `compress_pdf` refuses and deletes the output when gs fails (stderr tail in the message), the page count changes, or
   the result is not smaller. Measured 2026-12-11: book 349 25.0 -> 18.75 MB (25%) in 103 s, 28395 163.7 -> 135.2 MB
   (17%) in 69 s, 28274 (5,624 p) 163.7 -> 25.6 MB (84%) in 20 min.
-- **The library file is never written.** Output goes to `<app.db dir>/processed_books/pdf_compression/<id>/<name> -
-  compressed.pdf` with `result.json` (`CompressionRecord`), listed on the page ("Compressed copies", newest first)
+- **The audit page stays copy-only.** Output goes to `<app.db dir>/processed_books/pdf_compression/<id>/<name> -
+  compressed.pdf` with `result.json` (`CompressionRecord`), listed on the page ("Compression results", newest first)
   and served by `GET /admin/pdf-audit/compressed/<id>` as an attachment (`private, no-store`). The admin replaces or
   re-adds the format in Calibre. Stored copies are not pruned.
 - Tests: 13 in `pdf_audit::tests` (estimate, threshold, the operator tokenizer, synthetic full-page/monochrome/144 dpi

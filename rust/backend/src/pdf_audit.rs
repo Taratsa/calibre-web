@@ -193,14 +193,14 @@ fn save_report(path: &Path, report: &Report) -> Result<(), String> {
 
 // ------------------------------------------------------------------------------------------------ compression
 
-/// A finished single-book compression. `output` is the compressed copy under `processed_books`; `replaced` says the
-/// library PDF was swapped for it (the original is kept beside the copy as `... - original.pdf`).
+/// Only a retained audit copy has a download path. Older replacements also retained a copy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompressionRecord {
     pub book: i64,
     pub title: String,
     pub source: String,
-    pub output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
     pub before: i64,
     pub after: i64,
     pub pages: i64,
@@ -1353,17 +1353,21 @@ impl Job for PdfCompress {
         let directory = compression_dir(&self.root, book.id);
         std::fs::create_dir_all(&directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
-        let name = crate::filename::library_name(&book.name, 96, true)
-            .unwrap_or_else(|| book.id.to_string());
-        let output = directory.join(format!("{name} - compressed.pdf"));
+        let output = if self.replace {
+            source.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4()))
+        } else {
+            let name = crate::filename::library_name(&book.name, 96, true)
+                .unwrap_or_else(|| book.id.to_string());
+            directory.join(format!("{name} - compressed.pdf"))
+        };
         ctx.message(format!(
             "Compressing book {} ({})",
             book.id,
             megabytes(book.size)
         ));
         let compressed = compress_pdf(&source, &output, &|| ctx.cancelled())?;
-        let backup = if self.replace {
-            let backup = replace_library_pdf(
+        if self.replace {
+            replace_library_pdf(
                 &self.metadata_db,
                 &self.app_db,
                 &source,
@@ -1378,20 +1382,17 @@ impl Job for PdfCompress {
                 "book",
                 Some(&book.id.to_string()),
                 &format!(
-                    "{} -> {} bytes, {} pages; original kept",
+                    "{} -> {} bytes, {} pages; library PDF replaced",
                     compressed.before, compressed.after, compressed.pages
                 ),
                 &self.ip,
             );
-            Some(backup)
-        } else {
-            None
-        };
+        }
         let record = CompressionRecord {
             book: book.id,
             title: book.title.clone(),
             source: source.display().to_string(),
-            output: output.display().to_string(),
+            output: (!self.replace).then(|| output.display().to_string()),
             before: compressed.before,
             after: compressed.after,
             pages: compressed.pages,
@@ -1408,20 +1409,18 @@ impl Job for PdfCompress {
             (compressed.after as f64 - compressed.before as f64) * 100.0
                 / compressed.before.max(1) as f64,
             compressed.pages,
-            backup.map_or_else(
-                || "; the library file is unchanged".to_owned(),
-                |path| format!(
-                    "; the library PDF was replaced (original: {})",
-                    path.display()
-                )
-            )
+            if self.replace {
+                "; the library PDF was replaced"
+            } else {
+                "; the library file is unchanged"
+            }
         ));
         Ok(())
     }
 }
 
-/// Swap the library PDF for the compressed copy. The original is copied beside the compressed output first; a failed
-/// metadata update restores it. `open_library` registers the functions Calibre's triggers call.
+/// Both paths are unique siblings of the library PDF. A hard link keeps the original inode
+/// available for atomic rollback without copying it or reusing a previous job's backup.
 fn replace_library_pdf(
     metadata_db: &Path,
     app_db: &Path,
@@ -1429,35 +1428,28 @@ fn replace_library_pdf(
     compressed: &Path,
     book: i64,
     size: i64,
-) -> Result<PathBuf, String> {
-    let stem = compressed
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("book");
-    let backup = compressed.with_file_name(format!("{stem} - original.pdf"));
-    if !backup.exists() {
-        std::fs::copy(source, &backup)
-            .map_err(|error| format!("cannot keep the original: {error}"))?;
+) -> Result<(), String> {
+    let backup = compressed.with_extension("rollback");
+    if let Err(error) = std::fs::hard_link(source, &backup) {
+        let _ = std::fs::remove_file(compressed);
+        return Err(format!("cannot stage the original for rollback: {error}"));
     }
-    let file = source
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("book.pdf");
-    let temporary = source.with_file_name(format!(".{file}.compressed.tmp"));
-    std::fs::copy(compressed, &temporary)
-        .map_err(|error| format!("cannot stage the compressed PDF: {error}"))?;
-    std::fs::rename(&temporary, source).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("cannot replace the library PDF: {error}")
-    })?;
+    if let Err(error) = std::fs::rename(compressed, source) {
+        let _ = std::fs::remove_file(compressed);
+        let _ = std::fs::remove_file(&backup);
+        return Err(format!("cannot replace the library PDF: {error}"));
+    }
     let update = (|| -> rusqlite::Result<()> {
         let mut conn =
             crate::authors::open_library(metadata_db, Some(crate::bookedit::title_regex(app_db)))?;
         let tx = conn.transaction()?;
-        tx.execute(
+        if tx.execute(
             "UPDATE data SET uncompressed_size = ?2 WHERE book = ?1 AND upper(format) = 'PDF'",
             rusqlite::params![book, size],
-        )?;
+        )? != 1
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
         tx.execute(
             "UPDATE books SET last_modified = ?2 WHERE id = ?1",
             rusqlite::params![book, crate::authors::now_stamp()],
@@ -1469,7 +1461,7 @@ fn replace_library_pdf(
         tx.commit()
     })();
     if let Err(error) = update {
-        if std::fs::copy(&backup, source).is_ok() {
+        if std::fs::rename(&backup, source).is_ok() {
             return Err(format!(
                 "metadata update failed ({error}); the original was restored"
             ));
@@ -1487,7 +1479,10 @@ fn replace_library_pdf(
             [],
         );
     }
-    Ok(backup)
+    if let Err(error) = std::fs::remove_file(&backup) {
+        tracing::warn!(path = %backup.display(), %error, "PDF replaced but original could not be removed");
+    }
+    Ok(())
 }
 
 fn summarize(report: &Report, elapsed_seconds: u64) -> Summary {
@@ -1766,15 +1761,15 @@ async fn compressed(
         .await
         .ok()
         .flatten();
-    let Some(record) = record else {
+    let Some(output) = record.and_then(|record| record.output) else {
         return (StatusCode::NOT_FOUND, "No compressed copy").into_response();
     };
-    let file = match tokio::fs::File::open(&record.output).await {
+    let file = match tokio::fs::File::open(&output).await {
         Ok(file) => file,
         Err(_) => return (StatusCode::NOT_FOUND, "The compressed copy is gone").into_response(),
     };
     let length = file.metadata().await.map(|meta| meta.len()).unwrap_or(0);
-    let name: String = Path::new(&record.output)
+    let name: String = Path::new(&output)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("book-{id}-compressed.pdf"))
@@ -1833,6 +1828,17 @@ fn render_page(
         .and_then(|value| value.trim().parse::<i64>().ok());
     let english = admin.locale.starts_with("en");
     let label = |en: &'static str, id: &'static str| if english { en } else { id };
+    let result = |record: &CompressionRecord| {
+        if record.output.is_some() {
+            format!(
+                "<a href=\"/admin/pdf-audit/compressed/{}\">{}</a>",
+                record.book,
+                label("Download", "Unduh")
+            )
+        } else {
+            label("Library PDF replaced", "PDF perpustakaan diganti").to_owned()
+        }
+    };
     let mut out = String::new();
     out.push_str("<section class=\"plain-section\">");
     out.push_str(&format!(
@@ -1993,14 +1999,14 @@ fn render_page(
                 0.0
             };
             out.push_str(&format!(
-                "<p role=\"status\">{} {}: {} -> {} ({saving:.0}%), {} pages, {}. <a href=\"/admin/pdf-audit/compressed/{book}\">{}</a></p>",
-                label("Compressed copy of book", "Salinan terkompresi buku"),
+                "<p role=\"status\">{} {}: {} -> {} ({saving:.0}%), {} pages, {}. {}</p>",
+                label("Book", "Buku"),
                 book,
                 megabytes(record.before),
                 megabytes(record.after),
                 record.pages,
                 e(&record.at),
-                label("Download", "Unduh")
+                result(record)
             ));
         }
     }
@@ -2106,13 +2112,13 @@ fn render_page(
     if !compressions.is_empty() {
         out.push_str(&format!(
             "<h2>{}</h2><div class=\"plain-table-wrap\"><table><thead><tr><th>ID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
-            label("Compressed copies", "Salinan terkompresi"),
+            label("Compression results", "Hasil kompresi"),
             label("Title", "Judul"),
             label("Before", "Sebelum"),
             label("After", "Sesudah"),
             label("Saved", "Hemat"),
             label("Finished", "Selesai"),
-            label("Copy", "Salinan"),
+            label("Result", "Hasil"),
         ));
         for record in compressions.iter().take(50) {
             let saving = if record.before > 0 {
@@ -2121,13 +2127,13 @@ fn render_page(
                 0.0
             };
             out.push_str(&format!(
-                "<tr><td><a href=\"/admin/book/{0}\">{0}</a></td><td>{1}</td><td>{2}</td><td>{3}</td><td>{saving:.0}%</td><td>{4}</td><td><a href=\"/admin/pdf-audit/compressed/{0}\">{5}</a></td></tr>",
+                "<tr><td><a href=\"/admin/book/{0}\">{0}</a></td><td>{1}</td><td>{2}</td><td>{3}</td><td>{saving:.0}%</td><td>{4}</td><td>{5}</td></tr>",
                 record.book,
                 e(&record.title),
                 megabytes(record.before),
                 megabytes(record.after),
                 e(&record.at),
-                label("Download", "Unduh"),
+                result(record),
             ));
         }
         out.push_str("</tbody></table></div>");
@@ -2141,7 +2147,6 @@ mod tests {
     use super::*;
     use lopdf::Stream;
 
-    // The editor's replace mode swaps the library file and keeps the original beside the compressed copy.
     #[test]
     fn replacing_swaps_the_library_pdf_and_updates_the_data_row() {
         let dir = tempfile::tempdir().unwrap();
@@ -2163,14 +2168,17 @@ mod tests {
         std::fs::create_dir_all(&book_dir).unwrap();
         let source = book_dir.join("T.pdf");
         std::fs::write(&source, b"original-bytes").unwrap();
-        let processed = dir.path().join("processed");
-        std::fs::create_dir_all(&processed).unwrap();
-        let compressed = processed.join("T - compressed.pdf");
+        let compressed = book_dir.join(".compressed.tmp");
         std::fs::write(&compressed, b"smaller").unwrap();
 
-        let backup = replace_library_pdf(&metadata, &app, &source, &compressed, 1, 7).unwrap();
+        assert!(replace_library_pdf(&metadata, &app, &source, &compressed, 2, 7).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"original-bytes");
+        assert_eq!(std::fs::read_dir(&book_dir).unwrap().count(), 1);
+
+        std::fs::write(&compressed, b"smaller").unwrap();
+        replace_library_pdf(&metadata, &app, &source, &compressed, 1, 7).unwrap();
         assert_eq!(std::fs::read(&source).unwrap(), b"smaller");
-        assert_eq!(std::fs::read(&backup).unwrap(), b"original-bytes");
+        assert_eq!(std::fs::read_dir(&book_dir).unwrap().count(), 1);
         let conn = rusqlite::Connection::open(&metadata).unwrap();
         let (size, dirty, modified): (i64, i64, String) = conn
             .query_row(
@@ -2478,18 +2486,26 @@ mod tests {
             book: 5,
             title: "Book".to_owned(),
             source: "/lib/book.pdf".to_owned(),
-            output: "/processed/5/book - compressed.pdf".to_owned(),
+            output: Some("/processed/5/book - compressed.pdf".to_owned()),
             before: 10_000,
             after: 7_000,
             pages: 3,
             at: "2026-12-11T00:00:00+00:00".to_owned(),
-            replaced: true,
+            replaced: false,
         };
         save_compression(&root, &record).unwrap();
         let loaded = load_compression(&root, 5).unwrap();
         assert_eq!(loaded.output, record.output);
         assert_eq!(loaded.after, 7_000);
         assert_eq!(list_compressions(&root).len(), 1);
+        let replacement = CompressionRecord {
+            replaced: true,
+            output: None,
+            ..record
+        };
+        save_compression(&root, &replacement).unwrap();
+        let loaded = load_compression(&root, 5).unwrap();
+        assert!(loaded.replaced && loaded.output.is_none());
         assert_eq!(
             compression_root(Path::new("/config/app.db")),
             Path::new("/config/processed_books/pdf_compression")
