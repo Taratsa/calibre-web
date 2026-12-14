@@ -263,8 +263,16 @@ fn write_keys(app_db: &Path, metadata_db: &Path, ids: Option<&[i64]>) -> Result<
         }
         tx.commit().map_err(|e| e.to_string())?;
     }
+    // `books` is a metadata.db table; app.db's connection has none, so the library's highest id is read there.
+    let max_book_id: i64 = crate::settings::open_read_only(metadata_db)
+        .and_then(|library| {
+            library.query_row("SELECT COALESCE(MAX(id), 0) FROM books", [], |row| {
+                row.get(0)
+            })
+        })
+        .map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    tx.execute("INSERT INTO duplicate_index_cache (id,scan_pending,scan_method_used,criteria_fingerprint,max_book_id) VALUES (1,0,?1,?2,COALESCE((SELECT max(id) FROM books),0)) ON CONFLICT(id) DO UPDATE SET scan_pending=0,scan_method_used=excluded.scan_method_used,criteria_fingerprint=excluded.criteria_fingerprint,max_book_id=excluded.max_book_id", params![method,fp]).map_err(|e| e.to_string())?;
+    tx.execute("INSERT INTO duplicate_index_cache (id,scan_pending,scan_method_used,criteria_fingerprint,max_book_id) VALUES (1,0,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET scan_pending=0,scan_method_used=excluded.scan_method_used,criteria_fingerprint=excluded.criteria_fingerprint,max_book_id=excluded.max_book_id", params![method,fp,max_book_id]).map_err(|e| e.to_string())?;
     crate::authdb::touch_external(&tx).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(books.len())
@@ -355,5 +363,58 @@ mod tests {
             group_hash("The Iliad", "Homer"),
             "c7367878e96208b30d1d8edd59a876c2"
         );
+    }
+
+    fn library(dir: &Path) -> (PathBuf, PathBuf) {
+        let metadata = dir.join("metadata.db");
+        rusqlite::Connection::open(&metadata)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, path TEXT, timestamp TEXT);
+                 CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT);
+                 CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER, author INTEGER);
+                 CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT);
+                 CREATE TABLE books_languages_link (id INTEGER PRIMARY KEY, book INTEGER, lang_code INTEGER);
+                 CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT);
+                 CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INTEGER, series INTEGER);
+                 CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT);
+                 CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);
+                 CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT);
+                 INSERT INTO authors VALUES (1, 'Homer');
+                 INSERT INTO books VALUES (7, 'The Iliad', 'a/7', '2026-01-01'),
+                                          (9, 'The Iliad', 'a/9', '2026-02-01'),
+                                          (12, 'Other', 'a/12', '2026-03-01');
+                 INSERT INTO books_authors_link (book, author) VALUES (7, 1), (9, 1), (12, 1);",
+            )
+            .unwrap();
+        let app = dir.join("app.db");
+        let conn = rusqlite::Connection::open(&app).unwrap();
+        conn.execute_batch(include_str!("../tests/data/app_schema.sql"))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO duplicate_settings (id, detection_enabled) VALUES (1, 1)",
+            [],
+        )
+        .unwrap();
+        (app, metadata)
+    }
+
+    // The scan reads books from metadata.db and writes the index to app.db. Its last step once read `books` through the
+    // app.db connection and failed with "no such table: books" after every key was written, leaving scan_pending set.
+    #[test]
+    fn a_full_scan_finishes_and_records_the_library_high_water_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, metadata) = library(dir.path());
+        assert_eq!(write_keys(&app, &metadata, None), Ok(3));
+        let conn = rusqlite::Connection::open(&app).unwrap();
+        let (pending, max): (i64, i64) = conn
+            .query_row(
+                "SELECT scan_pending, max_book_id FROM duplicate_index_cache WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((pending, max), (0, 12));
+        assert_eq!(groups(&app, &metadata, None).unwrap().len(), 1);
     }
 }
