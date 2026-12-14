@@ -164,17 +164,23 @@ fn render(
     {
         format!(
             "<section class=\"plain-section\"><h2>{heading}</h2><p>{hint}</p>\
-             <form method=\"post\" action=\"/admin/pdf-audit/book/compress\">\
+             <form method=\"post\" action=\"/admin/pdf-audit/book/compress\" \
+             onsubmit=\"return confirm('{confirm}')\">\
              <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"book\" value=\"{id}\">\
+             <input type=\"hidden\" name=\"replace\" value=\"1\">\
              <div class=\"plain-actions\"><button type=\"submit\">{button}</button>\
              <a class=\"button\" href=\"/admin/pdf-audit?book={id}\">{audit}</a></div></form></section>\n",
             heading = l("PDF compression", "Kompresi PDF"),
             hint = l(
-                "Writes a smaller copy to the processed books folder; the PDF in the library is not changed.",
-                "Membuat salinan yang lebih kecil di folder processed books; PDF di perpustakaan tidak diubah."
+                "Compresses the PDF and replaces the copy in the library with it; the original is kept in the processed books folder. Calibre's file size and the book's modification date are updated.",
+                "Memampatkan PDF lalu mengganti berkas di perpustakaan; berkas asli disimpan di folder processed books. Ukuran berkas dan tanggal ubah buku di Calibre ikut diperbarui."
             ),
-            button = l("Compress PDF", "Kompres PDF"),
+            confirm = l(
+                "Replace the PDF in the library with the compressed copy? The original is kept in processed books.",
+                "Ganti PDF di perpustakaan dengan salinan terkompresi? Berkas asli disimpan di processed books."
+            ),
+            button = l("Compress and replace PDF", "Kompres dan ganti PDF"),
             audit = l("Compression audit", "Audit kompresi"),
             csrf = e(&csrf),
             id = id,
@@ -1076,7 +1082,8 @@ mod tests {
             "{page}"
         );
         assert!(page.contains("name=\"book\" value=\"28274\""));
-        assert!(page.contains(">Compress PDF<"));
+        assert!(page.contains("name=\"replace\" value=\"1\""));
+        assert!(page.contains(">Compress and replace PDF<"));
     }
 
     #[test]
