@@ -1,0 +1,68 @@
+import type { APIRoute } from 'astro';
+import { getAllBooks } from '~/data';
+
+const SITE = 'https://pustaka.taratsa.id';
+
+// https://llmstxt.org/ : H1, a blockquote summary, free text, then H2 sections holding link lists. Chrome's Lighthouse
+// "agentic browsing" audit only fails on a server error, so this must always answer 200. Every link below is a route the
+// site serves; keep it in step with robots.txt.ts (Content-Signal) and the discovery links in BaseLayout.astro.
+export const GET: APIRoute = () => {
+  const books = getAllBooks().length.toLocaleString('en-US');
+  const body = `# Pustaka Taratsa
+
+> Non-commercial digital library of rare books, zines and other literature related to Indonesia. About ${books} titles, free to read and download without an account. Mostly Indonesian-language, with some English, Dutch and Javanese; about 40% of titles have no language recorded. Material is collected from publicly accessible sources and intended to be public domain or freely licensed; errors of licence or copyright are corrected on report (see /about/).
+
+Base URL: ${SITE}/
+
+How to use this site:
+
+- Each book has a page at \`/book/<slug>/\`. A numeric \`/book/<id>/\` redirects to it.
+- The files are PDF and EPUB. The stable file URL is \`/files/<id>/pdf\` or \`/files/<id>/epub\`, where \`<id>\` is the book's numeric id.
+- Where text has been extracted, \`/read/<id>/ocr/pdf/\` or \`/read/<id>/ocr/epub/\` serves it as plain HTML. PDF text is OCR and can contain errors, especially in old spelling and damaged scans.
+- Catalogue search covers titles, authors, categories, series and publishers. Full-text search covers the text inside books and the subtitles of videos.
+- Usage: content may be read and cited as reference and used to answer a user's question. It must not be used to train models (\`Content-Signal: ai-train=no, search=yes, ai-input=yes, use=reference\` in /robots.txt).
+
+### Search syntax
+
+In \`/search/?q=\` a quoted phrase matches whole words in order inside one field, \`-word\` and \`-"phrase"\` exclude, and all other words must match. Extra parameters narrow the result: \`title\`, \`author\`, \`publisher\`, \`series\`, \`tag\` (exact prefix), \`lang\` (ISO 639-2, for example \`ind\`, \`eng\`), \`format\` (\`pdf\` or \`epub\`), \`from\` and \`to\` (publication year) and \`sort\` (\`relevance\`, \`newest\`, \`title\`, \`year\`). Only some books have a reliable publication year, so a year filter leaves out the rest.
+
+## Search and browse
+
+- [Catalogue search](${SITE}/search/?q=sukarno): Titles, authors, categories, series and publishers. Replace the \`q\` value.
+- [Full-text search](${SITE}/search/text/?q=reformasi): Passages from inside the books and video subtitles, with the position of each hit in the book.
+- [Authors](${SITE}/author/): Every author, each with their books.
+- [Categories](${SITE}/category/): Subjects and tags.
+- [Series](${SITE}/series/)
+- [Publishers](${SITE}/publisher/)
+- [Languages](${SITE}/language/)
+- [Formats](${SITE}/formats/)
+- [Most downloaded](${SITE}/populer/)
+- [Named entities](${SITE}/entitas/): People, organisations, places, events, laws and years found in the book text by a model. Rough, and not checked against labelled data.
+- [Clippings](${SITE}/kliping/): Transcribed newspaper and newsletter clippings.
+- [Videos](${SITE}/video/): Archive video catalogue with searchable subtitles where captions exist.
+- [Library statistics](${SITE}/data/): Totals and text statistics for the whole collection.
+
+## Machine-readable access
+
+- [OPDS catalogue](${SITE}/opds): OPDS 1.2 (Atom). Send \`Accept: application/opds+json\` for OPDS 2.0. Includes search at \`/opds/search/<query>\`.
+- [OAI-PMH](${SITE}/oai?verb=Identify): Dublin Core records (\`oai_dc\`) for harvesters.
+- [Atom feed](${SITE}/feed.atom): The 50 most recently added books.
+- [RSS feed](${SITE}/rss.xml): The same 50 books.
+- [Sitemap](${SITE}/sitemap.xml)
+- [OpenSearch description](${SITE}/opensearch.xml)
+- [API catalogue](${SITE}/.well-known/api-catalog): OPDS service links.
+- [Agent resource directory](${SITE}/.well-known/ard.json): OPDS and API catalogue discovery.
+
+## About
+
+- [About](${SITE}/about/): Purpose, sources and how to report a copyright or licence error.
+- [Accessibility statement](${SITE}/aksesibilitas/)
+- [robots.txt](${SITE}/robots.txt)
+`;
+  return new Response(body, {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  });
+};

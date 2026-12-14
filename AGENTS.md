@@ -1684,9 +1684,9 @@ Two live search systems (plus the legacy advanced-search form):
   the same change
 
 ### Agent discovery (Link header, WebMCP)
-- The homepage `/` answers with a `Link` header (`api-catalog`, `service-desc`, `service-doc`, `describedby`), set in
-  `frontend/src/middleware.ts`; Astro serves `/`, so the one in Flask's `web.index()` never reaches visitors. Keep the
-  targets in step with the `<link>` tags in `BaseLayout.astro`
+- The homepage `Link` header and `BaseLayout.astro` advertise the API catalogue, `/.well-known/ard.json`,
+  OPDS OpenSearch description and `/llms.txt`. ARD lists the OPDS feed and API linkset. Browser WebMCP tools
+  are not a remote MCP server; do not advertise a server card or skills index without working resources.
 - WebMCP: `frontend/src/scripts/webmcp.ts`, bundled into every page by `BaseLayout.astro`. It registers 5 tools through
   `navigator.modelContext.registerTool()` (`document.modelContext` in the current draft; both are tried):
   `search_catalog`, `search_book_text`, `list_sections`, `navigate`, `get_page_content`. They are client-side only: they

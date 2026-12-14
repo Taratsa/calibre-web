@@ -1,13 +1,12 @@
 import { defineMiddleware } from 'astro:middleware';
 
 const HTML_CACHE_CONTROL = 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400, stale-if-error=604800';
-// RFC 8288 / RFC 9727 s3: agent discovery on the homepage. Same targets as the <link>
-// tags in BaseLayout.astro; the routes are served by Flask (cps/web.py, /.well-known/*).
+// Keep homepage discovery in sync with BaseLayout.astro.
 const HOME_LINK_HEADER = [
   '</.well-known/api-catalog>; rel="api-catalog"',
-  '</opds>; rel="service-desc"',
-  '</.well-known/agent-skills/index.json>; rel="service-doc"',
-  '</.well-known/mcp/server-card.json>; rel="describedby"',
+  '</.well-known/ard.json>; rel="ard"',
+  '</opds/osd>; rel="service-desc"',
+  '</llms.txt>; rel="service-doc describedby"',
 ].join(', ');
 
 // Headers the Rust backend already sets on its own pages. Astro served the public pages without them (audit 2026-12-05):

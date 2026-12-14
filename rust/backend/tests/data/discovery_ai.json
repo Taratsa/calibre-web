@@ -6,32 +6,6 @@
   },
   "entries": [
     {
-      "identifier": "urn:air:taratsa.id:mcp:books",
-      "displayName": "Calibre-Web MCP Server",
-      "type": "application/mcp-server-card+json",
-      "url": "https://pustaka.example/.well-known/mcp/server-card.json",
-      "description": "Model Context Protocol server exposing the Calibre-Web ebook catalog: books, authors, series, and cover images as MCP resources.",
-      "representativeQueries": [
-        "find me a public-domain philosophy book in EPUB",
-        "search the Calibre-Web library by author name",
-        "browse the new arrivals on Pustaka Taratsa",
-        "list all books in a given series"
-      ]
-    },
-    {
-      "identifier": "urn:air:taratsa.id:skill:book-search",
-      "displayName": "Calibre-Web Book Search Skill",
-      "type": "application/ai-skill+md",
-      "url": "https://pustaka.example/.well-known/agent-skills/agent-skills/SKILL.md",
-      "description": "Agent skill describing how to search and browse the Calibre-Web catalog by title, author, series, or keyword.",
-      "representativeQueries": [
-        "find me a public-domain philosophy book in EPUB",
-        "search the Calibre-Web library by author name",
-        "browse the new arrivals on Pustaka Taratsa",
-        "list all books in a given series"
-      ]
-    },
-    {
       "identifier": "urn:air:taratsa.id:opds:catalog",
       "displayName": "Pustaka Taratsa OPDS Catalog",
       "type": "application/atom+xml;profile=opds-catalog",
