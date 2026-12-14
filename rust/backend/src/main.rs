@@ -75,6 +75,27 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend rebuild-duplicates`: the admin "Scan" button's work (`duplicate_index::write_keys`), so a stale
+    // index can be repaired without a browser session. It rewrites duplicate_book_key and the cache row in app.db.
+    if subcommand.as_deref() == Some("rebuild-duplicates") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        match taratsa_backend::duplicate_index::rebuild(&app_db, &settings.metadata_db()) {
+            Ok(count) => println!("duplicate index rebuilt: {count} books"),
+            Err(error) => {
+                eprintln!("duplicate index rebuild failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend init-db`: create or upgrade `app.db` and exit (what the entrypoint ran Flask for).
     if subcommand.as_deref() == Some("init-db") {
         let app_db =

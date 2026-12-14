@@ -277,6 +277,10 @@ fn write_keys(app_db: &Path, metadata_db: &Path, ids: Option<&[i64]>) -> Result<
     tx.commit().map_err(|e| e.to_string())?;
     Ok(books.len())
 }
+/// `write_keys` for the whole library, without a job context: the `rebuild-duplicates` subcommand.
+pub fn rebuild(app_db: &Path, metadata_db: &Path) -> Result<usize, String> {
+    write_keys(app_db, metadata_db, None)
+}
 
 pub struct DuplicateScanJob {
     pub app_db: PathBuf,

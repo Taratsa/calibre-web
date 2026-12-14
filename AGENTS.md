@@ -508,6 +508,12 @@ Two live search systems (plus the legacy advanced-search form):
   folders up under `<app.db dir>/processed_books/duplicate_resolutions/`, and writes one
   `action="duplicate_resolution"` audit row.
 - `/duplicates/invalidate-cache` is CSRF-exempt (internal endpoint).
+- **The scan's last step read `max(id)` from the wrong database until 2026-12-14** (`76e506c07`): `SELECT max(id) FROM books`
+  ran on the app.db connection, so every full scan wrote all keys and then failed with `no such table: books`, leaving
+  `scan_pending=1` and a cache fingerprint that matched no key (so `/api/webhook/check` reported no duplicates). It reads
+  `MAX(id)` from `metadata.db` now. Repair a stale index without a browser with
+  `docker exec calibre-web-automated /usr/local/bin/taratsa_backend rebuild-duplicates` (same `write_keys`, prints the
+  count); test `duplicate_index::tests::a_full_scan_finishes_and_records_the_library_high_water_mark`.
 
 ### EPUB Reader (Readium ts-toolkit)
 - **The readium publication routes are served by Rust for the anonymous visitor since 2026-11-27 ~23:4x WIB**
