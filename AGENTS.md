@@ -239,7 +239,10 @@ docker compose logs -f
   letter filter treats `%` and `_` as characters (`LIKE ... ESCAPE '\'`, `letter_pattern`): before, `/opds/category/letter/_`
   and the `%` feed listed every category (5,297) and `/opds/books/letter/_` returned malformed XML. Tests:
   `a_percent_letter_feed_links_to_pages_a_client_can_follow`, `link_paths_escape_only_what_breaks_a_link_and_round_trip`.
-  Not deployed when this was written.
+  LIVE 2026-12-12 (image `calibre-web:local`; rollback `calibre-web:pre-opds-ocr-20261212`): `/opds/category/letter/%25`
+  lists its 7 categories with `%25` links, `_` lists 7, `A` 358 (12 pages), and the `author` `_` feed lists 3.
+  Still open, not from this change: 41 book titles hold a NUL byte, which XML 1.0 forbids, so `/opds/books/letter/00?offset=270`
+  is not well-formed (the OAI and RSS writers strip such characters; the OPDS Atom writer copies Flask's bytes).
 
 ### OAI-PMH (`/oai`)
 - Rust serves `GET|POST /oai` (and `/oai/`) from `src/oai.rs` with the mandatory `oai_dc` format: Identify,
