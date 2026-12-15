@@ -1369,6 +1369,17 @@ Two live search systems (plus the legacy advanced-search form):
   audit entry. Earlier saved copies are not pruned. The library PDF content
   changes, so the OCR cache and full-text chunks for that book still describe the old raster (same pages, re-encoded).
   Tests: `legacy_editor::tests` (button only for admin + PDF, `replace=1`), `pdf_audit::tests::replacing_swaps_…`.
+- **Minimum gain and the lossy option** (2026-12-15): replace mode refuses a result that saves less than 1 MiB and 5%
+  of the file (`worth_replacing`; the job fails with "gain too small", the original is untouched and the temporary file
+  removed). Book 28549 (157 MB, 132 pages of 4096x5536 JPEG at 90 ppi under a 3278x4430 pt page box) was replaced on
+  2026-12-15 for a 0.11% gain, because the 300 dpi rule only sees ppi, not pixel size. The editor's "Also shrink large
+  page images" checkbox (`lossy=1`) sets Ghostscript's colour/grey resolution from `lossy_ppi()` so the longest colour
+  or grey image lands at ~3000 px (`LOSSY_MAX_EDGE_PX`); with no image above the cap the job fails instead of rewriting.
+  Ghostscript's `-dColorImageResolution` takes INTEGERS: `48.8` is silently ignored and nothing is downsampled (12.47 MB
+  stayed 12.47 MB), so `gs_command` rounds the ppi up. Measured on a 12-page slice of 28549: 12.47 -> 4.95 MB (60%),
+  images 4096x5536 -> 2230x3014, PSNR 41.4 dB at 90 ppi and 41.0 dB at 60 ppi against the original render. That is a
+  pixel-difference metric only: text legibility and OCR were NOT checked on the shrunk file. It re-encodes pixels and
+  the original is deleted afterwards; the audit page's copy-only buttons never send `lossy`.
 - **Inactive public route retirement boundary (2026-12-01):** `/register` is disabled by `config_public_reg=0`, `/remote/login`,
   `/verify/<token>` and `/ajax/verify_token` are disabled by `config_remote_login=0`, and `/kobo/*` is disabled by
   `config_kobo_sync=0`. These are not public-user features and are not ported; Rust answers them explicitly.

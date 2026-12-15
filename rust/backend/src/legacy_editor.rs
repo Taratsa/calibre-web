@@ -169,6 +169,7 @@ fn render(
              <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"book\" value=\"{id}\">\
              <input type=\"hidden\" name=\"replace\" value=\"1\">\
+             <p><label><input type=\"checkbox\" name=\"lossy\" value=\"1\"> {lossy}</label></p>\
              <div class=\"plain-actions\"><button type=\"submit\">{button}</button>\
              <a class=\"button\" href=\"/admin/pdf-audit?book={id}\">{audit}</a></div></form></section>\n",
             heading = l("PDF compression", "Kompresi PDF"),
@@ -179,6 +180,10 @@ fn render(
             confirm = l(
                 "Replace the library PDF and permanently delete the original?",
                 "Ganti PDF di perpustakaan dan hapus berkas asli secara permanen?"
+            ),
+            lossy = l(
+                "Also shrink large page images (long edge 3000 px). Re-encodes pixels: text edges get softer. Use for oversized scans.",
+                "Perkecil juga gambar halaman besar (sisi panjang 3000 px). Piksel dikodekan ulang: tepi teks lebih lembut. Untuk pindaian berukuran besar."
             ),
             button = l("Compress and replace PDF", "Kompres dan ganti PDF"),
             audit = l("Compression audit", "Audit kompresi"),

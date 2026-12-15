@@ -252,7 +252,7 @@ pub fn list_compressions(root: &Path) -> Vec<CompressionRecord> {
 
 /// The Ghostscript pass: colour and grey images above 300 dpi are downsampled, 1-bit scans (CCITT/JBIG2) are left
 /// alone because the audit never counts them as savings. `-dDetectDuplicateImages` (default) keeps shared images once.
-pub fn gs_command(program: &str, source: &Path, output: &Path) -> Command {
+pub fn gs_command(program: &str, source: &Path, output: &Path, ppi: f64) -> Command {
     let mut command = Command::new(program);
     command
         .args([
@@ -265,14 +265,16 @@ pub fn gs_command(program: &str, source: &Path, output: &Path) -> Command {
             "-dAutoRotatePages=/None",
             "-dDownsampleColorImages=true",
             "-dColorImageDownsampleType=/Bicubic",
-            "-dColorImageResolution=300",
             "-dColorImageDownsampleThreshold=1.0",
             "-dDownsampleGrayImages=true",
             "-dGrayImageDownsampleType=/Bicubic",
-            "-dGrayImageResolution=300",
             "-dGrayImageDownsampleThreshold=1.0",
             "-dDownsampleMonoImages=false",
         ])
+        // Ghostscript's -d switches take integers: "-dColorImageResolution=48.8" is ignored and nothing is
+        // downsampled (measured on book 28549). Round up so the long edge stays at or above the cap.
+        .arg(format!("-dColorImageResolution={}", ppi.ceil() as i64))
+        .arg(format!("-dGrayImageResolution={}", ppi.ceil() as i64))
         .arg(format!("-sOutputFile={}", output.display()))
         .arg(source);
     command
@@ -298,9 +300,10 @@ fn tail_of(path: &Path, limit: usize) -> String {
 pub fn compress_pdf(
     source: &Path,
     output: &Path,
+    ppi: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Compressed, String> {
-    compress_with("gs", source, output, cancelled)
+    compress_with("gs", source, output, ppi, cancelled)
 }
 
 /// [`compress_pdf`] with an explicit program, so a test can stand a script in for Ghostscript.
@@ -308,6 +311,7 @@ fn compress_with(
     program: &str,
     source: &Path,
     output: &Path,
+    ppi: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Compressed, String> {
     let before = std::fs::metadata(source)
@@ -323,7 +327,7 @@ fn compress_with(
     let log_path = output.with_extension("gs.log");
     let log = std::fs::File::create(&log_path)
         .map_err(|error| format!("cannot write {}: {error}", log_path.display()))?;
-    let mut child = gs_command(program, source, output)
+    let mut child = gs_command(program, source, output, ppi)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log))
@@ -542,6 +546,43 @@ pub fn analyse_document(document: &Document) -> Facts {
         }
     }
     facts
+}
+
+/// The longest image edge the optional lossy pass keeps. Measured on book 28549 (4096x5536 JPEG pages): 3004 px
+/// cut 37% of a 12-page sample at 42.7 dB PSNR against the original, 2048 px cut 64% at 41.3 dB.
+pub const LOSSY_MAX_EDGE_PX: f64 = 3000.0;
+
+/// The ppi that brings the largest colour/grey image down to [`LOSSY_MAX_EDGE_PX`] on its long edge, from its
+/// resolution against the page box (exact for a full-page scan). Ghostscript applies one ppi to every image, so the
+/// biggest image decides. `None` when nothing is above the cap, so the pass would change no pixels.
+pub fn lossy_ppi(document: &Document) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    for (_, page_id) in document.get_pages() {
+        let (Some((width, height)), Some(resources)) = (
+            media_box(document, page_id),
+            page_resources(document, page_id),
+        ) else {
+            continue;
+        };
+        let (width, height) = if rotation(document, page_id) % 180 == 90 {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let mut ids = Vec::new();
+        collect_images(document, resources, &mut HashSet::new(), &mut ids, 0);
+        for id in ids {
+            let Some(image) = image_facts(document, id).filter(|image| !image.mono) else {
+                continue;
+            };
+            let long_edge = image.width.max(image.height) as f64;
+            let dpi = (image.width as f64 * 72.0 / width).max(image.height as f64 * 72.0 / height);
+            if long_edge > LOSSY_MAX_EDGE_PX && best.is_none_or(|(edge, _)| long_edge > edge) {
+                best = Some((long_edge, dpi));
+            }
+        }
+    }
+    best.map(|(edge, dpi)| (dpi * LOSSY_MAX_EDGE_PX / edge).max(36.0))
 }
 
 /// Walk the page's content operators, tracking `cm`/`q`/`Q` and resolving `Do` to image and form XObjects.
@@ -1313,6 +1354,18 @@ pub struct PdfCompress {
     pub user_id: i64,
     pub ip: String,
     pub replace: bool,
+    /// Cap the long image edge at [`LOSSY_MAX_EDGE_PX`] (re-encodes pixels; off by default).
+    pub lossy: bool,
+}
+
+/// A replacement must save at least [`MIN_SAVING_BYTES`] and this share of the file; the 0.11% result on book 28549
+/// replaced a library file for nothing.
+const MIN_SAVING_PERCENT: i64 = 5;
+
+fn worth_replacing(before: i64, after: i64) -> bool {
+    let saved = before - after;
+    saved >= MIN_SAVING_BYTES
+        && i128::from(saved) * 100 >= i128::from(before.max(1)) * i128::from(MIN_SAVING_PERCENT)
 }
 
 impl PdfCompress {
@@ -1322,6 +1375,7 @@ impl PdfCompress {
         book: i64,
         actor: (i64, String),
         replace: bool,
+        lossy: bool,
     ) -> Self {
         Self {
             book,
@@ -1332,6 +1386,7 @@ impl PdfCompress {
             user_id: actor.0,
             ip: actor.1,
             replace,
+            lossy,
         }
     }
 }
@@ -1365,7 +1420,26 @@ impl Job for PdfCompress {
             book.id,
             megabytes(book.size)
         ));
-        let compressed = compress_pdf(&source, &output, &|| ctx.cancelled())?;
+        let ppi = if self.lossy {
+            let document = Document::load(&source)
+                .map_err(|error| format!("cannot parse {}: {error}", source.display()))?;
+            lossy_ppi(&document).ok_or_else(|| {
+                format!("no image is longer than {LOSSY_MAX_EDGE_PX:.0} px; a lossy pass would change nothing")
+            })?
+        } else {
+            TARGET_DPI
+        };
+        let compressed = compress_pdf(&source, &output, ppi, &|| ctx.cancelled())?;
+        if self.replace && !worth_replacing(compressed.before, compressed.after) {
+            let _ = std::fs::remove_file(&output);
+            return Err(format!(
+                "gain too small to replace the library PDF: {} -> {} (needs at least {} and {}%); the original is unchanged",
+                megabytes(compressed.before),
+                megabytes(compressed.after),
+                megabytes(MIN_SAVING_BYTES),
+                MIN_SAVING_PERCENT
+            ));
+        }
         if self.replace {
             replace_library_pdf(
                 &self.metadata_db,
@@ -1382,8 +1456,15 @@ impl Job for PdfCompress {
                 "book",
                 Some(&book.id.to_string()),
                 &format!(
-                    "{} -> {} bytes, {} pages; library PDF replaced",
-                    compressed.before, compressed.after, compressed.pages
+                    "{} -> {} bytes, {} pages; library PDF replaced{}",
+                    compressed.before,
+                    compressed.after,
+                    compressed.pages,
+                    if self.lossy {
+                        " (lossy, long edge capped)"
+                    } else {
+                        ""
+                    }
                 ),
                 &self.ip,
             );
@@ -1618,7 +1699,7 @@ async fn book_form(
     headers: &HeaderMap,
     body: &Bytes,
     path: &str,
-) -> Result<(crate::admin::Admin, i64, bool), Response> {
+) -> Result<(crate::admin::Admin, i64, bool, bool), Response> {
     let admin = match require_admin(state, headers, path, FORBIDDEN).await {
         Ok(admin) => admin,
         Err(response) => return Err(*response),
@@ -1634,16 +1715,15 @@ async fn book_form(
     if !csrf_ok(state, headers, &form, &admin.secret, now()).await {
         return Err(redirect("/admin/pdf-audit?csrf=1", None));
     }
-    let replace = form
-        .iter()
-        .any(|(key, value)| key == "replace" && value == "1");
+    let flag = |name: &str| form.iter().any(|(key, value)| key == name && value == "1");
+    let (replace, lossy) = (flag("replace"), flag("lossy"));
     match form
         .iter()
         .rev()
         .find(|(key, _)| key == "book")
         .and_then(|(_, value)| value.trim().parse::<i64>().ok())
     {
-        Some(id) => Ok((admin, id, replace)),
+        Some(id) => Ok((admin, id, replace, lossy)),
         None => Err(redirect(
             &format!(
                 "/admin/pdf-audit?error={}",
@@ -1676,10 +1756,11 @@ async fn book_audit(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (_, id, _) = match book_form(&state, &headers, &body, "/admin/pdf-audit/book/audit").await {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
+    let (_, id, _, _) =
+        match book_form(&state, &headers, &body, "/admin/pdf-audit/book/audit").await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(_) => return redirect("/admin/pdf-audit?error=settings", None),
@@ -1711,7 +1792,7 @@ async fn book_compress(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (admin, id, replace) =
+    let (admin, id, replace, lossy) =
         match book_form(&state, &headers, &body, "/admin/pdf-audit/book/compress").await {
             Ok(value) => value,
             Err(response) => return response,
@@ -1734,6 +1815,7 @@ async fn book_compress(
         id,
         (admin.id, request_ip(&headers)),
         replace,
+        lossy,
     );
     state.queue().add(Some(&admin.name), job, false);
     redirect(&format!("/admin/pdf-audit?book={id}&compressing=1"), None)
@@ -2459,7 +2541,7 @@ mod tests {
 
     #[test]
     fn the_ghostscript_command_downsamples_colour_and_grey_only() {
-        let command = gs_command("gs", Path::new("/in.pdf"), Path::new("/out x.pdf"));
+        let command = gs_command("gs", Path::new("/in.pdf"), Path::new("/out x.pdf"), 300.0);
         let args: Vec<String> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -2475,6 +2557,28 @@ mod tests {
             assert!(args.iter().any(|arg| arg == expected), "{expected}");
         }
         assert_eq!(args.last().map(String::as_str), Some("/in.pdf"));
+    }
+
+    #[test]
+    fn a_replacement_must_save_five_percent_and_a_mebibyte() {
+        // Book 28549: 157,023,418 -> 156,844,130 bytes (0.11%) replaced a library file for nothing.
+        assert!(!worth_replacing(157_023_418, 156_844_130));
+        // 4% of a 100 MB file is above 1 MiB but below the share.
+        assert!(!worth_replacing(100_000_000, 96_000_000));
+        // 50% of a 1.5 MiB file is above the share but below 1 MiB.
+        assert!(!worth_replacing(1_500_000, 750_000 + 600_000));
+        assert!(worth_replacing(100_000_000, 95_000_000));
+        assert!(!worth_replacing(100_000_000, 100_000_000));
+    }
+
+    #[test]
+    fn the_lossy_ppi_brings_the_longest_edge_to_the_cap_and_ignores_small_images() {
+        // 4096x5536 px on a Letter page: 503 ppi, long edge 5536 px, so 503 * 3000 / 5536 = 273 ppi.
+        let big = lossy_ppi(&document_with(4096, 5536, vec![0u8; 1000]));
+        let expected = (5536.0 * 72.0 / 792.0) * LOSSY_MAX_EDGE_PX / 5536.0;
+        assert!((big.unwrap() - expected).abs() < 0.01, "{big:?}");
+        // Long edge under the cap: nothing to do.
+        assert!(lossy_ppi(&document_with(2000, 2500, vec![0u8; 1000])).is_none());
     }
 
     #[test]
@@ -2531,8 +2635,10 @@ mod tests {
             .save(&source)
             .unwrap();
         let output = directory.path().join("out/compressed.pdf");
-        let error =
-            compress_with(program.to_str().unwrap(), &source, &output, &|| false).unwrap_err();
+        let error = compress_with(program.to_str().unwrap(), &source, &output, 300.0, &|| {
+            false
+        })
+        .unwrap_err();
         assert!(error.contains("ghostscript failed"), "{error}");
         assert!(error.contains("boom"), "{error}");
         assert!(!output.exists());
@@ -2549,8 +2655,10 @@ mod tests {
             .save(&source)
             .unwrap();
         let output = directory.path().join("out/compressed.pdf");
-        let error =
-            compress_with(program.to_str().unwrap(), &source, &output, &|| false).unwrap_err();
+        let error = compress_with(program.to_str().unwrap(), &source, &output, 300.0, &|| {
+            false
+        })
+        .unwrap_err();
         assert!(error.contains("did not verify"), "{error}");
         assert!(!output.exists());
     }
@@ -2563,8 +2671,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("compressed.pdf");
         let started = Instant::now();
-        let compressed =
-            compress_pdf(Path::new(&source), &output, &|| false).expect("the sample compresses");
+        let ppi = if std::env::var("PDF_COMPRESS_LOSSY").is_ok_and(|value| value == "1") {
+            lossy_ppi(&Document::load(&source).unwrap()).expect("an image above the cap")
+        } else {
+            TARGET_DPI
+        };
+        println!("ppi={ppi:.1}");
+        let compressed = compress_pdf(Path::new(&source), &output, ppi, &|| false)
+            .expect("the sample compresses");
         assert!(compressed.pages > 0);
         assert!(compressed.after < compressed.before);
         println!(
