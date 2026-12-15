@@ -148,8 +148,18 @@ struct Shared {
     records: Mutex<Vec<Record>>,
     next: AtomicU64,
     database: Option<PathBuf>,
-    persistence_failed: AtomicBool,
     persistence: Mutex<()>,
+}
+
+/// A writer can hold `app.db` for seconds (a duplicate scan chunk, a bulk write) and SQLite's default 5 s wait gave up:
+/// the old code then switched history off for the rest of the process, so later tasks vanished after a restart.
+const PERSIST_ATTEMPTS: u32 = 3;
+const PERSIST_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn open_history(path: &Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(PERSIST_BUSY_TIMEOUT)?;
+    Ok(db)
 }
 
 impl Shared {
@@ -174,22 +184,36 @@ impl Shared {
         // Serialize snapshot creation and writes, so a later cancellation/completion cannot be overwritten
         // by an older snapshot. The task-list lock is released before any SQLite operations.
         let _guard = self.persistence.lock().expect("task persistence lock");
-        if self.persistence_failed.load(Ordering::SeqCst) {
+        let Some(view) = self.with(num, |record| record.view.clone()) else {
             return;
-        }
-        let view = self.with(num, |record| record.view.clone());
-        if let Some(view) = view {
-            let result = if view.hidden {
-                Connection::open(path).and_then(|db| {
+        };
+        // A failed write is retried and never disables later ones: every write is a full-row upsert, so the next
+        // persist of this task repairs a miss.
+        let mut result = Ok(());
+        for attempt in 0..PERSIST_ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            result = if view.hidden {
+                open_history(path).and_then(|db| {
                     db.execute("DELETE FROM task_history WHERE id = ?1", [view.num as i64])
                         .map(|_| ())
                 })
             } else {
                 save_view(path, &view)
             };
-            if let Err(error) = result {
-                tracing::error!(%error, task = num, "could not persist task history");
+            if result.is_ok() {
+                break;
             }
+        }
+        match result {
+            Err(error) => {
+                tracing::error!(%error, task = num, name = %view.name, "could not persist task history");
+            }
+            Ok(()) if view.hidden && view.stat.dead() => {
+                tracing::info!(task = num, name = %view.name, "hidden task finished; no history row kept");
+            }
+            Ok(()) => {}
         }
     }
 
@@ -197,7 +221,8 @@ impl Shared {
         let _guard = self.persistence.lock().expect("task persistence lock");
         let num = self.next.fetch_add(1, Ordering::SeqCst);
         if let Some(path) = &self.database {
-            let result = Connection::open(path).and_then(|db| {
+            // Only a hint: start-up takes max(next_id, max(id) + 1), so a missed write cannot reuse an ID.
+            let result = open_history(path).and_then(|db| {
                 db.execute(
                     "UPDATE task_history_sequence SET next_id = ?1 WHERE id = 1",
                     [(num + 1) as i64],
@@ -205,7 +230,6 @@ impl Shared {
             });
             if let Err(error) = result {
                 tracing::error!(%error, "could not reserve task ID");
-                self.persistence_failed.store(true, Ordering::SeqCst);
             }
         }
         num
@@ -274,7 +298,7 @@ fn init_history(path: &Path) -> rusqlite::Result<(Vec<Record>, u64)> {
 }
 
 fn save_view(path: &Path, view: &TaskView) -> rusqlite::Result<()> {
-    let db = Connection::open(path)?;
+    let db = open_history(path)?;
     db.execute("INSERT INTO task_history (id, user, name, message, status, progress, error, added, started, ended, scheduled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(id) DO UPDATE SET user=excluded.user, name=excluded.name, message=excluded.message, status=excluded.status, progress=excluded.progress, error=excluded.error, added=excluded.added, started=excluded.started, ended=excluded.ended, scheduled=excluded.scheduled", params![view.num as i64, view.user, view.name, view.message, view.stat as i64, view.progress, view.error, view.added.to_rfc3339(), view.started.map(|v| v.to_rfc3339()), view.ended.map(|v| v.to_rfc3339()), view.scheduled])?;
     Ok(())
 }
@@ -324,7 +348,6 @@ impl Queue {
             records: Mutex::new(records),
             next: AtomicU64::new(next),
             database,
-            persistence_failed: AtomicBool::new(false),
             persistence: Mutex::new(()),
         });
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -942,6 +965,29 @@ mod tests {
         let next = restarted.track(None, "next");
         assert_eq!(next.num, 3);
         next.finish(Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_id_reservation_does_not_switch_history_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let queue = Queue::start_persistent(path.clone());
+        let db = Connection::open(&path).unwrap();
+        // The reservation write fails (the old code then dropped every later save for the life of the process).
+        db.execute_batch("ALTER TABLE task_history_sequence RENAME TO moved")
+            .unwrap();
+        let tracker = queue.track(Some("alice"), "import");
+        db.execute_batch("ALTER TABLE moved RENAME TO task_history_sequence")
+            .unwrap();
+        tracker.finish(Ok(()));
+        let stored: (i64, i64) = db
+            .query_row(
+                "SELECT id, status FROM task_history WHERE name = 'import'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, (1, Stat::Success as i64));
     }
 
     #[tokio::test]

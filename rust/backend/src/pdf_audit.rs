@@ -1922,11 +1922,14 @@ fn render_page(
         }
     };
     let mut out = String::new();
+    // The measuring tools (dry run, summary) go last, inside a closed <details>: changing files comes first.
+    let mut audit = String::new();
     out.push_str("<section class=\"plain-section\">");
     out.push_str(&format!(
         "<h1 class=\"plain-title\">{}</h1>",
-        label("PDF Compression Audit", "Audit Kompresi PDF")
+        label("Compress PDFs", "Kompres PDF")
     ));
+    let description_start = out.len();
     out.push_str(&format!(
         "<p>{}</p>",
         label(
@@ -1942,6 +1945,7 @@ fn render_page(
              gambar yang lebih kecil dari halaman."
         )
     ));
+    audit.push_str(&out.split_off(description_start));
     if queued {
         out.push_str(&format!(
             "<p role=\"status\">{}</p>",
@@ -1981,6 +1985,7 @@ fn render_page(
             label("An audit is running.", "Audit sedang berjalan.")
         ));
     }
+    let run_start = out.len();
     let limit_value = report.map_or(DEFAULT_LIMIT, |report| report.limit.max(0) as usize);
     out.push_str("<form method=\"post\" action=\"/admin/pdf-audit/run\">");
     out.push_str(&format!(
@@ -1999,34 +2004,51 @@ fn render_page(
         if running { " disabled" } else { "" },
         label("Run dry run", "Jalankan uji coba")
     ));
-    out.push_str(&format!("<h2>{}</h2>", label("One book", "Satu buku")));
-    out.push_str("<form method=\"post\" action=\"/admin/pdf-audit/book/audit\">");
+    audit.push_str(&out.split_off(run_start));
+    // The main action: compress one book and, by default, replace the library file (the original is deleted).
+    out.push_str(&format!(
+        "<h2 id=\"compress\">{}</h2>",
+        label("Compress a book", "Kompres satu buku")
+    ));
+    out.push_str("<form method=\"post\" action=\"/admin/pdf-audit/book/compress\">");
     out.push_str(&format!(
         "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">",
         e(csrf)
     ));
     out.push_str(&format!(
-        "<label>{} <input type=\"number\" name=\"book\" min=\"1\" required value=\"{}\"></label> ",
+        "<p><label>{} <input type=\"number\" name=\"book\" min=\"1\" required value=\"{}\"></label></p>",
         label("Book ID", "ID buku"),
         book.map_or_else(String::new, |book| book.to_string())
     ));
     out.push_str(&format!(
-        "<button type=\"submit\">{}</button>",
-        label("Audit this book", "Audit buku ini")
+        "<p><label><input type=\"checkbox\" name=\"lossy\" value=\"1\"> {}</label></p>",
+        label(
+            "Also shrink large page images (long edge 3000 px). Use it when the normal pass finds nothing, for \
+             example an oversized scan. Pixels are re-encoded: text edges get softer.",
+            "Perkecil juga gambar halaman besar (sisi panjang 3000 px). Pakai bila proses biasa tidak \
+             menghemat apa pun, misalnya pindaian berukuran besar. Piksel dikodekan ulang: tepi teks lebih lembut."
+        )
     ));
     out.push_str(&format!(
-        "<button type=\"submit\" formaction=\"/admin/pdf-audit/book/compress\">{}</button></form>",
-        label("Compress this book", "Kompres buku ini")
+        "<div class=\"plain-actions\"><button type=\"submit\" name=\"replace\" value=\"1\" \
+         onclick=\"return confirm('{}')\">{}</button>\
+         <button type=\"submit\">{}</button></div></form>",
+        label(
+            "Replace the library PDF and permanently delete the original?",
+            "Ganti PDF di perpustakaan dan hapus berkas asli secara permanen?"
+        ),
+        label("Compress and replace PDF", "Kompres dan ganti PDF"),
+        label("Make a copy only", "Hanya buat salinan"),
     ));
     out.push_str(&format!(
         "<p class=\"plain-muted\">{}</p>",
         label(
-            "Compression runs Ghostscript on a copy: colour and grey images above 300 dpi are downsampled, \
-             1-bit scans are left alone. The library file is never written; download the result below and \
-             replace or re-add the format in Calibre.",
-            "Kompresi menjalankan Ghostscript pada salinan: gambar warna dan abu di atas 300 dpi diperkecil, \
-             pindai 1-bit dibiarkan. Berkas pustaka tidak pernah ditulis; unduh hasilnya di bawah lalu ganti \
-             atau tambahkan ulang formatnya di Calibre."
+            "Replace changes the file in the library: the original is deleted after the new one is saved, and \
+             nothing is replaced unless it saves at least 1 MB and 5%. A copy leaves the library alone and \
+             appears in the results below to download. Keep an external backup first.",
+            "Ganti mengubah berkas di perpustakaan: berkas asli dihapus setelah yang baru tersimpan, dan tidak \
+             ada yang diganti kecuali hemat minimal 1 MB dan 5%. Salinan tidak menyentuh perpustakaan dan \
+             muncul di hasil di bawah untuk diunduh. Simpan cadangan di luar terlebih dahulu."
         )
     ));
     if let Some(book) = book {
@@ -2069,8 +2091,8 @@ fn render_page(
             None => out.push_str(&format!(
                 "<p>{}</p>",
                 label(
-                    "No audit entry for this book yet: run “Audit this book”.",
-                    "Belum ada entri audit untuk buku ini: jalankan “Audit buku ini”."
+                    "No audit entry for this book yet: open “Library audit” below and run “Audit this book”.",
+                    "Belum ada entri audit untuk buku ini: buka “Audit pustaka” di bawah lalu jalankan “Audit buku ini”."
                 )
             )),
         }
@@ -2092,13 +2114,30 @@ fn render_page(
             ));
         }
     }
+    let mut candidates_html = String::new();
+    audit.push_str(&format!(
+        "<h2>{}</h2>",
+        label("Audit one book", "Audit satu buku")
+    ));
+    audit.push_str("<form method=\"post\" action=\"/admin/pdf-audit/book/audit\">");
+    audit.push_str(&format!(
+        "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">",
+        e(csrf)
+    ));
+    audit.push_str(&format!(
+        "<label>{} <input type=\"number\" name=\"book\" min=\"1\" required value=\"{}\"></label> <button type=\"submit\">{}</button></form>",
+        label("Book ID", "ID buku"),
+        book.map_or_else(String::new, |book| book.to_string()),
+        label("Audit this book", "Audit buku ini")
+    ));
     match report {
-        None => out.push_str(&format!(
+        None => audit.push_str(&format!(
             "<p>{}</p>",
             label("No audit has run yet.", "Belum ada audit yang dijalankan.")
         )),
         Some(report) => {
             let s = &report.summary;
+            let summary_start = out.len();
             out.push_str("<h2>");
             out.push_str(label("Summary", "Ringkasan"));
             out.push_str("</h2><table><tbody>");
@@ -2157,6 +2196,8 @@ fn render_page(
                 ));
             }
             out.push_str("</tbody></table>");
+            audit.push_str(&out.split_off(summary_start));
+            let candidates_start = out.len();
             let mut candidates: Vec<(&String, &BookAudit)> = report
                 .books
                 .iter()
@@ -2172,23 +2213,22 @@ fn render_page(
                     label("Projected", "Proyeksi"),
                     label("High-resolution bytes", "Bita resolusi tinggi"),
                     label("Images", "Gambar"),
-                    label("Actions", "Tindakan"),
+                    label("Compress", "Kompres"),
                 ));
                 for (id, entry) in candidates.into_iter().take(100) {
                     out.push_str(&format!(
-                        "<tr><td><a href=\"/admin/book/{id}\">{id}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/admin/pdf-audit/book/audit\"><input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\"><input type=\"hidden\" name=\"book\" value=\"{id}\"><button type=\"submit\">{audit}</button></form><form method=\"post\" action=\"/admin/pdf-audit/book/compress\"><input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\"><input type=\"hidden\" name=\"book\" value=\"{id}\"><button type=\"submit\">{compress}</button></form></td></tr>",
+                        "<tr><td><a href=\"/admin/book/{id}\">{id}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><a class=\"button\" href=\"/admin/pdf-audit?book={id}#compress\">{compress}</a></td></tr>",
                         e(&entry.title),
                         megabytes(entry.size),
                         megabytes(entry.estimate),
                         megabytes(entry.hi_res_bytes),
                         entry.images,
-                        audit = label("Audit", "Audit"),
-                        compress = label("Compress", "Kompres"),
-                        csrf = e(csrf),
+                        compress = label("Compress…", "Kompres…"),
                     ));
                 }
                 out.push_str("</tbody></table></div>");
             }
+            candidates_html = out.split_off(candidates_start);
         }
     }
     if !compressions.is_empty() {
@@ -2220,7 +2260,17 @@ fn render_page(
         }
         out.push_str("</tbody></table></div>");
     }
-    out.push_str("</section>");
+    out.push_str(&candidates_html);
+    out.push_str(&format!(
+        "<details{}><summary>{}</summary>",
+        if running || queued { " open" } else { "" },
+        label(
+            "Library audit (measures only, changes nothing)",
+            "Audit pustaka (hanya mengukur, tidak mengubah apa pun)"
+        )
+    ));
+    out.push_str(&audit);
+    out.push_str("</details></section>");
     out
 }
 
@@ -2557,6 +2607,39 @@ mod tests {
             assert!(args.iter().any(|arg| arg == expected), "{expected}");
         }
         assert_eq!(args.last().map(String::as_str), Some("/in.pdf"));
+    }
+
+    #[test]
+    fn the_page_leads_with_changing_files_and_keeps_the_audit_behind_a_fold() {
+        let admin = crate::admin::Admin {
+            settings: crate::settings::Settings::default(),
+            id: 1,
+            name: "adminzxc".to_owned(),
+            secret: b"0123456789abcdef0123456789abcdef".to_vec(),
+            locale: "en",
+        };
+        let query = std::collections::HashMap::from([("book".to_owned(), "28433".to_owned())]);
+        let page = render_page(&admin, "token", None, false, &[], &query);
+        let replace = page
+            .find("name=\"replace\" value=\"1\"")
+            .expect("replace button");
+        let fold = page.find("<details").expect("audit fold");
+        let dry_run = page.find("/admin/pdf-audit/run").expect("dry run form");
+        let audit_one = page
+            .find("/admin/pdf-audit/book/audit")
+            .expect("audit form");
+        assert!(
+            replace < fold,
+            "the compress form comes before the audit fold"
+        );
+        assert!(
+            fold < dry_run && fold < audit_one,
+            "measuring tools sit inside the fold"
+        );
+        assert!(page.contains("name=\"lossy\" value=\"1\""));
+        assert!(page.contains("value=\"28433\""));
+        assert!(page.contains("Make a copy only"));
+        assert!(!page.contains("The library file is never written"));
     }
 
     #[test]

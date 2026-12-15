@@ -418,8 +418,12 @@ Two live search systems (plus the legacy advanced-search form):
   create, start and finish, so the list survives a restart. A task that was waiting or running at a restart is marked
   failed with "Interrupted by backend restart" and is NEVER re-run. Hidden (`forget_when_done`) tasks are deleted.
   There is NO retention limit: every row loads into memory at start-up and renders on `/tasks`, so the list grows
-  without bound. Add paging or a cap when it gets long. If the history cannot be loaded or an ID cannot be reserved,
-  the queue falls back to memory only (logged)
+  without bound. Add paging or a cap when it gets long. If the history cannot be loaded at start-up the queue runs in
+  memory only (logged). A failed write no longer switches saving off (2026-12-15): `jobs::persist` waits up to 30 s for
+  the app.db write lock and retries 3 times; until then ONE failed ID reservation silently dropped every later row for
+  the life of the process (found as ID gaps 45-48 and tasks 43/44 stuck as running). A hidden task that finishes
+  logs "hidden task finished; no history row kept" at `info`, the usual reason a thumbnail pass has no row. Test:
+  `jobs::tests::a_failed_id_reservation_does_not_switch_history_off`
 
 ## Static Files
 - `rust/backend/assets/static/` — served by the Rust backend (`/static/*`, `static_files.rs`); changes need an image
@@ -1379,7 +1383,7 @@ Two live search systems (plus the legacy advanced-search form):
   stayed 12.47 MB), so `gs_command` rounds the ppi up. Measured on a 12-page slice of 28549: 12.47 -> 4.95 MB (60%),
   images 4096x5536 -> 2230x3014, PSNR 41.4 dB at 90 ppi and 41.0 dB at 60 ppi against the original render. That is a
   pixel-difference metric only: text legibility and OCR were NOT checked on the shrunk file. It re-encodes pixels and
-  the original is deleted afterwards; the audit page's copy-only buttons never send `lossy`.
+  the original is deleted afterwards.
 - **Inactive public route retirement boundary (2026-12-01):** `/register` is disabled by `config_public_reg=0`, `/remote/login`,
   `/verify/<token>` and `/ajax/verify_token` are disabled by `config_remote_login=0`, and `/kobo/*` is disabled by
   `config_kobo_sync=0`. These are not public-user features and are not ported; Rust answers them explicitly.
@@ -1951,10 +1955,15 @@ Two live search systems (plus the legacy advanced-search form):
   `compress_pdf` refuses and deletes the output when gs fails (stderr tail in the message), the page count changes, or
   the result is not smaller. Measured 2026-12-11: book 349 25.0 -> 18.75 MB (25%) in 103 s, 28395 163.7 -> 135.2 MB
   (17%) in 69 s, 28274 (5,624 p) 163.7 -> 25.6 MB (84%) in 20 min.
-- **The audit page stays copy-only.** Output goes to `<app.db dir>/processed_books/pdf_compression/<id>/<name> -
-  compressed.pdf` with `result.json` (`CompressionRecord`), listed on the page ("Compression results", newest first)
-  and served by `GET /admin/pdf-audit/compressed/<id>` as an attachment (`private, no-store`). The admin replaces or
-  re-adds the format in Calibre. Stored copies are not pruned.
+- **`/admin/pdf-audit` leads with changing files** (2026-12-15). The page opens with "Compress a book": a book ID, the
+  "Also shrink large page images" checkbox (`lossy=1`) and two buttons, **Compress and replace PDF** (`replace=1`, after
+  a confirm) and **Make a copy only**. The result list ("Compression results") and the candidate table follow; a
+  candidate's "Compress…" link goes to `/admin/pdf-audit?book=<id>#compress`, which fills the form. The measuring tools
+  (the library dry run, the summary and "Audit one book") sit in a closed `<details>` at the bottom, opened while an audit
+  is running or just queued. Copy-only runs write `<app.db dir>/processed_books/pdf_compression/<id>/<name> -
+  compressed.pdf` with `result.json` (`CompressionRecord`), served by `GET /admin/pdf-audit/compressed/<id>` as an
+  attachment (`private, no-store`); stored copies are not pruned. Replace runs keep no copy (see the editor note).
+  Test: `pdf_audit::tests::the_page_leads_with_changing_files_and_keeps_the_audit_behind_a_fold`.
 - Tests: 13 in `pdf_audit::tests` (estimate, threshold, the operator tokenizer, synthetic full-page/monochrome/144 dpi
   PDFs, an end-to-end temp library whose report is reused on the second pass, the largest-N cap, single-book merge,
   the gs argument set, record round-trip, a failing and an empty-output fake gs) plus two ignored live tests:
