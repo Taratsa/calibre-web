@@ -31,9 +31,12 @@ COPY rust/ /app/calibre-web/rust/
 # without the newest modules: /entities/run answered 404 while the source had it. Normalize every input's mtime so
 # cargo fingerprints the current tree.
 RUN find /app/calibre-web/rust -type f -exec touch {} +
-# The registry and target dir live in BuildKit cache mounts, so a source change recompiles only the crates that moved
-# (about 75 s) instead of all ~380 (about 250-285 s). The binary is copied out because a cache mount is not part of the
-# layer. `--locked` still pins every dependency.
+# The registry and target dir live in BuildKit cache mounts, so a source change recompiles only the crates that moved.
+# Incremental compilation lives in the target cache and cut a one-line rebuild to 28 s (from 122 s); all three local
+# crates still rebuild, but unchanged work is reused. A first build after switching costs ~2 min more and the binary is
+# ~1 MiB larger. The binary is copied out because a cache mount is not part of the layer. `--locked` still pins every
+# dependency.
+ENV CARGO_INCREMENTAL=1
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/app/calibre-web/rust/backend/target \

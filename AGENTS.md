@@ -942,7 +942,13 @@ Two live search systems (plus the legacy advanced-search form):
   host Caddyfile are historical. Routes, env vars and tests: `rust/backend/README.md`.
 - **Builder:** `Dockerfile` touches `rust` sources before Cargo because `target/` is a BuildKit cache mount; stale
   timestamps would ship an old binary (2026-12-07: an image answered 404 on `/entities/run`). Verify a deploy by
-  curling a route the change added, not by the image tag.
+  curling a route the change added, not by the image tag. `ENV CARGO_INCREMENTAL=1` on the builder (2026-12-15):
+  Cargo timing showed `taratsa_backend` (71.8 s of a warm build) is the bottleneck; incremental compilation gave
+  28.3 s against 122 s for a one-line edit even with the `touch` step (all three local crates rebuilt), and reduced
+  frontend 28.8 -> 3.4 s / codegen 37.8 -> 17.3 s in Cargo's report. Whole `docker buildx build` wall 2m48s -> 1m34s;
+  first build 134 s; binary +1.27 MB; ~380 MB target cache. Runtime on copies of both DBs (7 OPDS/OAI paths, 420
+  requests, 2 alternating runs each): identical response sizes, no regression (CPU 9.89/9.71 s vs 9.43/8.77 s, RSS
+  ~35 MB). Quick, one-line restore is deleting the ENV line.
 - **Writes:** Rust owns app.db init and the writes for downloads, auth/session/recovery state, book manager
   delete/merge/archive, settings and webhook uploads; Calibre's schema and password hashes are never altered.
   Settings are re-read from app.db at most once per second. app.db runs in WAL mode (`appdb_init::ensure_wal`), so
