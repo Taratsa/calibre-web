@@ -12,8 +12,8 @@ hex = "0.4.3"
 html-escape = "0.3.1"
 hmac = "0.13.0"
 httpdate = "1.0.3"
-rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
-serde_json = "1.0.154"
+rusqlite = { version = "0.44.0", features = ["bundled", "functions"] }
+serde_json = "1.0.157"
 md-5 = "0.11.0"
 sha2 = "0.11.3"
 subtle = "2.6.1"
@@ -27,7 +27,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 bytes = "1.12.2"
 futures-util = "0.3.34"
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 quick-xml = "0.42.0"
 flate2 = "1"
@@ -37,20 +37,20 @@ scrypt = "0.12.0"
 form_urlencoded = "1.2.3"
 totp-rs = { version = "6.0.0", features = ["qr", "gen_secret", "otpauth"] }
 fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac", "sha2"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 regex = "1.13.2"
 lopdf = { version = "0.48.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "webp"] }
-ab_glyph = "0.2.32"
+ab_glyph = "0.2.33"
 ammonia = "=4.2.6"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 isolang = "2.4.0"
 serde_yaml_ng = "0.10.0"
 text_html = { path = "../text_html" }
 taratsa_text = { path = "../taratsa_text" }
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

@@ -35,7 +35,9 @@ async fn main() {
         let started = std::time::Instant::now();
         match taratsa_text::entities::preload() {
             Ok(()) => tracing::info!("ner model ready in {:.1}s", started.elapsed().as_secs_f32()),
-            Err(error) => tracing::warn!("ner model preload failed, will retry on the first request: {error}"),
+            Err(error) => {
+                tracing::warn!("ner model preload failed, will retry on the first request: {error}")
+            }
         }
     });
     if let Err(error) = axum::serve(listener, taratsa_backend::ner_http::router(model_root)).await {
