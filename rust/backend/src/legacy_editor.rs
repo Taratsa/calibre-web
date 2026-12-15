@@ -466,9 +466,11 @@ async fn read_form(
     if let Some(kind) = headers.get(header::CONTENT_TYPE) {
         builder = builder.header(header::CONTENT_TYPE, kind);
     }
-    let request = builder
+    let mut request = builder
         .body(Body::from(body))
         .map_err(|error| error.to_string())?;
+    // Keep the route's body limit on the rebuilt request; without it Multipart enforces axum's 2 MiB default.
+    DefaultBodyLimit::max(MAX_BODY).apply(&mut request);
     let kind = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

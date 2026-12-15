@@ -112,9 +112,12 @@ async fn parse_form(
     if let Some(content_type) = headers.get(header::CONTENT_TYPE) {
         builder = builder.header(header::CONTENT_TYPE, content_type);
     }
-    let request = builder
+    let mut request = builder
         .body(Body::from(body))
         .map_err(|error| format!("cannot build upload form: {error}"))?;
+    // The rebuilt request lost the router's DefaultBodyLimit extension, so Multipart would fall back to
+    // axum's 2 MiB default and reject every larger PDF after the body was already read.
+    DefaultBodyLimit::max(MAX_BODY).apply(&mut request);
     let mut form = Multipart::from_request(request, state)
         .await
         .map_err(|error| format!("cannot read the upload form: {error}"))?;

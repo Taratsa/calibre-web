@@ -458,6 +458,55 @@ async fn a_valid_epub_upload_larger_than_axums_default_limit_is_stored() {
     assert_eq!(std::fs::metadata(stored).unwrap().len(), epub.len() as u64);
 }
 
+#[tokio::test]
+async fn the_editor_format_upload_accepts_a_pdf_larger_than_two_megabytes() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let csrf = csrf_for(&f, &admin).await;
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE duplicate_index_cache (id INTEGER PRIMARY KEY, scan_pending INTEGER);",
+        )
+        .unwrap();
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    pdf.resize(3 * 1024 * 1024, b' ');
+    let boundary = "----pustakaFormatBoundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"csrf_token\"\r\n\r\n{csrf}\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"book_id\"\r\n\r\n11\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"btn-upload-format\"; filename=\"large.pdf\"\r\nContent-Type: application/pdf\r\n\r\n").as_bytes());
+    body.extend_from_slice(&pdf);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/upload")
+        .header(header::HOST, "pustaka.example")
+        .header(header::COOKIE, &admin)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = String::from_utf8_lossy(&response.into_body().collect().await.unwrap().to_bytes())
+        .into_owned();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("/admin/book/11"), "{body}");
+    let stored = f.dir.path().join("library/abc/Second (11)/Second.pdf");
+    assert_eq!(std::fs::metadata(stored).unwrap().len(), pdf.len() as u64);
+}
+
 /// A multipart body with a `csrf_token` field and any number of `btn-upload` files, as the header button sends them.
 fn button_body(csrf: &str, files: &[(&str, &[u8])]) -> (String, Vec<u8>) {
     let boundary = "----pustakaButtonBoundary";
