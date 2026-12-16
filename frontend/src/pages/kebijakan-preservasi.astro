@@ -54,6 +54,22 @@ const updatedIso = '2026-12-16';
     </section>
 
     <section class="mb-10">
+      <h2>Kompresi untuk menghemat ruang</h2>
+      <p class="mb-4">
+        Kami memampatkan sebagian PDF untuk menghemat ruang penyimpanan. Perpustakaan ini besar (sekitar 270 GB) dan
+        disk kami hampir penuh. PDF hasil pindai sering berisi gambar beresolusi jauh di atas kebutuhan baca, sehingga
+        sebuah berkas bisa menyusut dari ratusan megabita menjadi puluhan.
+      </p>
+      <ul class="a11y-list">
+        <li><strong>Apa yang berubah:</strong> gambar berwarna dan abu-abu di atas 300 dpi diperkecil resolusinya, dan berkas ditulis ulang dengan Ghostscript. Halaman, teks, dan urutannya tidak diubah. Untuk berkas yang sangat besar, pengelola dapat memilih pengecilan yang lebih kuat, yang menurunkan ketajaman gambar.</li>
+        <li><strong>Apa yang tidak berubah:</strong> EPUB tidak dikompresi, dan tidak ada berkas yang diganti kecuali hematnya minimal 1 MB dan 5%.</li>
+        <li><strong>Kualitas:</strong> kompresi menurunkan kualitas gambar, dan kami belum mengukur dampaknya pada keterbacaan teks atau hasil OCR. Karena itu setiap penggantian dilakukan oleh pengelola, satu buku per satu, bukan massal.</li>
+        <li><strong>Berkas asli disimpan.</strong> Sejak 16 Desember 2026, sebelum PDF terkompresi menggantikan berkas di perpustakaan, berkas asli disalin, diverifikasi dengan checksum SHA-256, dan disimpan terpisah. Penggantian tidak dilakukan jika salinan itu gagal dibuat. Setiap penggantian tercatat di log audit beserta checksum berkas aslinya.</li>
+        <li><strong>Yang terjadi sebelum itu:</strong> tiga buku, yaitu nomor 28274, 28406, dan 28549, diganti dengan PDF terkompresi sebelum aturan ini ada. Berkas aslinya tidak disimpan. Kami tidak dapat memulihkannya dari server ini.</li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
       <h2>Peran</h2>
       <p>
         Pengelola koleksi (redaksi Taratsa) bertanggung jawab atas pengunggahan, pemeriksaan laporan checksum, dan
@@ -84,7 +100,8 @@ const updatedIso = '2026-12-16';
         <li><strong>Checksum:</strong> pencatatan dan pemeriksaan ulang sudah ditulis dan diuji, tetapi belum dijalankan atas seluruh perpustakaan (sekitar 270 GB). Sampai pemeriksaan pertama selesai, belum semua berkas punya checksum.</li>
         <li><strong>Salinan kedua di luar server:</strong> skrip pencadangan sudah ada, tetapi tujuan penyimpanan belum dikonfigurasi dan belum ada salinan yang terbukti utuh. Sampai itu terjadi, seluruh koleksi berada di satu disk.</li>
         <li><strong>Uji pemulihan:</strong> belum pernah dijalankan.</li>
-        <li><strong>Pemeriksaan jenis berkas:</strong> berjalan bersama pemeriksaan checksum. Hasilnya belum ditinjau.</li>
+        <li><strong>Pemeriksaan jenis berkas:</strong> berjalan bersama pemeriksaan checksum. Pemeriksaan pertama pada 16 Desember 2026 mencatat checksum untuk sekitar 29.400 berkas. Pemeriksaan itu hanya membuat patokan, jadi belum membuktikan bahwa tidak ada berkas yang berubah. Pembacaan ulang yang pertama baru akan melakukannya.</li>
+        <li><strong>Berkas asli hasil kompresi:</strong> disimpan di disk yang sama dengan perpustakaan, jadi melindungi dari kompresi yang buruk tetapi tidak dari hilangnya disk. Ruang yang dipakainya bertambah setiap kali sebuah berkas diganti.</li>
         <li><strong>Migrasi format dan pemantauan keusangan format:</strong> belum ada. Koleksi hampir seluruhnya PDF dan EPUB, format yang saat ini luas didukung.</li>
         <li><strong>Penilaian mandiri:</strong> hasil penilaian terhadap NDSA Levels dan DPC RAM dicatat di repositori kode (<code>docs/preservation-assessment.md</code>) dan akan diulang setelah butir-butir di atas selesai.</li>
       </ul>
