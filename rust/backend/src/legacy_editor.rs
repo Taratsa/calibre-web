@@ -956,6 +956,7 @@ async fn delete_format(
             std::fs::remove_file(&file).map_err(|e| format!("Deleting the file failed: {e}"))?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        crate::fixity::forget(&app_db, id, Some(&stored));
         mark_duplicates_pending(&app_db);
         authdb::audit_resource(
             &app_db,

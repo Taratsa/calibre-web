@@ -3,6 +3,28 @@
 Open work that is decided but not done. Permanent behaviour lives in `AGENTS.md`; this file is for what is pending,
 why, and how to finish it. Remove an item when it ships (and move what is permanent into `AGENTS.md`).
 
+## Off-host backup destination (NDSA Storage L1)
+
+**Status (2026-12-16):** the tooling is built, the destination is not chosen, so there is still ONE copy of the library
+(`library/` ~268 GB plus `data/` ~15 GB on one disk, `/dev/vda3`, 91% used). Until this is done the PDF "replace" button
+refuses by design (`fixity::gate_replace` needs the original's hash in `data/backup/confirmed.sha256`), and the policy
+page `/kebijakan-preservasi/` says no second copy exists. Assessment: [`preservation-assessment.md`](preservation-assessment.md).
+
+**Decide:** a destination with ~300 GB free that is not this disk (the Tailscale GPU host `100.73.167.16` if it has the
+space, or object storage). Prefer `restic` (dedup, `restic check --read-data-subset`) over an `rclone` mirror.
+
+**To finish**
+1. Install `restic` (or `rclone`) on this host; neither is present.
+2. Write `~/.config/pustaka/backup.env`: `BACKUP_TOOL=restic`, `RESTIC_REPOSITORY=...`, `RESTIC_PASSWORD_FILE=...` (see the
+   header of `scripts/backup.sh`). Keep a copy of the repository password somewhere other than this host: lose it and the backup is unreadable.
+3. Build and deploy the image, then run the first checksum pass:
+   `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity all 0`. Review every `corrupt`, `missing`
+   and non-`ok` row at `/admin/fixity` BEFORE backing up (the 78 known non-PDF "PDF" files should show `wrong-type`).
+4. `scripts/backup.sh run`, then `scripts/backup.sh restore-test`; add cron lines (nightly `run`, weekly `restore-test`,
+   `status` for alerting) and measure the first run's duration.
+5. Update the "Status saat ini" section of `frontend/src/pages/kebijakan-preservasi.astro`, re-run the assessment, and
+   delete this item.
+
 ## 7-class Indonesian emotion model (v7 delivered, NOT adopted)
 
 **Status (2026-11-30):** the GPU run came back as `emotion_id_v7` (`/tmp/emotion_id_v7_handback.tar.gz`, 410 MB, SHA-256

@@ -1405,6 +1405,24 @@ impl Job for PdfCompress {
             .ok_or_else(|| format!("Book {} has no PDF format", self.book))?;
         let source = find_pdf(&self.library, &book.path, &book.name)
             .ok_or_else(|| format!("The PDF of book {} is missing on disk", self.book))?;
+        // A replace deletes the original, so it must be intact (matches its recorded checksum) and provably held in the
+        // off-host backup. Checked before Ghostscript runs, so a refusal costs seconds, not a compression.
+        let original_sha256 = if self.replace {
+            ctx.message(format!(
+                "Checking the original of book {} against its checksum and backup",
+                book.id
+            ));
+            Some(crate::fixity::gate_replace(
+                &self.app_db,
+                &self.library,
+                book.id,
+                "PDF",
+                &source,
+                &|| ctx.cancelled(),
+            )?)
+        } else {
+            None
+        };
         let directory = compression_dir(&self.root, book.id);
         std::fs::create_dir_all(&directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
@@ -1449,6 +1467,7 @@ impl Job for PdfCompress {
                 book.id,
                 compressed.after,
             )?;
+            crate::fixity::record_path(&self.app_db, &self.library, book.id, "PDF", &source);
             crate::authdb::audit_resource(
                 &self.app_db,
                 self.user_id,
@@ -1456,10 +1475,11 @@ impl Job for PdfCompress {
                 "book",
                 Some(&book.id.to_string()),
                 &format!(
-                    "{} -> {} bytes, {} pages; library PDF replaced{}",
+                    "{} -> {} bytes, {} pages; library PDF replaced (original sha256 {}){}",
                     compressed.before,
                     compressed.after,
                     compressed.pages,
+                    original_sha256.as_deref().unwrap_or("unknown"),
                     if self.lossy {
                         " (lossy, long edge capped)"
                     } else {

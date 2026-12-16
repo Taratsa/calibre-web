@@ -1,0 +1,95 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+
+const updated = '16 Desember 2026';
+const updatedIso = '2026-12-16';
+---
+
+<BaseLayout
+  title="Kebijakan Preservasi"
+  description="Kebijakan preservasi digital Pustaka Taratsa: apa yang kami simpan, berapa salinannya, bagaimana keutuhan berkas diperiksa, dan apa yang belum kami capai."
+>
+  <article class="mx-auto max-w-3xl">
+    <header class="mb-8 border-b pb-6 border-[var(--border-subtle)]">
+      <h1 class="mb-3">Kebijakan Preservasi</h1>
+      <p class="m-0 text-[var(--muted)]">
+        Terakhir diperbarui: <time datetime={updatedIso}>{updated}</time>. Berlaku untuk koleksi di pustaka.taratsa.id.
+      </p>
+    </header>
+
+    <section class="mb-10">
+      <h2>Tujuan</h2>
+      <p class="mb-4">
+        Pustaka Taratsa merawat buku langka, zine, dan terbitan yang sulit ditemukan, termasuk terbitan yang dilarang
+        atau ditarik dari peredaran. Terbitan semacam itu sering hanya ada dalam satu atau dua salinan. Preservasi di
+        sini berarti satu hal: berkas yang kami tampilkan hari ini tetap utuh dan tetap dapat dibaca bertahun-tahun lagi,
+        dan kami dapat membuktikannya.
+      </p>
+      <p>
+        Kebijakan ini mengacu pada <a href="https://www.ndsa.org/publications/levels-of-digital-preservation/" rel="noopener noreferrer">Levels of Digital Preservation</a>
+        (NDSA, versi 2.1) dan <a href="https://www.dpconline.org/digipres/implement-digipres/dpc-ram" rel="noopener noreferrer">Rapid Assessment Model</a>
+        (Digital Preservation Coalition). Keduanya kami pakai sebagai alat ukur, bukan sebagai klaim kepatuhan.
+      </p>
+    </section>
+
+    <section class="mb-10">
+      <h2>Cakupan</h2>
+      <ul class="a11y-list">
+        <li><strong>Dipertahankan:</strong> berkas buku (PDF, EPUB, dan format lain di perpustakaan), sampul, dan metadata Calibre (<code>metadata.db</code>, <code>metadata.opf</code>).</li>
+        <li><strong>Dipertahankan:</strong> kliping Markdown dan basis data pengelolaan (<code>app.db</code>).</li>
+        <li><strong>Dapat dibuat ulang, tidak dicadangkan sebagai sumber:</strong> teks hasil OCR, indeks pencarian, gambar mini sampul, dan statistik korpus. Semuanya diturunkan dari berkas buku.</li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Komitmen</h2>
+      <ol class="a11y-list">
+        <li><strong>Berkas asli tidak diubah diam-diam.</strong> Berkas di perpustakaan hanya diganti oleh tindakan pengelola yang tercatat di log audit. Penggantian PDF (kompresi) hanya diizinkan bila berkas asli masih sama dengan checksum yang tercatat dan sudah terbukti tersimpan di salinan luar server.</li>
+        <li><strong>Setiap berkas punya checksum SHA-256</strong> yang dicatat saat berkas masuk, lalu dibaca ulang berkala. Berkas yang berubah tanpa tindakan pengelola, atau yang ukurannya dan waktu ubahnya sama tetapi isinya berbeda, ditandai sebagai kemungkinan rusak dan tidak ikut dicadangkan sebelum diperiksa.</li>
+        <li><strong>Minimal dua salinan lengkap di lokasi berbeda.</strong> Salinan kedua dibuktikan dengan membaca ulang hasil cadangan, dan pemulihan diuji dengan mengambil contoh berkas acak.</li>
+        <li><strong>Jenis berkas diperiksa.</strong> Berkas yang isinya tidak sesuai ekstensinya (misalnya MP3 yang disimpan sebagai PDF), PDF yang terpotong, dan EPUB yang tidak dapat dibuka dicatat dan dilaporkan kepada pengelola.</li>
+        <li><strong>Daftar checksum dapat diunduh pengelola</strong> dalam format <code>sha256sum</code>, sehingga salinan yang dipulihkan dapat diperiksa tanpa perangkat lunak kami.</li>
+        <li><strong>Metadata terbuka.</strong> Katalog tersedia melalui OPDS dan OAI-PMH, sehingga data tentang koleksi tidak terkunci di dalam situs ini.</li>
+      </ol>
+    </section>
+
+    <section class="mb-10">
+      <h2>Peran</h2>
+      <p>
+        Pengelola koleksi (redaksi Taratsa) bertanggung jawab atas pengunggahan, pemeriksaan laporan checksum, dan
+        keputusan atas berkas yang ditandai. Pembaca tidak memerlukan akun dan tidak dapat mengubah koleksi.
+      </p>
+    </section>
+
+    <section class="mb-10">
+      <h2>Hak cipta, pencabutan, dan koreksi</h2>
+      <p class="mb-4">
+        Menyimpan berkas tidak berarti kami memiliki haknya. Setiap publikasi tetap milik pencipta, penerbit, dan
+        kontributornya. Jika ada keberatan atau kekeliruan mengenai hak atas sebuah karya, hubungi
+        <a href="mailto:redaksi@taratsa.id">redaksi@taratsa.id</a>.
+      </p>
+      <p>
+        Bila sebuah karya kami cabut, berkasnya dihapus dari situs dan dari salinan cadangan yang kami kendalikan, dan
+        pencabutan dicatat di log audit. Kami tidak dapat menarik salinan yang sudah diunduh pembaca atau diarsipkan
+        pihak lain.
+      </p>
+    </section>
+
+    <section class="mb-10">
+      <h2>Status saat ini</h2>
+      <p class="mb-4">
+        Bagian ini sengaja jujur tentang apa yang belum selesai. Kami memperbaruinya setiap kali keadaannya berubah.
+      </p>
+      <ul class="a11y-list">
+        <li><strong>Checksum:</strong> pencatatan dan pemeriksaan ulang sudah ditulis dan diuji, tetapi belum dijalankan atas seluruh perpustakaan (sekitar 270 GB). Sampai pemeriksaan pertama selesai, belum semua berkas punya checksum.</li>
+        <li><strong>Salinan kedua di luar server:</strong> skrip pencadangan sudah ada, tetapi tujuan penyimpanan belum dikonfigurasi dan belum ada salinan yang terbukti utuh. Sampai itu terjadi, seluruh koleksi berada di satu disk.</li>
+        <li><strong>Uji pemulihan:</strong> belum pernah dijalankan.</li>
+        <li><strong>Pemeriksaan jenis berkas:</strong> berjalan bersama pemeriksaan checksum. Hasilnya belum ditinjau.</li>
+        <li><strong>Migrasi format dan pemantauan keusangan format:</strong> belum ada. Koleksi hampir seluruhnya PDF dan EPUB, format yang saat ini luas didukung.</li>
+        <li><strong>Penilaian mandiri:</strong> hasil penilaian terhadap NDSA Levels dan DPC RAM dicatat di repositori kode (<code>docs/preservation-assessment.md</code>) dan akan diulang setelah butir-butir di atas selesai.</li>
+      </ul>
+    </section>
+
+    <p><a href="/about/">← Tentang Pustaka Taratsa</a></p>
+  </article>
+</BaseLayout>

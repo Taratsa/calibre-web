@@ -299,6 +299,13 @@ pub(crate) fn create_book(
     )
     .map_err(|error| error.to_string())?;
     tx.commit().map_err(|error| error.to_string())?;
+    crate::fixity::record_path(
+        app_db,
+        library,
+        book_id,
+        &extension.to_uppercase(),
+        &final_file,
+    );
     mark_duplicates_pending(app_db);
     let _ = std::fs::remove_file(temporary);
     Ok(Created {

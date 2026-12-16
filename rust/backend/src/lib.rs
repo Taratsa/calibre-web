@@ -38,6 +38,9 @@ pub mod export;
 pub mod export_cache;
 pub mod filename;
 pub mod files;
+pub mod fixity;
+pub mod fixity_admin;
+pub mod fixity_job;
 pub mod format_upload;
 pub mod fts_index;
 pub mod fulltext;
@@ -280,6 +283,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::suggest::routes())
         .merge(crate::tasks_admin::routes())
         .merge(crate::pdf_audit::routes())
+        .merge(crate::fixity_admin::routes())
         .merge(crate::thumbnail_admin::routes())
         .merge(crate::stats::routes())
         .merge(crate::oai::routes())

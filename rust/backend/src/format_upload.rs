@@ -500,6 +500,15 @@ fn add_formats(
         )
         .map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())?;
+        for (file, target) in files.iter().zip(written.iter()) {
+            crate::fixity::record_path(
+                app_db,
+                settings.book_path(),
+                book_id,
+                &file.extension,
+                target,
+            );
+        }
         Ok(())
     })();
 

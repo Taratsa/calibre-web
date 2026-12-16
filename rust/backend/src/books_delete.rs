@@ -73,6 +73,7 @@ fn forget_in_app_db(app_db: &Path, id: i64) -> rusqlite::Result<()> {
         ("kobo_synced_books", "book_id"),
         ("downloads", "book_id"),
         ("duplicate_book_key", "book_id"),
+        ("fixity_file", "book_id"),
     ] {
         // A table that does not exist in an older app.db is skipped rather than failing the delete.
         let _ = tx.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [id]);

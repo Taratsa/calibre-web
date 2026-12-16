@@ -148,6 +148,63 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend fixity [all|new] [limit]`: the admin "Verify now" pass from the shell (cron, or before a backup).
+    // Exit status 1 when any file is corrupt, changed or missing, so a scheduler can alert on it.
+    if subcommand.as_deref() == Some("fixity") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let mode = if args.next().as_deref() == Some("new") {
+            taratsa_backend::fixity_job::Mode::New
+        } else {
+            taratsa_backend::fixity_job::Mode::All
+        };
+        let limit = args.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        let outcome = tokio::task::block_in_place(|| {
+            taratsa_backend::fixity_job::verify_library(
+                &app_db,
+                &settings.metadata_db(),
+                settings.book_path(),
+                mode,
+                limit,
+                &mut |_, message| eprintln!("{message}"),
+                &|| false,
+            )
+        });
+        match outcome {
+            Ok(summary) => {
+                println!("{}", summary.describe());
+                if summary.corrupt + summary.changed + summary.missing > 0 {
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("fixity failed: {error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    // `taratsa_backend fixity-manifest`: print the sha256sum-format manifest (what `/admin/fixity/manifest.sha256`
+    // serves), for `scripts/backup.sh` and for verifying a restored copy.
+    if subcommand.as_deref() == Some("fixity-manifest") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        match taratsa_backend::fixity::manifest(&app_db) {
+            Ok(text) => print!("{text}"),
+            Err(error) => {
+                eprintln!("manifest failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend init-db`: create or upgrade `app.db` and exit (what the entrypoint ran Flask for).
     if subcommand.as_deref() == Some("init-db") {
         let app_db =

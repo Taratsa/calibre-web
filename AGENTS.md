@@ -496,6 +496,31 @@ Two live search systems (plus the legacy advanced-search form):
   would ignore the manual toggle, so it is not used. The JSON-LD `logo` keeps the black PNG. Regenerate the white
   copy if the logo changes (Pillow: keep alpha, set RGB to 255).
 
+### Fixity, backup and preservation (2026-12-16)
+- Assessment against NDSA Levels v2.1 and DPC RAM: `docs/preservation-assessment.md` (baseline, open actions). Public
+  policy: `/kebijakan-preservasi/` (`frontend/src/pages/kebijakan-preservasi.astro`); its "Status saat ini" section must be
+  updated whenever the facts change, never ahead of them.
+- **`fixity_file`** (app.db, created by `fixity::open`; `book_id, format, rel_path, sha256, size, mtime_ns, status, kind,
+  previous_sha256`): one baseline per `data` row. `status` `ok|changed|corrupt|missing`: `corrupt` = same size AND mtime
+  but different bytes (nothing wrote it), `changed` = size/mtime moved. `kind` `ok|empty|wrong-type|truncated|bad-zip`
+  is a structural check from the same read. A pass never alters a baseline; an administrator's "Keep as is"
+  (`/admin/fixity`) or code that changes a file on purpose (`fixity::record_path`: uploads, format add, PDF replace)
+  rebaselines and keeps the old hash in `previous_sha256`. Any NEW code that writes or replaces a library file MUST call
+  `record_path`, and a delete path MUST call `fixity::forget` (or list the table in `books_delete::forget_in_app_db`).
+- **Run it**: `/admin/fixity` ("Verify now", queue job "Checksum Verification"), or
+  `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity [all|new] [limit]` (exit 1 on corrupt, changed
+  or missing; `fixity-manifest` prints `sha256sum -c` lines). Files are read oldest-verified first, so a nightly
+  `fixity all 3000` covers the library in rounds. NOT run on the live library yet (2026-12-16); read time is unmeasured.
+- **Backup**: `scripts/backup.sh run|status|restore-test` (restic or rclone, destination from
+  `~/.config/pustaka/backup.env`; none configured, neither tool installed on this host). It runs a fixity pass first and
+  refuses to back up when files are corrupt/changed/missing, copies a consistent snapshot of both databases plus `.key`
+  and clippings, verifies, and only then writes `data/backup/confirmed.sha256` (through the container, `/config/backup`).
+- **PDF replace is gated** (`fixity::gate_replace`, called by `PdfCompress` before Ghostscript): the original must equal its
+  baseline AND its hash must be in `confirmed.sha256`; `REPLACE_WITHOUT_BACKUP=1` waives the second condition. A copy-only
+  compression is not gated. Without a configured backup, replace therefore refuses by design.
+- OAI `Identify` carries no link to the policy: a `<description>` needs a registered schema container and was not worth the
+  harvester risk.
+
 ### Duplicate detection (`/duplicates`)
 - Rust owns the whole subsystem: `duplicate_index.rs` (key, index, scan), `duplicates_admin.rs` (page, status, scan
   trigger, dismiss/undismiss, cache invalidation) and `duplicates_resolve.rs` (settings, preview, execute, poll).
