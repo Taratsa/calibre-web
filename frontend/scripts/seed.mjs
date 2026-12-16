@@ -23,7 +23,7 @@
  */
 
 import { Database } from 'bun:sqlite';
-import { mkdir, open, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { accessSync, constants as fsConstants, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -56,7 +56,19 @@ async function writeJson(relPath, data) {
   }
   // Minified on purpose: pretty-printing put every number on its own line, so a reseed changed ~50k lines
   // and made omp's commit.draft() line attribution run for 5-15 minutes (see AGENTS.md).
-  await writeFile(full, JSON.stringify(data), 'utf8');
+  const text = JSON.stringify(data);
+  // Unchanged output is left alone: a reseed rewrote ~29,600 per-book files of which 29,613 were byte-identical,
+  // and a rewritten file moves its mtime for nothing (disk writes, backups, watchers).
+  try {
+    if ((await readFile(full, 'utf8')) === text) return;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  // The running site now reads this directory through a bind mount, so a reader must never see a half-written file:
+  // write beside it and rename (atomic on one filesystem).
+  const temporary = `${full}.${process.pid}.tmp`;
+  await writeFile(temporary, text, 'utf8');
+  await rename(temporary, full);
 }
 
 /**

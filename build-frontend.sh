@@ -1,12 +1,12 @@
 #!/bin/bash
-# Reseed the Astro frontend data from the live Calibre DBs, rebuild the
-# frontend Docker image (which bakes in src/data), and recreate the running
-# container so the new catalog data is actually served.
+# Reseed the Astro frontend data from the live Calibre DBs and recreate the
+# running container so the new catalog data is actually served.
 #
-# Replaces the old rebuild-watcher flow: seeding to frontend/dist/ is dead —
-# Caddy serves the Astro SSR container (pustaka-astro), which reads src/data
-# baked into the image at build time. This script is the single manual entry
-# point for a full frontend refresh.
+# Caddy serves the Astro SSR container (pustaka-astro). It reads src/data
+# through a read-only bind mount (docker-compose.yml), so a data-only reseed
+# needs the seed and a restart, not an image build; the image holds only code.
+# Step 2 still runs `docker compose build`: with src/data excluded from the
+# build context it is a cache hit unless frontend CODE changed.
 
 set -euo pipefail
 
@@ -35,7 +35,7 @@ CALIBRE_DB_PATH="$CALIBRE_DB" APP_DB_PATH="$APP_DB" OCR_CACHE_DIR="$SCRIPT_DIR/d
     CLIPPINGS_DIR="$SCRIPT_DIR/data/clippings" \
     bun scripts/seed.mjs "$CALIBRE_DB"
 
-echo "=== 2/3 Rebuilding frontend image (bakes src/data) ==="
+echo "=== 2/3 Building frontend image (code only; cached when unchanged) ==="
 cd "$SCRIPT_DIR"
 docker compose build "$SERVICE"
 

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import MarkdownIt from 'markdown-it'
-import index from './clippings.json'
+import { readDataJson } from './load'
 
 /** Index row written by scripts/seed-clippings.mjs (published clippings only, newest first). */
 export interface ClippingSummary {
@@ -25,7 +25,8 @@ export interface Clipping extends Omit<ClippingSummary, 'excerpt'> {
   body: string
 }
 
-export const clippings = index as ClippingSummary[]
+// Read at run time like every other snapshot (`src/data` is a bind mount, not part of the image or the build).
+export const clippings = readDataJson<ClippingSummary[]>('clippings')
 export const PAGE_SIZE = 30
 
 const dir = join(process.cwd(), 'src', 'data', 'clippings')

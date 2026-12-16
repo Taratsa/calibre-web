@@ -12,7 +12,7 @@
  * Keeps the previous snapshot when the source directory does not exist.
  */
 
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -115,15 +115,24 @@ export async function seedClippings(dir) {
   }
   published.sort((a, b) => b.meta.date.localeCompare(a.meta.date) || a.meta.title.localeCompare(b.meta.title, 'id'));
 
-  // The directory is rebuilt as a whole so unpublished or deleted clippings disappear from the snapshot.
+  // The running site reads this directory through a bind mount, so it is never emptied: each file is replaced by an
+  // atomic rename, and only afterwards are unpublished or deleted clippings removed from the snapshot.
   const detailDir = join(OUT, 'clippings');
-  await rm(detailDir, { recursive: true, force: true });
   await mkdir(detailDir, { recursive: true });
+  const replace = async (path, text) => {
+    const temporary = `${path}.${process.pid}.tmp`;
+    await writeFile(temporary, text, 'utf8');
+    await rename(temporary, path);
+  };
   for (const { meta, body } of published) {
-    await writeFile(join(detailDir, `${meta.id}.json`), JSON.stringify({ ...meta, body }, null, 2), 'utf8');
+    await replace(join(detailDir, `${meta.id}.json`), JSON.stringify({ ...meta, body }, null, 2));
+  }
+  const keep = new Set(published.map(({ meta }) => `${meta.id}.json`));
+  for (const name of await readdir(detailDir)) {
+    if (!keep.has(name)) await rm(join(detailDir, name), { recursive: true, force: true });
   }
   const index = published.map(({ meta, body }) => ({ ...meta, excerpt: excerpt(body) }));
-  await writeFile(join(OUT, 'clippings.json'), JSON.stringify(index, null, 2), 'utf8');
+  await replace(join(OUT, 'clippings.json'), JSON.stringify(index, null, 2));
   console.log(`[seed] wrote ${index.length} published clippings`);
   return index;
 }

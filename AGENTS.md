@@ -36,13 +36,20 @@ docker compose logs -f
   source: fix it to send `nld`/`deu`/`fra`/`msa`, or set the language in Calibre afterwards.
 
 ### Frontend data and builds
-- `frontend/src/data/books/` (~28k per-book JSON) is NOT tracked and not baked into the image: it is bind-mounted
-  read-only from `./frontend/src/data/books` into `pustaka-astro` (`docker-compose.yml`), because copying it into an
-  image layer was the dominant build cost. The other snapshots (`books.json`, `authors.json`, `book-slugs.json`,
-  `legacy-book-slugs.json`, ...) stay tracked. A fresh clone must run the seed before `docker compose up`:
-  `./build-frontend.sh` or `bun run seed` (in `frontend/`; the seed uses `bun:sqlite` and needs Bun >= 1.3).
-- The image bakes the index snapshots; a reseed still needs the rebuild/recreate above for catalogue changes, even
-  though new per-book detail files appear at once through the mount.
+- **All seed output is bind-mounted, not baked** (2026-12-16): `docker-compose.yml` mounts `./frontend/src/data` read-only
+  at `/app/src/data` in `pustaka-astro`, and `frontend/.dockerignore` excludes `src/data/*.json`, `books/`, `clippings/`
+  and `video-transcripts/` from the build context. The image holds code only (`src/data/*.ts` are bundled code and stay).
+  Measured before/after on this host for a data-only change, same load (~25-30, I/O pressure 50-85%): the old Dockerfile
+  took **551 s and 632 s** (`COPY . .` 70-156 s, `bun run build` 110-126 s, runtime `COPY src/data` 111-200 s); the new
+  one **120 s** (20 s + 31 s) and a repeat is a **0.4 s** cache hit, because no data file is in the build context. A
+  reseed is therefore seed + container restart. The one build-time data import (`clippings.json`) is now `readDataJson`.
+  `/tmp`-style checks that served the new image against the live mount gave 13 identical pages out of 13 (CSS hashes
+  masked) plus a clipping and a video page. `bun run build` still runs when frontend CODE changes. A fresh clone must run
+  the seed before `docker compose up`: `./build-frontend.sh` or `bun run seed` (in `frontend/`; the seed uses `bun:sqlite`
+  and needs Bun >= 1.3). The mount means a data change is visible to a running container at once for files read per
+  request (`books/<id>.json`, `clippings/`, `video-transcripts/`), but the memoised snapshots (`readDataJson`) only after
+  a restart, so `build-frontend.sh` still recreates the container. The seed writes by temporary file + rename and leaves
+  byte-identical files alone (a second seed with no change moved 3 files in 6 s; the first moved 35 in 33 s).
 - The Astro build and SSR runtime are Bun, not Node: `frontend/Dockerfile` uses `oven/bun:1.4.5-slim` for both stages,
   runs `bun run build`, and starts `bun ./dist/server/entry.mjs` (the Node adapter's standalone output runs unchanged
   on Bun; the compose healthcheck is `bun -e` too). Node is only needed on the host for npm lockfile maintenance.
@@ -81,8 +88,8 @@ docker compose logs -f
 - Generate with `bun run enrich:video-transcripts` (needs `yt-dlp`; YouTube
   blocks datacenter IPs, so run from an unblocked IP or pass `--cookies cookies.txt`).
   Resumable; no-caption videos get `lines: []` (`--retry-empty` to retry)
-- Transcripts are read at SSR time from `src/data` (copied into the runtime image),
-  so new files need an image rebuild
+- Transcripts are read at SSR time from `src/data/video-transcripts` through the bind mount, so new files are served
+  at once (no image rebuild); the video search index still needs the admin button.
 - **Fetch from the browser when yt-dlp is blocked** (2026-11-26): on this server every yt-dlp/Innertube client gets
   "Sign in to confirm you're not a bot", and a raw `get_transcript` call fails with `FAILED_PRECONDITION`, but a real
   Chromium tab (eval `browser`) loads the watch page and its "Show transcript" panel works. The 53 `mei-1998` YouTube
@@ -432,7 +439,7 @@ Two live search systems (plus the legacy advanced-search form):
 - `rust/backend/assets/static/` — served by the Rust backend (`/static/*`, `static_files.rs`); changes need an image
   rebuild.
 - `frontend/public/` — copied into the Astro build and served by the SSR container; changes need a frontend rebuild.
-- `frontend/src/data/` — seed output: `books/` is the bind mount, the index snapshots are baked at image build.
+- `frontend/src/data/` — seed output, bind-mounted read-only into `pustaka-astro` (not in the image).
 
 ## Upstream Sync
 - When syncing from upstream, committed changes are preserved
@@ -1471,8 +1478,8 @@ Two live search systems (plus the legacy advanced-search form):
 
 ### Frontend reseed automation (`rust/rebuildd`, 2026-11-28)
 - The site is server-rendered from `frontend/src/data`, so a Calibre edit reaches visitors only after a reseed and an
-  Astro image rebuild/recreate; `rebuildd` does both automatically. (Index snapshots are baked into the image;
-  `books/` is the bind mount, see "Frontend data and builds".)
+  container recreate; `rebuildd` does both automatically. (`src/data` is a bind mount, so no image build is needed for
+  data; see "Frontend data and builds".)
 - **`rust/rebuildd`** (own crate, run by `scripts/rebuildd.sh`, NO systemd: a decision of 2026-11-28) watches `library/metadata.db`
   with its `-wal`/`-shm` (SQLite commits land in the WAL, so the main file's mtime alone is not reliable) and
   `data/clippings`, and runs `build-frontend.sh` after **90 s of quiet**, deferring a continuous change stream at

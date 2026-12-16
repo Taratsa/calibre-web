@@ -4,7 +4,8 @@ import { join } from 'node:path';
 // The snapshots are read at run time instead of being imported. A JSON import is bundled as one JavaScript module
 // (books.json alone makes a 37 MB chunk), and the engine keeps that module's source text and parse state resident next
 // to the parsed objects: measured on 2026-12-12, importing the chunk cost +387 MB RSS where reading and parsing the same
-// files costs about 100 MB. `src/data` is copied into the runtime image (only `books/` is a bind mount).
+// files costs about 100 MB. `src/data` is a read-only bind mount (docker-compose.yml), never part of the image or the
+// build, so a reseed needs a container restart, not an image build.
 const dir = join(process.cwd(), 'src', 'data');
 const loaded = new Map<string, unknown>();
 

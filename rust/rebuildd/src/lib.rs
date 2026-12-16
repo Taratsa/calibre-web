@@ -1,8 +1,9 @@
 //! `pustaka-rebuildd`: keeps the Astro frontend's catalog in step with Calibre's database.
 //!
-//! The frontend bakes `src/data` into its image at build time, so a new or edited book reaches the site only after a
-//! reseed, an image rebuild and a container recreate — measured at 28 s + 40 s + ~1 s. Doing that by hand after every
-//! change is the gap this daemon closes. It watches the databases (and the clippings directory) and runs the existing
+//! The frontend reads `src/data` through a bind mount (not from its image), so a new or edited book reaches the site
+//! after a reseed and a container recreate; the image build in `build-frontend.sh` is a cache hit unless frontend CODE
+//! changed. Doing that by hand after every change is the gap this daemon closes. It watches the databases (and the
+//! clippings directory) and runs the existing
 //! `build-frontend.sh` once the catalog has been quiet for a while, at most once per minimum interval, and only when
 //! the catalog fingerprint actually moved. It also accepts `POST /rebuild` for a manual kick, with the same token the
 //! old Python listener expected.

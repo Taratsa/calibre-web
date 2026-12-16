@@ -4,6 +4,11 @@ dist
 .env
 .env.*
 !.env.example
-# Per-book detail JSON (28k files) is read at SSR time from the bind mount in docker-compose.yml, not baked
-# into the image: copying 28k tiny files into a build layer took ~12 minutes on the production host.
+# Seed output (every .json and the per-book, clipping and transcript directories) is read at SSR time from the bind
+# mount in docker-compose.yml, not baked into the image: copying 28k tiny files into a build layer took ~12 minutes
+# on the production host, and any data change invalidated the build cache. The .ts files in src/data stay (they are
+# bundled code).
+src/data/*.json
 src/data/books
+src/data/clippings
+src/data/video-transcripts

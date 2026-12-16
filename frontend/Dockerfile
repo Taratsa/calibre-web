@@ -15,6 +15,6 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --ignore-scripts --production
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/src/data ./src/data
+# src/data (JSON snapshots, books/, clippings/, video-transcripts/) is bind-mounted read-only by docker-compose.yml.
 EXPOSE 4321
 CMD ["bun", "./dist/server/entry.mjs"]
