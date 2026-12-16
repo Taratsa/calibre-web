@@ -207,6 +207,11 @@ pub struct CompressionRecord {
     pub at: String,
     #[serde(default)]
     pub replaced: bool,
+    /// A replacement keeps the original it replaced, verified, at this path (`.../<id>/original/<sha256>.pdf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_sha256: Option<String>,
 }
 
 /// `<app.db dir>/processed_books/pdf_compression`, beside the other processed-book backups.
@@ -1405,11 +1410,11 @@ impl Job for PdfCompress {
             .ok_or_else(|| format!("Book {} has no PDF format", self.book))?;
         let source = find_pdf(&self.library, &book.path, &book.name)
             .ok_or_else(|| format!("The PDF of book {} is missing on disk", self.book))?;
-        // A replace deletes the original, so it must be intact (matches its recorded checksum) and provably held in the
-        // off-host backup. Checked before Ghostscript runs, so a refusal costs seconds, not a compression.
+        // A replace must start from an intact original (it matches its recorded checksum): that original is then KEPT
+        // (see `preserve_original`), never deleted. Checked before Ghostscript runs, so a refusal costs seconds.
         let original_sha256 = if self.replace {
             ctx.message(format!(
-                "Checking the original of book {} against its checksum and backup",
+                "Checking the original of book {} against its checksum",
                 book.id
             ));
             Some(crate::fixity::gate_replace(
@@ -1458,6 +1463,31 @@ impl Job for PdfCompress {
                 MIN_SAVING_PERCENT
             ));
         }
+        let kept_original = if self.replace {
+            ctx.message(format!(
+                "Keeping a verified copy of the original of book {}",
+                book.id
+            ));
+            let sha256 = original_sha256
+                .as_deref()
+                .ok_or("internal error: a replace without a checksum")?;
+            match crate::fixity::preserve_original(
+                &source,
+                &directory.join("original"),
+                sha256,
+                "pdf",
+                &|| ctx.cancelled(),
+            ) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    // The compressed temp file is not needed any more, and the library file is untouched.
+                    let _ = std::fs::remove_file(&output);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         if self.replace {
             replace_library_pdf(
                 &self.metadata_db,
@@ -1475,7 +1505,7 @@ impl Job for PdfCompress {
                 "book",
                 Some(&book.id.to_string()),
                 &format!(
-                    "{} -> {} bytes, {} pages; library PDF replaced (original sha256 {}){}",
+                    "{} -> {} bytes, {} pages; library PDF replaced, original kept (sha256 {}){}",
                     compressed.before,
                     compressed.after,
                     compressed.pages,
@@ -1499,6 +1529,8 @@ impl Job for PdfCompress {
             pages: compressed.pages,
             at: Utc::now().to_rfc3339(),
             replaced: self.replace,
+            original: kept_original.map(|path| path.display().to_string()),
+            original_sha256: original_sha256.clone(),
         };
         save_compression(&self.root, &record)?;
         ctx.progress(1.0);
@@ -1511,7 +1543,7 @@ impl Job for PdfCompress {
                 / compressed.before.max(1) as f64,
             compressed.pages,
             if self.replace {
-                "; the library PDF was replaced"
+                "; the library PDF was replaced and the original is kept"
             } else {
                 "; the library file is unchanged"
             }
@@ -1938,7 +1970,11 @@ fn render_page(
                 label("Download", "Unduh")
             )
         } else {
-            label("Library PDF replaced", "PDF perpustakaan diganti").to_owned()
+            label(
+                "Library PDF replaced; original kept",
+                "PDF perpustakaan diganti; berkas asli disimpan",
+            )
+            .to_owned()
         }
     };
     let mut out = String::new();
@@ -2025,7 +2061,7 @@ fn render_page(
         label("Run dry run", "Jalankan uji coba")
     ));
     audit.push_str(&out.split_off(run_start));
-    // The main action: compress one book and, by default, replace the library file (the original is deleted).
+    // The main action: compress one book and, by default, replace the library file (the original is kept aside).
     out.push_str(&format!(
         "<h2 id=\"compress\">{}</h2>",
         label("Compress a book", "Kompres satu buku")
@@ -2054,8 +2090,8 @@ fn render_page(
          onclick=\"return confirm('{}')\">{}</button>\
          <button type=\"submit\">{}</button></div></form>",
         label(
-            "Replace the library PDF and permanently delete the original?",
-            "Ganti PDF di perpustakaan dan hapus berkas asli secara permanen?"
+            "Replace the library PDF with the compressed one? The original is kept.",
+            "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli disimpan."
         ),
         label("Compress and replace PDF", "Kompres dan ganti PDF"),
         label("Make a copy only", "Hanya buat salinan"),
@@ -2063,12 +2099,14 @@ fn render_page(
     out.push_str(&format!(
         "<p class=\"plain-muted\">{}</p>",
         label(
-            "Replace changes the file in the library: the original is deleted after the new one is saved, and \
-             nothing is replaced unless it saves at least 1 MB and 5%. A copy leaves the library alone and \
-             appears in the results below to download. Keep an external backup first.",
-            "Ganti mengubah berkas di perpustakaan: berkas asli dihapus setelah yang baru tersimpan, dan tidak \
-             ada yang diganti kecuali hemat minimal 1 MB dan 5%. Salinan tidak menyentuh perpustakaan dan \
-             muncul di hasil di bawah untuk diunduh. Simpan cadangan di luar terlebih dahulu."
+            "Replace changes the file in the library: the compressed PDF takes its place and the original is kept, \
+             verified by checksum, under processed_books/pdf_compression/<id>/original/ (it takes the same disk \
+             space again). Nothing is replaced unless it saves at least 1 MB and 5%. A copy leaves the library \
+             alone and appears in the results below to download.",
+            "Ganti mengubah berkas di perpustakaan: PDF terkompresi menggantikannya dan berkas asli disimpan, \
+             diverifikasi dengan checksum, di processed_books/pdf_compression/<id>/original/ (memakai ruang disk \
+             yang sama lagi). Tidak ada yang diganti kecuali hemat minimal 1 MB dan 5%. Salinan tidak menyentuh \
+             perpustakaan dan muncul di hasil di bawah untuk diunduh."
         )
     ));
     if let Some(book) = book {
@@ -2699,6 +2737,8 @@ mod tests {
             pages: 3,
             at: "2026-12-11T00:00:00+00:00".to_owned(),
             replaced: false,
+            original: None,
+            original_sha256: None,
         };
         save_compression(&root, &record).unwrap();
         let loaded = load_compression(&root, 5).unwrap();
@@ -2708,11 +2748,17 @@ mod tests {
         let replacement = CompressionRecord {
             replaced: true,
             output: None,
+            original: Some("/processed/5/original/abc.pdf".to_owned()),
+            original_sha256: Some("abc".to_owned()),
             ..record
         };
         save_compression(&root, &replacement).unwrap();
         let loaded = load_compression(&root, 5).unwrap();
         assert!(loaded.replaced && loaded.output.is_none());
+        assert_eq!(
+            loaded.original.as_deref(),
+            Some("/processed/5/original/abc.pdf")
+        );
         assert_eq!(
             compression_root(Path::new("/config/app.db")),
             Path::new("/config/processed_books/pdf_compression")

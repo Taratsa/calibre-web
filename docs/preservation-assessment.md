@@ -39,11 +39,10 @@ derived. A second full copy doubles storage by design; `restic` deduplicates and
 
 ## Open actions (in order)
 
-1. **Run the first checksum pass** over the live library (~270 GB; read time unmeasured, expect tens of minutes at disk
-   speed). `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity all 0`, or `/admin/fixity`. Review
-   every `corrupt`, `missing` and non-`ok` structure row. Expected baseline: 4 `missing` (books 2074, 2101, 2160, 24648)
-   and no `wrong-type`; a first-bytes check on 2026-12-16 of all 29,364 files (14,411 PDF, 14,953 EPUB) found every type
-   correct. That check cannot see truncation or a corrupt zip, which is what the structural check in the pass adds.
+1. **First checksum pass: DONE 2026-12-16** (23 min, 242.9 GB; 29,409 baselines; 0 corrupt/changed/wrong-type; 4 never
+   recorded `missing`: 2074, 2101, 2160, 24648; 5 structurally damaged files 6966, 8365, 7501-7503). It created
+   baselines, so it verified nothing: the NEXT pass is the first real integrity check. Resolve the 4 missing and 5 damaged
+   files (restore a source copy, or remove the rows in Calibre), then run `fixity all 0` again before the first backup.
 2. **Choose a destination and configure `~/.config/pustaka/backup.env`** (`BACKUP_TOOL`, repository/remote). Needs a
    host with ~270 GB free that is not this disk. Neither `restic` nor `rclone` is installed on this host today.
 3. **Run `scripts/backup.sh run`**, then `scripts/backup.sh restore-test`. Cron suggestion (not installed):
@@ -56,6 +55,7 @@ derived. A second full copy doubles storage by design; `restic` deduplicates and
 - `rust/backend/src/fixity.rs`, `fixity_job.rs`, `fixity_admin.rs`: `fixity_file` table (app.db), verify pass,
   `/admin/fixity`, manifest download, CLI `fixity` and `fixity-manifest`.
 - Uploads (`book_create.rs`, `format_upload.rs`) record the checksum; book and format delete drop it.
-- PDF "replace" (`pdf_audit.rs` `PdfCompress`) now refuses unless the original equals its recorded checksum AND that hash is in
-  `data/backup/confirmed.sha256` (written only by `scripts/backup.sh` after the copy verified).
-  `REPLACE_WITHOUT_BACKUP=1` waives the second condition for an operator who holds a copy this program cannot see.
+- PDF "replace" (`pdf_audit.rs` `PdfCompress`) refuses unless the original equals its recorded checksum, then KEEPS the
+  original (verified copy under `processed_books/pdf_compression/<id>/original/<sha256>.pdf`) before swapping in the
+  compressed file. The kept originals are on the same disk as the library, so they guard against a bad compression, not
+  against disk loss; `scripts/backup.sh` includes them off-host.

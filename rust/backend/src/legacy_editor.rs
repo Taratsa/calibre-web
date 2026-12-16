@@ -174,12 +174,12 @@ fn render(
              <a class=\"button\" href=\"/admin/pdf-audit?book={id}\">{audit}</a></div></form></section>\n",
             heading = l("PDF compression", "Kompresi PDF"),
             hint = l(
-                "Compression may reduce image quality. After a successful replacement, the original PDF is deleted. Keep a separate backup if needed.",
-                "Kompresi dapat menurunkan kualitas gambar. Setelah penggantian berhasil, PDF asli dihapus. Simpan cadangan terpisah jika diperlukan."
+                "Compression may reduce image quality. The compressed PDF replaces the library file and the original is kept aside (it takes the same disk space again).",
+                "Kompresi dapat menurunkan kualitas gambar. PDF terkompresi menggantikan berkas di perpustakaan dan berkas asli disimpan terpisah (memakai ruang disk yang sama lagi)."
             ),
             confirm = l(
-                "Replace the library PDF and permanently delete the original?",
-                "Ganti PDF di perpustakaan dan hapus berkas asli secara permanen?"
+                "Replace the library PDF with the compressed one? The original is kept.",
+                "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli disimpan."
             ),
             lossy = l(
                 "Also shrink large page images (long edge 3000 px). Re-encodes pixels: text edges get softer. Use for oversized scans.",

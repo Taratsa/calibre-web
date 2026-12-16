@@ -509,15 +509,31 @@ Two live search systems (plus the legacy advanced-search form):
   `record_path`, and a delete path MUST call `fixity::forget` (or list the table in `books_delete::forget_in_app_db`).
 - **Run it**: `/admin/fixity` ("Verify now", queue job "Checksum Verification"), or
   `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity [all|new] [limit]` (exit 1 on corrupt, changed
-  or missing; `fixity-manifest` prints `sha256sum -c` lines). Files are read oldest-verified first, so a nightly
-  `fixity all 3000` covers the library in rounds. NOT run on the live library yet (2026-12-16); read time is unmeasured.
+  or LOST; `fixity-manifest` prints `sha256sum -c` lines). "Lost" = had a baseline and the file is gone. A catalogue file
+  that was absent at the first pass (never recorded) is `missing`: it warns on stderr but does not set the exit code, so a
+  reviewed gap cannot block every backup. Files are read oldest-verified first, so a nightly `fixity all 3000` covers the
+  library in rounds.
+- **First pass, 2026-12-16** (04:20-04:43 UTC, 23 min for 242.9 GB, host load peaked ~30): 29,409 baselines (262.7 GB), 0
+  corrupt, 0 changed, 0 wrong-type. Run it detached (`docker exec ... sh -c 'nohup su -s /bin/sh abc -c "..." &'`): as
+  `abc`, not root, so the new rows in `app.db` stay owned by the app user. `missing` (no baseline, catalogue row with no
+  file): books 2074, 2101, 2160, 24648. Structural problems, all previously known: 6966 PDF truncated (131,072 bytes,
+  no trailer), 8365 PDF damaged (`pdfinfo`: invalid XRef), 7501-7503 EPUB 989-byte `tmp*` stubs (no `container.xml`).
+  They are baselined as they are (`kind` records the problem), so a later pass does not flag them as changed.
 - **Backup**: `scripts/backup.sh run|status|restore-test` (restic or rclone, destination from
   `~/.config/pustaka/backup.env`; none configured, neither tool installed on this host). It runs a fixity pass first and
-  refuses to back up when files are corrupt/changed/missing, copies a consistent snapshot of both databases plus `.key`
+  refuses to back up when files are corrupt, changed or lost, copies a consistent snapshot of both databases plus `.key`
   and clippings, verifies, and only then writes `data/backup/confirmed.sha256` (through the container, `/config/backup`).
-- **PDF replace is gated** (`fixity::gate_replace`, called by `PdfCompress` before Ghostscript): the original must equal its
-  baseline AND its hash must be in `confirmed.sha256`; `REPLACE_WITHOUT_BACKUP=1` waives the second condition. A copy-only
-  compression is not gated. Without a configured backup, replace therefore refuses by design.
+- **PDF replace keeps the original** (decided 2026-12-16): `PdfCompress` with `replace` first checks the library PDF equals
+  its baseline (`fixity::gate_replace`; a file that differs from its recorded checksum is refused), then copies it to
+  `<app.db dir>/processed_books/pdf_compression/<id>/original/<sha256>.pdf` (`fixity::preserve_original`: hashed while
+  written, compared with the baseline, `fsync`, atomic rename, so a short write or a source that changed aborts before the
+  library is touched), and only then swaps in the compressed file. Nothing deletes a kept original; recovery is copying it
+  back over the library file and `fixity` / `/admin/fixity` "Keep as is" to rebaseline. The record
+  (`CompressionRecord.original`, `original_sha256`) and the audit row carry the path and hash; `previous_sha256` in
+  `fixity_file` holds it too. COST: the originals sit on the SAME disk as the library (91% full, ~89 GB free on
+  2026-12-16), so every replace keeps its full original size again; they protect against a bad compression, NOT against
+  losing the disk, and `scripts/backup.sh` copies `processed_books/pdf_compression` off-host with the library. Watch the
+  space before bulk replaces. A copy-only compression is unchanged (output under the same folder, library untouched).
 - OAI `Identify` carries no link to the policy: a `<description>` needs a registered schema container and was not worth the
   harvester risk.
 

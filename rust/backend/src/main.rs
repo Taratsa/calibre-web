@@ -149,7 +149,7 @@ async fn main() {
         return;
     }
     // `taratsa_backend fixity [all|new] [limit]`: the admin "Verify now" pass from the shell (cron, or before a backup).
-    // Exit status 1 when any file is corrupt, changed or missing, so a scheduler can alert on it.
+    // Exit status 1 when any file is corrupt, changed or lost since its baseline, so a scheduler can alert on it.
     if subcommand.as_deref() == Some("fixity") {
         let app_db =
             PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
@@ -180,7 +180,15 @@ async fn main() {
         match outcome {
             Ok(summary) => {
                 println!("{}", summary.describe());
-                if summary.corrupt + summary.changed + summary.missing > 0 {
+                // Exit 1 = damage a backup must not copy over a good copy (corrupt, rewritten, or lost since its
+                // baseline). Files that were already absent at the first pass only warn: the operator has reviewed them.
+                let unrecorded = summary.missing - summary.lost;
+                if unrecorded > 0 {
+                    eprintln!(
+                        "warning: {unrecorded} catalogue file(s) are not on disk and never had a checksum"
+                    );
+                }
+                if summary.corrupt + summary.changed + summary.lost > 0 {
                     std::process::exit(1);
                 }
             }

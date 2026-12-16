@@ -3,8 +3,9 @@
 #
 # Why it exists: the library (library/, ~270 GB) and both SQLite databases live on ONE disk. NDSA Levels, Storage
 # level 1 asks for two complete copies in separate locations. This script makes the second one and records which
-# checksums the copy is VERIFIED to hold, which is what lets the PDF "replace" button delete an original
-# (rust/backend/src/fixity.rs `gate_replace` reads data/backup/confirmed.sha256).
+# checksums the copy is VERIFIED to hold (data/backup/confirmed.sha256, shown on /admin/fixity). The PDF "replace" button
+# does NOT depend on it: a replace keeps the original under data/processed_books/pdf_compression/<id>/original/, and
+# this script copies those originals off-host too.
 #
 # It never writes to library/ and never runs as part of the web process. Needs ONE of: restic, or rclone.
 #
@@ -31,6 +32,9 @@ BACKUP_TOOL="${BACKUP_TOOL:-}"
 CONFIRMED_DIR="/config/backup"
 STAGE="${STAGE:-${TMPDIR:-/var/tmp}/pustaka-backup-stage}"
 FIXITY_LIMIT="${FIXITY_LIMIT:-3000}"   # files re-read per run; new files are always read first
+# Originals kept by PDF replacement (and copy-only compressions): the only copy of the pre-compression bytes.
+KEPT_ORIGINALS="${KEPT_ORIGINALS:-$DATA/processed_books/pdf_compression}"
+KEPT=(); [ -d "$KEPT_ORIGINALS" ] && KEPT=("$KEPT_ORIGINALS")
 LOG() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
 backend() { docker exec "$CONTAINER" /usr/local/bin/taratsa_backend "$@"; }
@@ -72,7 +76,7 @@ stage() {
 
 run_restic() {
   # metadata.db is backed up from the consistent snapshot in $STAGE, not live
-  restic backup --tag pustaka --one-file-system --exclude "$LIBRARY/metadata.db*" "$LIBRARY" "$STAGE"
+  restic backup --tag pustaka --one-file-system --exclude "$LIBRARY/metadata.db*" "$LIBRARY" "$STAGE" "${KEPT[@]}"
   restic check --read-data-subset=2%      # re-reads a slice of the repository every run
   restic forget --tag pustaka --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --prune
 }
@@ -80,6 +84,7 @@ run_restic() {
 run_rclone() {
   rclone sync "$LIBRARY" "$RCLONE_DEST/library" --checksum --fast-list --transfers 4 --exclude 'metadata.db*'
   rclone sync "$STAGE" "$RCLONE_DEST/stage" --checksum
+  [ -d "$KEPT_ORIGINALS" ] && rclone sync "$KEPT_ORIGINALS" "$RCLONE_DEST/pdf_compression" --checksum
   # `check` compares hashes on both sides; a destination without hashes (e.g. plain sftp) falls back to size and can
   # not prove the bytes, so --download re-reads them.
   rclone check "$LIBRARY" "$RCLONE_DEST/library" --one-way --exclude 'metadata.db*' ${RCLONE_CHECK_FLAGS:---download}
@@ -94,9 +99,11 @@ confirm() {
 
 cmd_run() {
   check_config
-  # 1. The library must be intact BEFORE it is copied, or bit rot is faithfully backed up. Exit 1 = corrupt/changed/missing.
+  # 1. The library must be intact BEFORE it is copied, or bit rot is faithfully backed up. Exit 1 = corrupt, changed or
+  #    lost since a baseline (a mirror would propagate the deletion). Never-recorded absent files do not block.
   if ! backend fixity all "$FIXITY_LIMIT"; then
-    LOG "fixity found corrupt, changed or missing files: NOT backing up. Review /admin/fixity first."
+    LOG "fixity found corrupt, changed or lost files: NOT backing up. Review /admin/fixity first."
+    LOG "(catalogue files that never had a checksum and are absent only warn; see docs/BACKLOG.md)"
     exit 1
   fi
   stage

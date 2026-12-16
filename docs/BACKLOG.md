@@ -6,9 +6,10 @@ why, and how to finish it. Remove an item when it ships (and move what is perman
 ## Off-host backup destination (NDSA Storage L1)
 
 **Status (2026-12-16):** the tooling is built, the destination is not chosen, so there is still ONE copy of the library
-(`library/` ~268 GB plus `data/` ~15 GB on one disk, `/dev/vda3`, 91% used). Until this is done the PDF "replace" button
-refuses by design (`fixity::gate_replace` needs the original's hash in `data/backup/confirmed.sha256`), and the policy
-page `/kebijakan-preservasi/` says no second copy exists. Assessment: [`preservation-assessment.md`](preservation-assessment.md).
+(`library/` ~268 GB plus `data/` ~15 GB on one disk, `/dev/vda3`, 91% used), and the policy page
+`/kebijakan-preservasi/` says so. PDF replace does not wait for this: it keeps each original beside the data directory,
+but that is the same disk, so it guards against a bad compression, not against losing the disk. Kept originals grow with
+every replace, which costs space on a nearly full disk. Assessment: [`preservation-assessment.md`](preservation-assessment.md).
 
 **Decide:** a destination with ~300 GB free that is not this disk (the Tailscale GPU host `100.73.167.16` if it has the
 space, or object storage). Prefer `restic` (dedup, `restic check --read-data-subset`) over an `rclone` mirror.
@@ -17,10 +18,11 @@ space, or object storage). Prefer `restic` (dedup, `restic check --read-data-sub
 1. Install `restic` (or `rclone`) on this host; neither is present.
 2. Write `~/.config/pustaka/backup.env`: `BACKUP_TOOL=restic`, `RESTIC_REPOSITORY=...`, `RESTIC_PASSWORD_FILE=...` (see the
    header of `scripts/backup.sh`). Keep a copy of the repository password somewhere other than this host: lose it and the backup is unreadable.
-3. Build and deploy the image, then run the first checksum pass:
-   `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity all 0`. Review every `corrupt`, `missing`
-   and non-`ok` row at `/admin/fixity` BEFORE backing up. Expect exactly 4 `missing` rows (books 2074, 2101, 2160, 24648)
-   and no `wrong-type`: a first-bytes check on 2026-12-16 found every PDF/EPUB file's type correct. Anything else is new.
+3. The first checksum pass ran on 2026-12-16 (baselines exist; details in `AGENTS.md`). Before the first backup, run
+   `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity all 0` once more: this is the first real
+   verification (every file is compared with its baseline), expect 0 corrupt/changed and the same 4 never-recorded
+   `missing` files (2074, 2101, 2160, 24648). Five files are damaged and were baselined as they are (6966, 8365,
+   7501-7503); replace or remove them first, or the backup will faithfully copy damage.
 4. `scripts/backup.sh run`, then `scripts/backup.sh restore-test`; add cron lines (nightly `run`, weekly `restore-test`,
    `status` for alerting) and measure the first run's duration.
 5. Update the "Status saat ini" section of `frontend/src/pages/kebijakan-preservasi.astro`, re-run the assessment, and

@@ -32,7 +32,12 @@ pub struct Summary {
     pub verified: usize,
     pub changed: usize,
     pub corrupt: usize,
+    /// Files the catalogue lists that are not on disk (or cannot be read).
     pub missing: usize,
+    /// The subset of `missing` that HAD a baseline: a file that existed and is gone. A file never recorded (already
+    /// absent at the first pass) is only `missing`, which a backup tolerates; a lost one is not, because a mirroring
+    /// backup would propagate the deletion.
+    pub lost: usize,
     pub bad_kind: usize,
     pub bytes: u64,
 }
@@ -40,7 +45,7 @@ pub struct Summary {
 impl Summary {
     pub fn describe(&self) -> String {
         format!(
-            "{} read ({:.1} GB): {} new baselines, {} verified unchanged, {} changed, {} corrupt, {} missing, {} with a structural problem",
+            "{} read ({:.1} GB): {} new baselines, {} verified unchanged, {} changed, {} corrupt, {} missing ({} of them lost since a baseline), {} with a structural problem",
             self.files,
             self.bytes as f64 / (1024.0 * 1024.0 * 1024.0),
             self.recorded,
@@ -48,6 +53,7 @@ impl Summary {
             self.changed,
             self.corrupt,
             self.missing,
+            self.lost,
             self.bad_kind
         )
     }
@@ -189,6 +195,7 @@ pub fn verify_library(
         else {
             summary.missing += 1;
             if baseline.is_some() {
+                summary.lost += 1;
                 let _ = mark(
                     &conn,
                     entry.book,
@@ -207,6 +214,7 @@ pub fn verify_library(
             Err(error) => {
                 tracing::warn!(book = entry.book, path = %path.display(), %error, "cannot read file for checksum");
                 summary.missing += 1;
+                summary.lost += usize::from(baseline.is_some());
                 continue;
             }
         };
@@ -387,6 +395,8 @@ mod tests {
         let f = fixture();
         let first = run(&f, Mode::All);
         assert_eq!((first.recorded, first.verified, first.missing), (2, 0, 1));
+        // Book 3 never had a file: missing, but not "lost", so it must not block a backup.
+        assert_eq!(first.lost, 0);
         let second = run(&f, Mode::All);
         assert_eq!((second.recorded, second.verified), (0, 2));
         let manifest = fixity::manifest(&f.app).unwrap();
@@ -433,6 +443,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_vanishes_after_its_baseline_is_lost_but_one_never_recorded_is_not() {
+        let f = fixture();
+        run(&f, Mode::All);
+        std::fs::remove_file(f.library.join("x/A (1)/A.pdf")).unwrap();
+        let second = run(&f, Mode::All);
+        assert_eq!((second.missing, second.lost, second.verified), (2, 1, 1));
+        let conn = fixity::open(&f.app).unwrap();
+        assert_eq!(
+            fixity::record_of(&conn, 1, "PDF").unwrap().unwrap().status,
+            "missing"
+        );
+    }
+
+    #[test]
     fn a_truncated_pdf_and_a_wrong_type_are_labelled_without_failing_the_pass() {
         let f = fixture();
         std::fs::write(f.library.join("x/A (1)/A.pdf"), b"%PDF-1.4\nno trailer").unwrap();
@@ -473,21 +497,31 @@ mod tests {
     }
 
     #[test]
-    fn a_replace_needs_an_intact_original_that_a_backup_has_confirmed() {
+    fn a_replace_needs_an_intact_original_and_keeps_it() {
         let f = fixture();
         let file = f.library.join("x/A (1)/A.pdf");
         let stop = || false;
-        let error = fixity::gate_replace(&f.app, &f.library, 1, "PDF", &file, &stop).unwrap_err();
-        assert!(
-            error.contains("not in a verified off-host backup"),
-            "{error}"
-        );
         let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
             std::fs::read(&file).unwrap(),
         ));
-        let confirmed = fixity::confirmed_path(&f.app);
-        std::fs::create_dir_all(confirmed.parent().unwrap()).unwrap();
-        std::fs::write(&confirmed, format!("{hash}  x/A (1)/A.pdf\n")).unwrap();
+        // The original is copied aside and verified; a second call reuses it.
+        let kept_dir = f.library.join("kept");
+        let kept = fixity::preserve_original(&file, &kept_dir, &hash, "PDF", &stop).unwrap();
+        assert_eq!(
+            kept.file_name().unwrap().to_string_lossy(),
+            format!("{hash}.pdf")
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&file).unwrap());
+        assert_eq!(
+            fixity::preserve_original(&file, &kept_dir, &hash, "PDF", &stop).unwrap(),
+            kept
+        );
+        // A source that is not the hashed bytes keeps nothing and leaves no partial file.
+        let other = f.library.join("x/B (2)/B.pdf");
+        let error = fixity::preserve_original(&other, &kept_dir, &"0".repeat(64), "PDF", &stop)
+            .unwrap_err();
+        assert!(error.contains("changed while"), "{error}");
+        assert_eq!(std::fs::read_dir(&kept_dir).unwrap().count(), 1);
         assert_eq!(
             fixity::gate_replace(&f.app, &f.library, 1, "PDF", &file, &stop).unwrap(),
             hash
