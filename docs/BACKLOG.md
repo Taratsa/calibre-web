@@ -19,7 +19,8 @@ space, or object storage). Prefer `restic` (dedup, `restic check --read-data-sub
    header of `scripts/backup.sh`). Keep a copy of the repository password somewhere other than this host: lose it and the backup is unreadable.
 3. Build and deploy the image, then run the first checksum pass:
    `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity all 0`. Review every `corrupt`, `missing`
-   and non-`ok` row at `/admin/fixity` BEFORE backing up (the 78 known non-PDF "PDF" files should show `wrong-type`).
+   and non-`ok` row at `/admin/fixity` BEFORE backing up. Expect exactly 4 `missing` rows (books 2074, 2101, 2160, 24648)
+   and no `wrong-type`: a first-bytes check on 2026-12-16 found every PDF/EPUB file's type correct. Anything else is new.
 4. `scripts/backup.sh run`, then `scripts/backup.sh restore-test`; add cron lines (nightly `run`, weekly `restore-test`,
    `status` for alerting) and measure the first run's duration.
 5. Update the "Status saat ini" section of `frontend/src/pages/kebijakan-preservasi.astro`, re-run the assessment, and

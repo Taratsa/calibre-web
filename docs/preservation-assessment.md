@@ -41,8 +41,9 @@ derived. A second full copy doubles storage by design; `restic` deduplicates and
 
 1. **Run the first checksum pass** over the live library (~270 GB; read time unmeasured, expect tens of minutes at disk
    speed). `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity all 0`, or `/admin/fixity`. Review
-   every `corrupt`, `missing` and non-`ok` structure row. The 78 known non-PDF "PDF" files (`AGENTS.md`) should show as
-   `wrong-type`.
+   every `corrupt`, `missing` and non-`ok` structure row. Expected baseline: 4 `missing` (books 2074, 2101, 2160, 24648)
+   and no `wrong-type`; a first-bytes check on 2026-12-16 of all 29,364 files (14,411 PDF, 14,953 EPUB) found every type
+   correct. That check cannot see truncation or a corrupt zip, which is what the structural check in the pass adds.
 2. **Choose a destination and configure `~/.config/pustaka/backup.env`** (`BACKUP_TOOL`, repository/remote). Needs a
    host with ~270 GB free that is not this disk. Neither `restic` nor `rclone` is installed on this host today.
 3. **Run `scripts/backup.sh run`**, then `scripts/backup.sh restore-test`. Cron suggestion (not installed):

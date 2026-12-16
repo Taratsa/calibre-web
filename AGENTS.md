@@ -1884,6 +1884,10 @@ Two live search systems (plus the legacy advanced-search form):
   OCR warning. Heading levels in the file are the page's (demoted) levels, so the document's top heading is `##` under
   the book's `#`. File name `<title slug>-<pdf|epub>.<md|txt>`. Checked in Chromium against books 21620 (PDF), 8141
   (EPUB), 7958 (PDF and EPUB): no HTML tags left, Markdown length within 1% of the article's `innerText` for the last three
+- **Resolved by 2026-12-16:** a first-bytes check of all 29,364 `data` rows found every `PDF` starting with `%PDF-` and every
+  `EPUB` a zip, so the wrong-type files described below are gone from the library. The guard stays for new uploads.
+  Four rows still list a file that is not on disk (books 2074, 2101, 2160, 24648; 2160 has only `metadata.opf`, 24648 an
+  empty folder): the first checksum pass reports them as `missing`.
 - A PDF format whose file is not a PDF (68 MP3, 2 MP4, 8 saved Google Drive "virus scan" HTML pages were uploaded under
   the PDF format) gets `OcrNoTextError("File is not a PDF")` from `_check_pdf_file()` (cps/ocr_service.py, looks for
   `%PDF-` in the first KB). `/api/read/<id>/ocr/status/pdf`, the POST queue and the page answer 404, so the book page
@@ -1895,7 +1899,7 @@ Two live search systems (plus the legacy advanced-search form):
   only after a successful run). Books added since 2026-11-18 were refreshed this way
 - OCR coverage (2026-11-26): 20,672 of 20,774 PDF/EPUB formats have cached text (9,249 pdf, 11,423 epub). The remaining
   formats fail permanently and must not be queued again: 78 "PDF" files that are MP3/MP4/HTML (rejected by
-  `_check_pdf_file`), 4 PDFs the OCR server cannot open (`INVALID_PDF`: 6972, 6967, 6966, 3820), 8365
+  `_check_pdf_file`; no longer in the library, see above), 4 PDFs the OCR server cannot open (`INVALID_PDF`: 6972, 6967, 6966, 3820), 8365
   (`PDF_RENDER_FAILED` at page 102/110; Ghostscript rasterizes those pages fine, so it is the server's renderer),
   1 EPUB with no text layer at all (1339, 53 images only), 3 junk 2 KB EPUBs (7501-7503), and 2 PDFs over the OCR
   server's page limit (`PDF_TOO_LARGE`, default `MAX_PDF_PAGES` 2000: 17326 has 3,053 pages, 17813 has 2,595). Raise
