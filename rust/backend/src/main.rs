@@ -191,6 +191,13 @@ async fn main() {
                 if summary.corrupt + summary.changed + summary.lost > 0 {
                     std::process::exit(1);
                 }
+                if summary.unverified > 0 {
+                    eprintln!(
+                        "{} results were not saved (database busy); run the pass again to verify them",
+                        summary.unverified
+                    );
+                    std::process::exit(2);
+                }
             }
             Err(error) => {
                 eprintln!("fixity failed: {error}");

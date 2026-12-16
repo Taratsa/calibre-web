@@ -40,12 +40,15 @@ pub struct Summary {
     pub lost: usize,
     pub bad_kind: usize,
     pub bytes: u64,
+    /// Results that could not be written to `app.db` (another writer held the lock past the busy timeout). Those rows
+    /// keep their old `verified_at`, so the next pass reads them first; one lock must not abort a 30,000-file pass.
+    pub unverified: usize,
 }
 
 impl Summary {
     pub fn describe(&self) -> String {
         format!(
-            "{} read ({:.1} GB): {} new baselines, {} verified unchanged, {} changed, {} corrupt, {} missing ({} of them lost since a baseline), {} with a structural problem",
+            "{} read ({:.1} GB): {} new baselines, {} verified unchanged, {} changed, {} corrupt, {} missing ({} of them lost since a baseline), {} with a structural problem, {} results not saved (database busy; read again next pass)",
             self.files,
             self.bytes as f64 / (1024.0 * 1024.0 * 1024.0),
             self.recorded,
@@ -54,8 +57,18 @@ impl Summary {
             self.corrupt,
             self.missing,
             self.lost,
-            self.bad_kind
+            self.bad_kind,
+            self.unverified
         )
+    }
+}
+
+/// Record one result without letting a busy database abort the whole pass: the row keeps its previous `verified_at`,
+/// so the next pass reads this file first. Damage counts (`corrupt`, `changed`) are already in the summary.
+fn persist<E: std::fmt::Display>(result: Result<(), E>, summary: &mut Summary, book: i64) {
+    if let Err(error) = result {
+        tracing::warn!(book, %error, "could not record the checksum result");
+        summary.unverified += 1;
     }
 }
 
@@ -230,12 +243,13 @@ pub fn verify_library(
             .into_owned();
         match baseline {
             None => {
-                fixity::upsert_baseline(&conn, entry.book, &entry.format, &relative, &scan)
-                    .map_err(|error| error.to_string())?;
+                let result =
+                    fixity::upsert_baseline(&conn, entry.book, &entry.format, &relative, &scan);
+                persist(result, &mut summary, entry.book);
                 summary.recorded += 1;
             }
             Some((hash, _, _, _)) if *hash == scan.sha256 => {
-                mark(
+                let result = mark(
                     &conn,
                     entry.book,
                     &entry.format,
@@ -243,8 +257,8 @@ pub fn verify_library(
                     None,
                     Some(scan.kind),
                     Some(&relative),
-                )
-                .map_err(|error| error.to_string())?;
+                );
+                persist(result, &mut summary, entry.book);
                 summary.verified += 1;
             }
             Some((_, size, mtime, _)) => {
@@ -255,7 +269,7 @@ pub fn verify_library(
                 } else {
                     summary.changed += 1;
                 }
-                mark(
+                let result = mark(
                     &conn,
                     entry.book,
                     &entry.format,
@@ -263,8 +277,8 @@ pub fn verify_library(
                     Some(&scan.sha256),
                     Some(scan.kind),
                     Some(&relative),
-                )
-                .map_err(|error| error.to_string())?;
+                );
+                persist(result, &mut summary, entry.book);
             }
         }
     }
