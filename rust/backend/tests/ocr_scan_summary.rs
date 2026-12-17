@@ -75,6 +75,29 @@ async fn scan(queue: &Queue, dir: &TempDir, config: &Config) -> TaskView {
     panic!("scan did not finish: {:?}", queue.tasks());
 }
 
+#[test]
+fn scans_start_with_the_newest_books_backward() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("metadata.db");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE books (id INTEGER PRIMARY KEY, path TEXT);
+             CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, name TEXT);
+             INSERT INTO books VALUES (1, 'A'), (2, 'B'), (3, 'C');
+             INSERT INTO data VALUES (1, 1, 'EPUB', 'One'), (2, 2, 'EPUB', 'Two'),
+                                         (3, 2, 'PDF', 'Two'), (4, 3, 'EPUB', 'Three');",
+        )
+        .unwrap();
+    drop(connection);
+    let rows = ocr_job::scan_rows(&path, &[]).unwrap();
+    let order: Vec<(i64, &str)> = rows
+        .iter()
+        .map(|row| (row.book, row.format.as_str()))
+        .collect();
+    assert_eq!(order, [(3, "EPUB"), (2, "PDF"), (2, "EPUB"), (1, "EPUB")]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rerun_names_only_the_files_that_are_new() {
     let dir = TempDir::new().unwrap();

@@ -238,7 +238,7 @@ pub fn scan_rows(metadata_db: &Path, book_ids: &[i64]) -> Result<Vec<ScanRow>, S
     let mut statement = connection
         .prepare(
             "SELECT b.id, upper(d.format), d.name, b.path FROM books b JOIN data d ON d.book = b.id
-             WHERE d.format IN ('PDF', 'EPUB') ORDER BY b.id, d.format",
+             WHERE d.format IN ('PDF', 'EPUB') ORDER BY b.id DESC, d.format DESC",
         )
         .map_err(|e| e.to_string())?;
     let rows = statement

@@ -1467,8 +1467,8 @@ Two live search systems (plus the legacy advanced-search form):
   Cancelled 5), progress, message, `hidden`/`self_cleanup`, cancel of a waiting AND a running task, "keep newest 20
   finished", and the start-hour/duration window. A library would be wrapped in that anyway, and there is no
   Redis/Postgres here.
-- `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` are Rust (`tasks_admin.rs`): 5 s htmx polling, admin sees all
-  / a user sees own, progress, runtime, CSRF-protected admin cancel. Tests: `tests/tasks_admin.rs`; `jobs.rs` has 7
+- `/tasks`, `/tasks/rows` and `POST /tasks/<id>/cancel` are Rust (`tasks_admin.rs`): 5 s htmx polling, the rows list newest
+  task first, admin sees all / a user sees own, progress, runtime, CSRF-protected admin cancel. Tests: `tests/tasks_admin.rs`; `jobs.rs` has 7
   unit tests (order, cancel waiting/running, panic, hidden, self-cleanup, retained-dead, window end).
 - Job history is in app.db (`task_history`, `task_history_sequence`), written on create/start/finish: a task waiting
   or running at a restart is marked failed with "Interrupted by backend restart" and never re-run; hidden tasks are
@@ -1959,7 +1959,8 @@ Two live search systems (plus the legacy advanced-search form):
   Not verified: a run above 2,000 pages. `PDF_RENDER_FAILED` on books that worked earlier the same day (28857) is a
   degraded renderer, not a limit; restart TurboOCR. Still open: 8365 streams 110/296 pages; server reports
   `PDF_RENDER_FAILED` for 28549, 28731, 28853, 28855, 28856, 28857 at any client timeout
-- **`ocr-scan` subcommand** (2026-12-14, `fac092f64` + `main.rs`): `run_scan` is the scan loop with callbacks, used by
+- **`ocr-scan` subcommand** (2026-12-14, `fac092f64` + `main.rs`): `run_scan` is the scan loop with callbacks (newest book
+  ID first, then older, with each book's formats in descending order), used by
   `OcrScan` and by `docker exec calibre-web-automated /usr/local/bin/taratsa_backend ocr-scan [ids]` (comma-separated
   book ids, omit for the whole library). It exists because the admin "Scan" button needs a browser session, and it retries
   the books an outage skipped. The CLI is not a queue task (`/tasks` shows nothing) and its pushes into Manticore go

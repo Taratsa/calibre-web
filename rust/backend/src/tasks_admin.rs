@@ -148,10 +148,11 @@ fn rows_html(
 ) -> String {
     let admin = access.role & ROLE_ADMIN != 0;
     let mut body = String::from("<tbody id=\"taskrows\">");
-    let tasks: Vec<&TaskView> = tasks
+    let mut tasks: Vec<&TaskView> = tasks
         .iter()
         .filter(|task| admin || task.user == user)
         .collect();
+    tasks.sort_by_key(|task| std::cmp::Reverse(task.num));
     for task in &tasks {
         let message = if task.message.is_empty() {
             task.name.clone()

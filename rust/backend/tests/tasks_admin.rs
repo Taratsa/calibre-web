@@ -285,6 +285,41 @@ async fn rows_poll_and_admin_cancel_use_the_same_csrf_contract() {
 }
 
 #[tokio::test]
+async fn the_rows_list_the_newest_task_first() {
+    let fixture = fixture();
+    let cookie = login(&fixture, "adminzxc").await;
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let older = fixture.state.queue().add(
+        Some("adminzxc"),
+        Hold {
+            release: release.clone(),
+            started: started.clone(),
+        },
+        false,
+    );
+    let newer = fixture.state.queue().add(
+        Some("adminzxc"),
+        Hold {
+            release: release.clone(),
+            started: started.clone(),
+        },
+        false,
+    );
+    for _ in 0..200 {
+        if fixture.state.queue().tasks().len() == 2 {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    let rows = request(&fixture, "GET", "/tasks/rows", Some(&cookie), None).await;
+    let newer_row = rows.body.find(&format!("/tasks/{newer}/cancel")).unwrap();
+    let older_row = rows.body.find(&format!("/tasks/{older}/cancel")).unwrap();
+    assert!(newer_row < older_row, "{}", rows.body);
+    release.store(true, Ordering::SeqCst);
+}
+
+#[tokio::test]
 async fn anonymous_and_non_admin_cancel_are_refused() {
     let fixture = fixture();
     let anonymous = request(&fixture, "GET", "/tasks", None, None).await;
