@@ -308,71 +308,8 @@ pub fn confirmed_hashes(path: &Path) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// Keep a verified copy of `source` under `directory` as `<sha256>.<extension>` before the library file is changed, and
-/// return its path. The copy is a real copy, not a link: the data directory and the library are separate mounts. It is
-/// hashed while it is written and compared with `expected_sha256`, so a source that changed after the gate, or a short
-/// write on a full disk, aborts before anything in the library is touched. A copy already kept under that name is
-/// reused (the same original compressed twice). Nothing here ever deletes a kept original.
-pub fn preserve_original(
-    source: &Path,
-    directory: &Path,
-    expected_sha256: &str,
-    extension: &str,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<PathBuf, String> {
-    use std::io::Write;
-    std::fs::create_dir_all(directory)
-        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
-    let target = directory.join(format!("{expected_sha256}.{}", extension.to_lowercase()));
-    let source_size = std::fs::metadata(source)
-        .map_err(|error| format!("cannot read {}: {error}", source.display()))?
-        .len();
-    if std::fs::metadata(&target).is_ok_and(|kept| kept.len() == source_size) {
-        return Ok(target);
-    }
-    let partial = directory.join(format!(".{expected_sha256}.part"));
-    let copy = || -> Result<(), String> {
-        let mut input = std::fs::File::open(source)
-            .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
-        let mut output = std::fs::File::create(&partial)
-            .map_err(|error| format!("cannot write {}: {error}", partial.display()))?;
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0u8; CHUNK];
-        let mut written: u64 = 0;
-        loop {
-            if cancelled() {
-                return Err("cancelled".to_owned());
-            }
-            let read = input.read(&mut buffer).map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-            output
-                .write_all(&buffer[..read])
-                .map_err(|error| format!("cannot keep the original (disk full?): {error}"))?;
-            written += read as u64;
-        }
-        output
-            .sync_all()
-            .map_err(|error| format!("cannot keep the original: {error}"))?;
-        if written != source_size || hex::encode(hasher.finalize()) != expected_sha256 {
-            return Err(
-                "the original changed while it was being kept; nothing was replaced".to_owned(),
-            );
-        }
-        std::fs::rename(&partial, &target).map_err(|error| error.to_string())
-    };
-    let outcome = copy();
-    if outcome.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    outcome.map(|()| target)
-}
-
 /// A file may only be replaced when its bytes are intact (equal to the baseline). Returns the hash of the original,
-/// which the caller then keeps with [`preserve_original`]: a replacement never destroys the original, so no off-host
-/// backup is required for it.
+/// which the caller logs: the replacement DELETES the original, so an off-host backup is the only way back.
 pub fn gate_replace(
     app_db: &Path,
     library: &Path,

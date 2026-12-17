@@ -42,6 +42,8 @@ use tokio_util::io::ReaderStream;
 pub const REPORT_VERSION: u32 = 1;
 /// TurboOCR keeps a 300 dpi floor when it rebuilds an undecodable page, so 300 dpi is the OCR-safe target.
 const TARGET_DPI: f64 = 300.0;
+/// Long-edge floor for colour/grey scans (~214 dpi on A4). Smaller sources must not shrink.
+const OCR_MIN_EDGE_PX: f64 = 2500.0;
 /// Encoder overhead over the pure pixel ratio at the target resolution. Pillow's q75 re-encode measured 0.98x
 /// on book 349's pages; Ghostscript at QFactor 0.4 measured ~1.1x, part of which is its re-encode of untouched
 /// images. 1.05 is the middle for a downsample-only pass at a quality that keeps OCR clean.
@@ -207,9 +209,7 @@ pub struct CompressionRecord {
     pub at: String,
     #[serde(default)]
     pub replaced: bool,
-    /// A replacement keeps the original it replaced, verified, at this path (`.../<id>/original/<sha256>.pdf`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub original: Option<String>,
+    /// SHA-256 of the library PDF a replacement overwrote. The original itself is not kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_sha256: Option<String>,
 }
@@ -305,10 +305,10 @@ fn tail_of(path: &Path, limit: usize) -> String {
 pub fn compress_pdf(
     source: &Path,
     output: &Path,
-    ppi: f64,
+    lossy: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Compressed, String> {
-    compress_with("gs", source, output, ppi, cancelled)
+    compress_with("gs", source, output, lossy, cancelled)
 }
 
 /// [`compress_pdf`] with an explicit program, so a test can stand a script in for Ghostscript.
@@ -316,16 +316,17 @@ fn compress_with(
     program: &str,
     source: &Path,
     output: &Path,
-    ppi: f64,
+    lossy: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Compressed, String> {
     let before = std::fs::metadata(source)
         .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
         .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
-    let pages = Document::load(source)
-        .map_err(|error| format!("cannot parse {}: {error}", source.display()))?
-        .get_pages()
-        .len() as i64;
+    let document = Document::load(source)
+        .map_err(|error| format!("cannot parse {}: {error}", source.display()))?;
+    let pages = document.get_pages().len() as i64;
+    let ppi = compression_ppi(&document, lossy)?;
+    drop(document);
     if let Some(directory) = output.parent() {
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     }
@@ -527,8 +528,19 @@ pub fn analyse_document(document: &Document) -> Facts {
             facts.text_pages += 1;
         }
         let mut form_path = Vec::new();
-        let placed = walk_page_content(document, page_id, &mut factors, &mut form_path);
-        if placed == 0 {
+        let placed = walk_page_content(
+            document,
+            page_id,
+            &mut |id, facts, matrix| {
+                let factor = placement_factor(matrix, facts.width, facts.height);
+                factors
+                    .entry(id)
+                    .and_modify(|value| *value = value.min(factor))
+                    .or_insert(factor);
+            },
+            &mut form_path,
+        );
+        if placed.unwrap_or_default() == 0 {
             // A content stream this parser cannot read: fall back to the page box, which is exact for a full-page
             // scan and a lower bound for a smaller placement.
             fallback_page_images(document, page_id, &mut factors);
@@ -557,37 +569,48 @@ pub fn analyse_document(document: &Document) -> Facts {
 /// cut 37% of a 12-page sample at 42.7 dB PSNR against the original, 2048 px cut 64% at 41.3 dB.
 pub const LOSSY_MAX_EDGE_PX: f64 = 3000.0;
 
-/// The ppi that brings the largest colour/grey image down to [`LOSSY_MAX_EDGE_PX`] on its long edge, from its
-/// resolution against the page box (exact for a full-page scan). Ghostscript applies one ppi to every image, so the
-/// biggest image decides. `None` when nothing is above the cap, so the pass would change no pixels.
-pub fn lossy_ppi(document: &Document) -> Option<f64> {
-    let mut best: Option<(f64, f64)> = None;
-    for (_, page_id) in document.get_pages() {
-        let (Some((width, height)), Some(resources)) = (
-            media_box(document, page_id),
-            page_resources(document, page_id),
-        ) else {
-            continue;
-        };
-        let (width, height) = if rotation(document, page_id) % 180 == 90 {
-            (height, width)
-        } else {
-            (width, height)
-        };
-        let mut ids = Vec::new();
-        collect_images(document, resources, &mut HashSet::new(), &mut ids, 0);
-        for id in ids {
-            let Some(image) = image_facts(document, id).filter(|image| !image.mono) else {
-                continue;
-            };
-            let long_edge = image.width.max(image.height) as f64;
-            let dpi = (image.width as f64 * 72.0 / width).max(image.height as f64 * 72.0 / height);
-            if long_edge > LOSSY_MAX_EDGE_PX && best.is_none_or(|(edge, _)| long_edge > edge) {
-                best = Some((long_edge, dpi));
+/// Ghostscript uses one resolution for the document. Every draw (including repeated uses
+/// at different sizes) contributes a lower bound. Never guess from MediaBox for a rewrite.
+fn compression_ppi(document: &Document, lossy: bool) -> Result<f64, String> {
+    let mut floor = 0.0_f64;
+    let mut largest = LOSSY_MAX_EDGE_PX;
+    let mut target = None;
+    let mut highest = 0.0_f64;
+    let mut form_path = Vec::new();
+    for (page, page_id) in document.get_pages() {
+        let mut visit = |_: ObjectId, image: ImageFacts, matrix: Matrix| {
+            if image.mono {
+                return;
             }
-        }
+            let (edge, points) = if image.width > image.height {
+                (image.width, matrix.a.hypot(matrix.b))
+            } else {
+                (image.height, matrix.c.hypot(matrix.d))
+            };
+            let edge = edge as f64;
+            let dpi = edge * 72.0 / points;
+            floor = floor.max(edge.min(OCR_MIN_EDGE_PX) * 72.0 / points);
+            highest = highest.max(dpi);
+            if edge > largest {
+                largest = edge;
+                target = Some(LOSSY_MAX_EDGE_PX * 72.0 / points);
+            }
+        };
+        walk_page_content(document, page_id, &mut visit, &mut form_path)
+            .ok_or_else(|| format!("cannot verify image placement on page {page} for OCR"))?;
     }
-    best.map(|(edge, dpi)| (dpi * LOSSY_MAX_EDGE_PX / edge).max(36.0))
+    let wanted = if lossy {
+        target.ok_or_else(|| format!("no colour or grey image exceeds {LOSSY_MAX_EDGE_PX} px"))?
+    } else {
+        TARGET_DPI
+    };
+    let ppi = wanted.max(floor).ceil();
+    if !ppi.is_finite() || (lossy && ppi >= highest) {
+        return Err(format!(
+            "cannot shrink images within the {OCR_MIN_EDGE_PX} px OCR floor"
+        ));
+    }
+    Ok(ppi)
 }
 
 /// Walk the page's content operators, tracking `cm`/`q`/`Q` and resolving `Do` to image and form XObjects.
@@ -595,24 +618,24 @@ pub fn lossy_ppi(document: &Document) -> Option<f64> {
 fn walk_page_content(
     document: &Document,
     page_id: ObjectId,
-    images: &mut std::collections::HashMap<ObjectId, f64>,
+    visit: &mut impl FnMut(ObjectId, ImageFacts, Matrix),
     form_path: &mut Vec<ObjectId>,
-) -> usize {
-    let Ok(content) = document.get_page_content_with_limit(page_id, 8 * 1024 * 1024) else {
-        return 0;
-    };
-    let Some(resources) = page_resources(document, page_id) else {
-        return 0;
-    };
-    walk_content(
-        document,
-        &content,
-        resources,
-        Matrix::IDENTITY,
-        0,
-        images,
-        form_path,
-    )
+) -> Option<usize> {
+    let content = document
+        .get_page_content_with_limit(page_id, 8 * 1024 * 1024)
+        .ok()?;
+    let empty = Dictionary::new();
+    let resources = page_resources(document, page_id).unwrap_or(&empty);
+    let mut matrix = Matrix::IDENTITY;
+    if let Ok(unit) = document.get_dictionary(page_id).ok()?.get(b"UserUnit") {
+        let unit = document.dereference(unit).ok()?.1.as_float_f64().ok()?;
+        if !unit.is_finite() || unit <= 0.0 {
+            return None;
+        }
+        matrix.a = unit;
+        matrix.d = unit;
+    }
+    walk_content(document, &content, resources, matrix, 0, visit, form_path)
 }
 
 fn walk_content(
@@ -621,12 +644,13 @@ fn walk_content(
     resources: &Dictionary,
     ctm: Matrix,
     depth: usize,
-    images: &mut std::collections::HashMap<ObjectId, f64>,
+    visit: &mut impl FnMut(ObjectId, ImageFacts, Matrix),
     form_path: &mut Vec<ObjectId>,
-) -> usize {
+) -> Option<usize> {
     if depth > 16 {
-        return 0;
+        return None;
     }
+    let mut complete = true;
     let mut seen = 0usize;
     let mut stack: Vec<Matrix> = Vec::new();
     let mut current = ctm;
@@ -649,27 +673,26 @@ fn walk_content(
                 current = matrix.multiply(current);
             }
         }
+        b"BI" => complete = false,
         b"Do" => {
             let Some(Operand::Name(name)) = operands.last() else {
+                complete = false;
                 return;
             };
             let Some((stream, id)) = xobject(document, resources, name) else {
+                complete = false;
                 return;
             };
             let subtype = stream.dict.get(b"Subtype").and_then(Object::as_name).ok();
             match subtype {
                 Some(b"Image") => {
-                    let Some(image) =
-                        id.and_then(|id| image_facts(document, id).map(|facts| (id, facts)))
+                    let Some((id, facts)) =
+                        id.and_then(|id| image_facts(document, id).map(|f| (id, f)))
                     else {
+                        complete = false;
                         return;
                     };
-                    let (id, facts) = image;
-                    let factor = placement_factor(current, facts.width, facts.height);
-                    images
-                        .entry(id)
-                        .and_modify(|value| *value = value.min(factor))
-                        .or_insert(factor);
+                    visit(id, facts, current);
                     seen += 1;
                 }
                 Some(b"Form") => {
@@ -678,11 +701,19 @@ fn walk_content(
                     if let Some(id) = id
                         && form_path.contains(&id)
                     {
+                        complete = false;
                         return;
                     }
-                    let nested_content = stream.decompressed_content().ok();
-                    let Some(nested_content) = nested_content else {
-                        return;
+                    let decoded;
+                    let nested_content = if stream.dict.has(b"Filter") {
+                        let Ok(bytes) = stream.decompressed_content() else {
+                            complete = false;
+                            return;
+                        };
+                        decoded = bytes;
+                        &decoded
+                    } else {
+                        &stream.content
                     };
                     let matrix = form_matrix(document, &stream.dict);
                     let nested = stream
@@ -695,15 +726,19 @@ fn walk_content(
                     if let Some(id) = id {
                         form_path.push(id);
                     }
-                    seen += walk_content(
+                    if let Some(count) = walk_content(
                         document,
-                        &nested_content,
+                        nested_content,
                         nested,
                         matrix.multiply(current),
                         depth + 1,
-                        images,
+                        visit,
                         form_path,
-                    );
+                    ) {
+                        seen += count;
+                    } else {
+                        complete = false;
+                    }
                     if id.is_some() {
                         form_path.pop();
                     }
@@ -713,7 +748,7 @@ fn walk_content(
         }
         _ => {}
     });
-    seen
+    complete.then_some(seen)
 }
 
 fn xobject<'a>(
@@ -801,7 +836,7 @@ fn page_resources(document: &Document, page_id: ObjectId) -> Option<&Dictionary>
     None
 }
 
-fn media_box(document: &Document, page_id: ObjectId) -> Option<(f64, f64)> {
+pub(crate) fn media_box(document: &Document, page_id: ObjectId) -> Option<(f64, f64)> {
     let mut node = document.get_dictionary(page_id).ok()?;
     for _ in 0..64 {
         if let Ok(value) = node.get(b"MediaBox")
@@ -1410,8 +1445,8 @@ impl Job for PdfCompress {
             .ok_or_else(|| format!("Book {} has no PDF format", self.book))?;
         let source = find_pdf(&self.library, &book.path, &book.name)
             .ok_or_else(|| format!("The PDF of book {} is missing on disk", self.book))?;
-        // A replace must start from an intact original (it matches its recorded checksum): that original is then KEPT
-        // (see `preserve_original`), never deleted. Checked before Ghostscript runs, so a refusal costs seconds.
+        // A replace must start from an intact original (it matches its recorded checksum); its hash goes to the audit
+        // row because the original is DELETED by the swap. Checked before Ghostscript runs, so a refusal costs seconds.
         let original_sha256 = if self.replace {
             ctx.message(format!(
                 "Checking the original of book {} against its checksum",
@@ -1443,16 +1478,7 @@ impl Job for PdfCompress {
             book.id,
             megabytes(book.size)
         ));
-        let ppi = if self.lossy {
-            let document = Document::load(&source)
-                .map_err(|error| format!("cannot parse {}: {error}", source.display()))?;
-            lossy_ppi(&document).ok_or_else(|| {
-                format!("no image is longer than {LOSSY_MAX_EDGE_PX:.0} px; a lossy pass would change nothing")
-            })?
-        } else {
-            TARGET_DPI
-        };
-        let compressed = compress_pdf(&source, &output, ppi, &|| ctx.cancelled())?;
+        let compressed = compress_pdf(&source, &output, self.lossy, &|| ctx.cancelled())?;
         if self.replace && !worth_replacing(compressed.before, compressed.after) {
             let _ = std::fs::remove_file(&output);
             return Err(format!(
@@ -1463,32 +1489,19 @@ impl Job for PdfCompress {
                 MIN_SAVING_PERCENT
             ));
         }
-        let kept_original = if self.replace {
-            ctx.message(format!(
-                "Keeping a verified copy of the original of book {}",
-                book.id
-            ));
-            let sha256 = original_sha256
-                .as_deref()
-                .ok_or("internal error: a replace without a checksum")?;
-            match crate::fixity::preserve_original(
-                &source,
-                &directory.join("original"),
-                sha256,
-                "pdf",
-                &|| ctx.cancelled(),
-            ) {
-                Ok(path) => Some(path),
-                Err(error) => {
-                    // The compressed temp file is not needed any more, and the library file is untouched.
-                    let _ = std::fs::remove_file(&output);
-                    return Err(error);
-                }
+        if let Some(hash) = &original_sha256 {
+            // Ghostscript can take minutes. Don't overwrite a newer file or commit a cancelled job.
+            let current = crate::fixity::scan_file(&source, "pdf", &|| ctx.cancelled());
+            if !matches!(&current, Ok(Some(scan)) if scan.sha256 == *hash) || ctx.cancelled() {
+                let _ = std::fs::remove_file(&output);
+                return Err(match current {
+                    Err(error) => format!("cannot recheck the original: {error}"),
+                    Ok(Some(scan)) if scan.sha256 != *hash => {
+                        "original changed during compression".to_owned()
+                    }
+                    _ => "cancelled".to_owned(),
+                });
             }
-        } else {
-            None
-        };
-        if self.replace {
             replace_library_pdf(
                 &self.metadata_db,
                 &self.app_db,
@@ -1505,11 +1518,11 @@ impl Job for PdfCompress {
                 "book",
                 Some(&book.id.to_string()),
                 &format!(
-                    "{} -> {} bytes, {} pages; library PDF replaced, original kept (sha256 {}){}",
+                    "{} -> {} bytes, {} pages; library PDF replaced, original deleted (sha256 {}){}",
                     compressed.before,
                     compressed.after,
                     compressed.pages,
-                    original_sha256.as_deref().unwrap_or("unknown"),
+                    hash,
                     if self.lossy {
                         " (lossy, long edge capped)"
                     } else {
@@ -1529,8 +1542,7 @@ impl Job for PdfCompress {
             pages: compressed.pages,
             at: Utc::now().to_rfc3339(),
             replaced: self.replace,
-            original: kept_original.map(|path| path.display().to_string()),
-            original_sha256: original_sha256.clone(),
+            original_sha256,
         };
         save_compression(&self.root, &record)?;
         ctx.progress(1.0);
@@ -1543,7 +1555,7 @@ impl Job for PdfCompress {
                 / compressed.before.max(1) as f64,
             compressed.pages,
             if self.replace {
-                "; the library PDF was replaced and the original is kept"
+                "; the library PDF was replaced and the original was deleted"
             } else {
                 "; the library file is unchanged"
             }
@@ -1971,8 +1983,8 @@ fn render_page(
             )
         } else {
             label(
-                "Library PDF replaced; original kept",
-                "PDF perpustakaan diganti; berkas asli disimpan",
+                "Library PDF replaced; original deleted",
+                "PDF perpustakaan diganti; berkas asli dihapus",
             )
             .to_owned()
         }
@@ -2061,7 +2073,7 @@ fn render_page(
         label("Run dry run", "Jalankan uji coba")
     ));
     audit.push_str(&out.split_off(run_start));
-    // The main action: compress one book and, by default, replace the library file (the original is kept aside).
+    // The main action: compress one book and, by default, replace the library file (the original is deleted).
     out.push_str(&format!(
         "<h2 id=\"compress\">{}</h2>",
         label("Compress a book", "Kompres satu buku")
@@ -2079,10 +2091,8 @@ fn render_page(
     out.push_str(&format!(
         "<p><label><input type=\"checkbox\" name=\"lossy\" value=\"1\"> {}</label></p>",
         label(
-            "Also shrink large page images (long edge 3000 px). Use it when the normal pass finds nothing, for \
-             example an oversized scan. Pixels are re-encoded: text edges get softer.",
-            "Perkecil juga gambar halaman besar (sisi panjang 3000 px). Pakai bila proses biasa tidak \
-             menghemat apa pun, misalnya pindaian berukuran besar. Piksel dikodekan ulang: tepi teks lebih lembut."
+            "Also shrink large page images (target: 3000 px on the long edge). Text edges may soften.",
+            "Perkecil juga gambar halaman besar (target sisi panjang 3000 px). Tepi teks bisa kurang tajam."
         )
     ));
     out.push_str(&format!(
@@ -2090,8 +2100,8 @@ fn render_page(
          onclick=\"return confirm('{}')\">{}</button>\
          <button type=\"submit\">{}</button></div></form>",
         label(
-            "Replace the library PDF with the compressed one? The original is kept.",
-            "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli disimpan."
+            "Replace the library PDF with the compressed one? The original is deleted and cannot be recovered from this server.",
+            "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli dihapus dan tidak dapat dipulihkan dari server ini."
         ),
         label("Compress and replace PDF", "Kompres dan ganti PDF"),
         label("Make a copy only", "Hanya buat salinan"),
@@ -2099,14 +2109,12 @@ fn render_page(
     out.push_str(&format!(
         "<p class=\"plain-muted\">{}</p>",
         label(
-            "Replace changes the file in the library: the compressed PDF takes its place and the original is kept, \
-             verified by checksum, under processed_books/pdf_compression/<id>/original/ (it takes the same disk \
-             space again). Nothing is replaced unless it saves at least 1 MB and 5%. A copy leaves the library \
-             alone and appears in the results below to download.",
-            "Ganti mengubah berkas di perpustakaan: PDF terkompresi menggantikannya dan berkas asli disimpan, \
-             diverifikasi dengan checksum, di processed_books/pdf_compression/<id>/original/ (memakai ruang disk \
-             yang sama lagi). Tidak ada yang diganti kecuali hemat minimal 1 MB dan 5%. Salinan tidak menyentuh \
-             perpustakaan dan muncul di hasil di bawah untuk diunduh."
+            "Replacement deletes the original and requires savings of at least 1 MiB and 5%. Both modes protect \
+             2500 px on the long edge or the original size if smaller. OCR accuracy is not checked. Choose a copy \
+             to review the result before changing the library.",
+            "Penggantian menghapus berkas asli dan harus menghemat minimal 1 MiB dan 5%. Kedua mode mempertahankan \
+             2500 piksel pada sisi panjang atau ukuran asli bila lebih kecil. Akurasi OCR tidak diuji. Buat salinan \
+             untuk memeriksa hasil tanpa mengubah perpustakaan."
         )
     ));
     if let Some(book) = book {
@@ -2713,13 +2721,38 @@ mod tests {
     }
 
     #[test]
-    fn the_lossy_ppi_brings_the_longest_edge_to_the_cap_and_ignores_small_images() {
-        // 4096x5536 px on a Letter page: 503 ppi, long edge 5536 px, so 503 * 3000 / 5536 = 273 ppi.
-        let big = lossy_ppi(&document_with(4096, 5536, vec![0u8; 1000]));
-        let expected = (5536.0 * 72.0 / 792.0) * LOSSY_MAX_EDGE_PX / 5536.0;
-        assert!((big.unwrap() - expected).abs() < 0.01, "{big:?}");
-        // Long edge under the cap: nothing to do.
-        assert!(lossy_ppi(&document_with(2000, 2500, vec![0u8; 1000])).is_none());
+    fn compression_targets_and_ocr_floor_use_actual_draw_sizes() {
+        let mut doc = document_with(4096, 5536, vec![0; 1000]);
+        assert_eq!(compression_ppi(&doc, true).unwrap(), 273.0);
+        assert_eq!(compression_ppi(&doc, false).unwrap(), 300.0);
+        let page = doc.get_pages()[&1];
+        // The same scan drawn again at half size, rotated: 2500 pixels across 5.5 inches.
+        doc.change_page_content(
+            page,
+            b"q 612 0 0 792 0 0 cm /Im0 Do Q q 0 306 -396 0 396 0 cm /Im0 Do Q".to_vec(),
+        )
+        .unwrap();
+        for lossy in [false, true] {
+            assert_eq!(compression_ppi(&doc, lossy).unwrap(), 455.0);
+        }
+        doc.change_page_content(page, b"BI /W 1 /H 1 ID x EI".to_vec())
+            .unwrap();
+        assert!(compression_ppi(&doc, false).is_err());
+    }
+
+    #[test]
+    fn smaller_scans_keep_their_pixels() {
+        for edge in [1500, 2500, 2700] {
+            let mut doc = document_with(1200, edge, vec![0; 1000]);
+            let page = doc.get_pages()[&1];
+            doc.change_page_content(page, b"120 0 0 144 0 0 cm /Im0 Do".to_vec())
+                .unwrap();
+            assert_eq!(
+                compression_ppi(&doc, false).unwrap(),
+                edge.min(2500) as f64 / 2.0
+            );
+            assert!(compression_ppi(&doc, true).is_err());
+        }
     }
 
     #[test]
@@ -2737,7 +2770,6 @@ mod tests {
             pages: 3,
             at: "2026-12-11T00:00:00+00:00".to_owned(),
             replaced: false,
-            original: None,
             original_sha256: None,
         };
         save_compression(&root, &record).unwrap();
@@ -2748,17 +2780,13 @@ mod tests {
         let replacement = CompressionRecord {
             replaced: true,
             output: None,
-            original: Some("/processed/5/original/abc.pdf".to_owned()),
             original_sha256: Some("abc".to_owned()),
             ..record
         };
         save_compression(&root, &replacement).unwrap();
         let loaded = load_compression(&root, 5).unwrap();
         assert!(loaded.replaced && loaded.output.is_none());
-        assert_eq!(
-            loaded.original.as_deref(),
-            Some("/processed/5/original/abc.pdf")
-        );
+        assert_eq!(loaded.original_sha256.as_deref(), Some("abc"));
         assert_eq!(
             compression_root(Path::new("/config/app.db")),
             Path::new("/config/processed_books/pdf_compression")
@@ -2784,7 +2812,7 @@ mod tests {
             .save(&source)
             .unwrap();
         let output = directory.path().join("out/compressed.pdf");
-        let error = compress_with(program.to_str().unwrap(), &source, &output, 300.0, &|| {
+        let error = compress_with(program.to_str().unwrap(), &source, &output, false, &|| {
             false
         })
         .unwrap_err();
@@ -2804,7 +2832,7 @@ mod tests {
             .save(&source)
             .unwrap();
         let output = directory.path().join("out/compressed.pdf");
-        let error = compress_with(program.to_str().unwrap(), &source, &output, 300.0, &|| {
+        let error = compress_with(program.to_str().unwrap(), &source, &output, false, &|| {
             false
         })
         .unwrap_err();
@@ -2820,13 +2848,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("compressed.pdf");
         let started = Instant::now();
-        let ppi = if std::env::var("PDF_COMPRESS_LOSSY").is_ok_and(|value| value == "1") {
-            lossy_ppi(&Document::load(&source).unwrap()).expect("an image above the cap")
-        } else {
-            TARGET_DPI
-        };
-        println!("ppi={ppi:.1}");
-        let compressed = compress_pdf(Path::new(&source), &output, ppi, &|| false)
+        let lossy = std::env::var("PDF_COMPRESS_LOSSY").is_ok_and(|value| value == "1");
+        let compressed = compress_pdf(Path::new(&source), &output, lossy, &|| false)
             .expect("the sample compresses");
         assert!(compressed.pages > 0);
         assert!(compressed.after < compressed.before);

@@ -511,31 +511,13 @@ mod tests {
     }
 
     #[test]
-    fn a_replace_needs_an_intact_original_and_keeps_it() {
+    fn a_replace_needs_an_intact_original() {
         let f = fixture();
         let file = f.library.join("x/A (1)/A.pdf");
         let stop = || false;
         let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
             std::fs::read(&file).unwrap(),
         ));
-        // The original is copied aside and verified; a second call reuses it.
-        let kept_dir = f.library.join("kept");
-        let kept = fixity::preserve_original(&file, &kept_dir, &hash, "PDF", &stop).unwrap();
-        assert_eq!(
-            kept.file_name().unwrap().to_string_lossy(),
-            format!("{hash}.pdf")
-        );
-        assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&file).unwrap());
-        assert_eq!(
-            fixity::preserve_original(&file, &kept_dir, &hash, "PDF", &stop).unwrap(),
-            kept
-        );
-        // A source that is not the hashed bytes keeps nothing and leaves no partial file.
-        let other = f.library.join("x/B (2)/B.pdf");
-        let error = fixity::preserve_original(&other, &kept_dir, &"0".repeat(64), "PDF", &stop)
-            .unwrap_err();
-        assert!(error.contains("changed while"), "{error}");
-        assert_eq!(std::fs::read_dir(&kept_dir).unwrap().count(), 1);
         assert_eq!(
             fixity::gate_replace(&f.app, &f.library, 1, "PDF", &file, &stop).unwrap(),
             hash

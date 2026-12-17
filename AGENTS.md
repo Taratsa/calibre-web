@@ -530,17 +530,23 @@ Two live search systems (plus the legacy advanced-search form):
   `~/.config/pustaka/backup.env`; none configured, neither tool installed on this host). It runs a fixity pass first and
   refuses to back up when files are corrupt, changed or lost, copies a consistent snapshot of both databases plus `.key`
   and clippings, verifies, and only then writes `data/backup/confirmed.sha256` (through the container, `/config/backup`).
-- **PDF replace keeps the original** (decided 2026-12-16): `PdfCompress` with `replace` first checks the library PDF equals
-  its baseline (`fixity::gate_replace`; a file that differs from its recorded checksum is refused), then copies it to
-  `<app.db dir>/processed_books/pdf_compression/<id>/original/<sha256>.pdf` (`fixity::preserve_original`: hashed while
-  written, compared with the baseline, `fsync`, atomic rename, so a short write or a source that changed aborts before the
-  library is touched), and only then swaps in the compressed file. Nothing deletes a kept original; recovery is copying it
-  back over the library file and `fixity` / `/admin/fixity` "Keep as is" to rebaseline. The record
-  (`CompressionRecord.original`, `original_sha256`) and the audit row carry the path and hash; `previous_sha256` in
-  `fixity_file` holds it too. COST: the originals sit on the SAME disk as the library (91% full, ~89 GB free on
-  2026-12-16), so every replace keeps its full original size again; they protect against a bad compression, NOT against
-  losing the disk, and `scripts/backup.sh` copies `processed_books/pdf_compression` off-host with the library. Watch the
-  space before bulk replaces. A copy-only compression is unchanged (output under the same folder, library untouched).
+- **PDF replace DELETES the original** (user decision 2026-12-17; the 2026-12-16 rule that kept a verified copy under
+  `processed_books/pdf_compression/<id>/original/` and `fixity::preserve_original` are gone): `PdfCompress` with `replace`
+  first checks the library PDF equals its baseline (`fixity::gate_replace`; a file that differs from its recorded
+  checksum is refused), compresses to a temporary file, refuses a gain under 1 MiB and 5%, then swaps it in by atomic
+  rename (a temporary hard link only rolls back a failed metadata transaction and is removed after commit). Nothing is
+  retained: the original's SHA-256 is in `CompressionRecord.original_sha256`, the `pdf_compress` audit row and
+  `fixity_file.previous_sha256`, which identifies the bytes but cannot restore them. There is NO off-host backup yet
+  (`scripts/backup.sh` has no destination), so a bad replace is unrecoverable from this server: the gate protects only
+  against compressing an already damaged file. Kept originals from runs before 2026-12-17 (none existed on disk when
+  checked) would stay where they are; nothing prunes them. A copy-only compression is unchanged (output under the same
+  folder, library untouched).
+- **OCR floor of the compressor**: both modes use the image's drawn size, including repeated placements and form
+  transforms. Ghostscript uses one resolution for the whole PDF, so a small placement can raise the normal 300 dpi
+  target or the optional 3000 px long-edge target. Preserve 2500 px on the long edge (about 214 dpi on A4), or the
+  original edge when smaller. Unmeasurable placements such as inline images abort compression rather than using the
+  audit's page-box estimate. The floor is a precaution, not a guarantee of OCR accuracy. Test:
+  `pdf_audit::tests::compression_targets_and_ocr_floor_use_actual_draw_sizes`.
 - OAI `Identify` carries no link to the policy: a `<description>` needs a registered schema container and was not worth the
   harvester risk.
 
@@ -1423,7 +1429,7 @@ Two live search systems (plus the legacy advanced-search form):
 - **PDF compress button in the editor** (2026-12-14): an admin (not the edit role; the compress route uses `require_admin`)
   sees a "Kompres dan ganti PDF" section when the book has a `data` row in PDF. It posts `book=<id>`, the CSRF token and
   `replace=1` to `/admin/pdf-audit/book/compress` (queues `PdfCompress`, redirects to the audit page) after a confirm.
-  **Editor replacement is permanent.** A temporary file in the book folder replaces the PDF by atomic rename.
+  **Editor replacement is permanent (the original is deleted, see "PDF replace DELETES the original").** A temporary file in the book folder replaces the PDF by atomic rename.
   A temporary hard link to the original allows rollback if the metadata transaction fails. After commit the link is
   removed; no new PDF copy is retained. Keep an external backup before compressing. The job updates the format size,
   modification date and metadata_dirtied, marks the duplicate scan pending and records statistics and a pdf_compress
@@ -1916,10 +1922,8 @@ Two live search systems (plus the legacy advanced-search form):
   `%PDF-` in the first KB). `/api/read/<id>/ocr/status/pdf`, the POST queue and the page answer 404, so the book page
   offers no OCR button and the job is never queued. The files themselves are left alone (`library/` is never edited);
   the fix for them is to replace or delete the format in Calibre
-- TurboOCR page mode comes from `TURBOOCR_MODE` (default `ocr`: every page is OCR'd; `auto` keeps a PDF text layer when
-  present). The cache key has no mode, so changing it does not redo cached books. To redo books on purpose, call
-  `scan_book_ocr` with `ocr_service._load_cache` stubbed to return None (the new text replaces the old atomically and
-  only after a successful run). Books added since 2026-11-18 were refreshed this way
+- TurboOCR mode comes from `TURBOOCR_MODE` (default `ocr`; `auto` keeps a PDF text layer when present). New PDF
+  requests target 200 dpi, reduced for oversized pages. Neither mode nor resolution invalidates existing OCR results.
 - OCR coverage (2026-11-26): 20,672 of 20,774 PDF/EPUB formats have cached text (9,249 pdf, 11,423 epub). The remaining
   formats fail permanently and must not be queued again: 78 "PDF" files that are MP3/MP4/HTML (rejected by
   `_check_pdf_file`; no longer in the library, see above), 4 PDFs the OCR server cannot open (`INVALID_PDF`: 6972, 6967, 6966, 3820), 8365

@@ -133,22 +133,16 @@ the body hash identical to Flask, 0 differences.
 
 ### `/api/read/<id>/ocr[/<fmt>]` and `.../ocr/status[/<fmt>]`
 
-Answers ONE case: the anonymous visitor asks for a book whose OCR text is already cached, and the reply is Flask's
-`{"available":true,"state":null}\n` (`application/json`, `Vary: Cookie`, no `Cache-Control`). Everything else is proxied to
-Flask unchanged, because it needs state Rust does not have: a PDF miss asks the in-memory job queue (`ocr_job_state`),
-an EPUB miss extracts the text inline, a file under the PDF format that is not a PDF raises, and every 404 is Flask's own
-page. So this route never says `available: false` and never invents an error. Cookie, `Authorization`, reverse-proxy
-login, a restricted column, Google Drive, guest browsing off, a guest without the viewer role, a guest with archived
-books and a trailing slash all go to Flask; the guest's role and archive rows are read fresh per request.
+A precompute scan checks the cache separately for each book format. On a miss, EPUB text is extracted locally;
+PDFs go to TurboOCR at 200 dpi, reduced for oversized pages. A PDF stream has one resolution for the entire file.
+The OCR cache key includes the book id, format, file name, size, modification time and cache and format versions
+(`src/ocr_status.rs`). Resolution and `TURBOOCR_MODE` are deliberately absent: changing either does not reprocess
+cached files. Replacing a PDF changes the source fingerprint, so the next scan extracts its text again.
 
-The hit test rebuilds the cache file name Flask writes: `<book id>-<sha256 of json.dumps({version, book_id, format, name,
-size, mtime_ns, extract_version|layout_version}, sort_keys=True, separators=(",", ":"))>.json`, with the file's size and
-mtime in nanoseconds, then checks the file parses as `status: ready` with the four fields `_load_cache` needs. The version
-numbers (`CACHE_VERSION`, `EPUB_EXTRACT_VERSION`, `PDF_LAYOUT_VERSION`) are read out of `cps/ocr_service.py` by `build.rs`,
-so a bump there reaches the binary at the next build (the Dockerfile copies that file into the builder); without it every
-book would silently be proxied. `src/pyjson.rs` is Python's `json.dumps` string escaping (`ensure_ascii`, DEL as
-`\u007f`): the reader's `tojson` had left DEL literal, which no real title has (0 of 24.5k in the library) but Python does
-not do.
+PDF compression targets 300 dpi or, for oversized scans, a 3000 px long edge. Both modes raise the resolution when
+needed to preserve 2500 px on the long edge or the original size if smaller. This is not an OCR accuracy check.
+Use **Make a copy only** for review. **Compress and replace PDF** permanently replaces the original after checksum,
+page-count and savings checks (at least 1 MiB and 5%).
 
 Measured against live Flask (2026-11-27), Rust on a copy of `app.db` with the real OCR cache read-only: 1,200 random
 book/format pairs, 1,186 answered by Rust and identical to Flask in status, every header except `Date` and body; the 14

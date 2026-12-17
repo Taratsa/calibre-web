@@ -23,13 +23,16 @@ fn page_event(index: i64, text: &str, mode: &str) -> String {
     .to_string()
 }
 
-async fn fake_turboocr(events: Vec<String>) -> (String, tokio::task::JoinHandle<()>) {
+async fn fake_turboocr(events: &[String], dpi: u32) -> (String, tokio::task::JoinHandle<()>) {
+    let body = axum::body::Bytes::from(events.join("\n") + "\n");
     let app = Router::new().route(
         "/ocr/stream",
         post(move |request: axum::extract::Request| {
-            let events = events.clone();
+            let body = body.clone();
             async move {
                 let query = request.uri().query().unwrap_or("").to_owned();
+                let expected = format!("dpi={dpi}");
+                assert!(query.split('&').any(|param| param == expected), "{query}");
                 assert!(
                     query.contains("mode=ocr") && query.contains("as_blocks=1"),
                     "{query}"
@@ -47,7 +50,7 @@ async fn fake_turboocr(events: Vec<String>) -> (String, tokio::task::JoinHandle<
                 );
                 Response::builder()
                     .header("content-type", "application/x-ndjson")
-                    .body(Body::from(events.join("\n") + "\n"))
+                    .body(Body::from(body))
                     .unwrap()
             }
         }),
@@ -78,6 +81,61 @@ fn library_with_pdf(dir: &TempDir) -> (Config, Book) {
     )
 }
 
+/// An ordinary first page, followed by a page with an inherited, indirect MediaBox.
+fn mixed_pdf(path: &Path, width: i32, height: i32, unit: i32) {
+    use lopdf::{Document, Object, dictionary};
+
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let first = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+    });
+    let second = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "UserUnit" => unit,
+    });
+    let bounds = doc.add_object(Object::Array(vec![
+        0.into(),
+        0.into(),
+        width.into(),
+        height.into(),
+    ]));
+    doc.set_object(
+        pages,
+        dictionary! {
+            "Type" => "Pages", "Kids" => vec![first.into(), second.into()],
+            "Count" => 2, "MediaBox" => bounds,
+        },
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    doc.save(path).unwrap();
+}
+
+async fn check_render_limits(events: &[String]) {
+    for (width, height, unit, dpi) in [
+        (595, 842, 1, 200),
+        (3278, 4430, 1, 119),
+        (3278, 4430, 2, 59),
+        (14_400, 14_400, 1, 31),
+        (7200, 720, 1, 163), // long side exceeds 16,384 px before area reaches 40 MP
+    ] {
+        let dir = TempDir::new().unwrap();
+        let (config, book) = library_with_pdf(&dir);
+        let pdf = config.library.join(&book.path).join("Title.pdf");
+        mixed_pdf(&pdf, width, height, unit);
+        let (url, server) = fake_turboocr(events, dpi).await;
+        unsafe { std::env::set_var("TURBOOCR_URL", url) };
+        let result = tokio::task::spawn_blocking(move || {
+            ocr_extract::extract_book_ocr(&config, &book, "pdf", None, true)
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(result.unwrap().page_count, 2);
+    }
+}
+
 // All TURBOOCR_* assertions live in one test: the process environment is shared between tests.
 #[tokio::test(flavor = "multi_thread")]
 async fn pdf_flow_against_a_fake_turboocr_server() {
@@ -89,7 +147,7 @@ async fn pdf_flow_against_a_fake_turboocr_server() {
         page_event(1, "Halaman kedua <b>&</b> selesai.", "geometric"),
         r#"{"event":"end","failed":0}"#.to_owned(),
     ];
-    let (url, server) = fake_turboocr(events).await;
+    let (url, server) = fake_turboocr(&events, 200).await;
     // SAFETY-free in edition 2024 only inside unsafe; tests set the environment through a helper process-wide.
     unsafe {
         std::env::set_var("TURBOOCR_URL", format!("{url}/"));
@@ -181,13 +239,18 @@ async fn pdf_flow_against_a_fake_turboocr_server() {
     assert_eq!(lines[0]["ocr_pages"], 1);
     assert!(lines[0].get("reason").is_none());
 
-    // An incomplete stream is Unavailable and writes nothing.
     server.abort();
-    let (url, server) = fake_turboocr(vec![
-        r#"{"event":"meta","pages":3}"#.to_owned(),
-        page_event(0, "Satu.", "ocr"),
-        r#"{"event":"end","failed":0}"#.to_owned(),
-    ])
+    check_render_limits(&events).await;
+
+    // An incomplete stream is Unavailable and writes nothing.
+    let (url, server) = fake_turboocr(
+        &[
+            r#"{"event":"meta","pages":3}"#.to_owned(),
+            page_event(0, "Satu.", "ocr"),
+            r#"{"event":"end","failed":0}"#.to_owned(),
+        ],
+        200,
+    )
     .await;
     unsafe { std::env::set_var("TURBOOCR_URL", &url) };
     let dir2 = TempDir::new().unwrap();

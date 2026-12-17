@@ -4,8 +4,8 @@
 # Why it exists: the library (library/, ~270 GB) and both SQLite databases live on ONE disk. NDSA Levels, Storage
 # level 1 asks for two complete copies in separate locations. This script makes the second one and records which
 # checksums the copy is VERIFIED to hold (data/backup/confirmed.sha256, shown on /admin/fixity). The PDF "replace" button
-# does NOT depend on it: a replace keeps the original under data/processed_books/pdf_compression/<id>/original/, and
-# this script copies those originals off-host too.
+# does NOT depend on it, but since 2026-12-17 a PDF "replace" DELETES the original, so until a destination is
+# configured and `status` shows a confirmed backup, a replaced PDF cannot be restored from anywhere.
 #
 # It never writes to library/ and never runs as part of the web process. Needs ONE of: restic, or rclone.
 #

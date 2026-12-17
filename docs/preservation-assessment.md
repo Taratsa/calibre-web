@@ -55,7 +55,6 @@ derived. A second full copy doubles storage by design; `restic` deduplicates and
 - `rust/backend/src/fixity.rs`, `fixity_job.rs`, `fixity_admin.rs`: `fixity_file` table (app.db), verify pass,
   `/admin/fixity`, manifest download, CLI `fixity` and `fixity-manifest`.
 - Uploads (`book_create.rs`, `format_upload.rs`) record the checksum; book and format delete drop it.
-- PDF "replace" (`pdf_audit.rs` `PdfCompress`) refuses unless the original equals its recorded checksum, then KEEPS the
-  original (verified copy under `processed_books/pdf_compression/<id>/original/<sha256>.pdf`) before swapping in the
-  compressed file. The kept originals are on the same disk as the library, so they guard against a bad compression, not
-  against disk loss; `scripts/backup.sh` includes them off-host.
+- PDF "replace" (`pdf_audit.rs` `PdfCompress`) refuses unless the original equals its recorded checksum, then swaps in
+  the compressed file and DELETES the original (user decision 2026-12-17; the earlier verified-copy step was removed).
+  Only the original's SHA-256 is logged. Until the off-host backup runs, a replaced PDF has no second copy.

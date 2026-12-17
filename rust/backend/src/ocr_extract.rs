@@ -345,6 +345,56 @@ fn invalid_stream(error: impl std::fmt::Display) -> OcrError {
     OcrError::Unavailable(format!("TurboOCR returned an invalid stream: {error}"))
 }
 
+/// One DPI applies to the whole stream. MediaBox bounds even a cropped page; rotating swaps the sides.
+/// Round each raster dimension up before checking the GPU server's pixel and image-side limits.
+fn render_dpi(pdf: &Path) -> Result<u32, OcrError> {
+    const TARGET: u32 = 200;
+    const MAX_PIXELS: f64 = 40_000_000.0;
+    const MAX_SIDE: f64 = 16_384.0;
+
+    // Discard images and page content, but keep object streams: they can contain the page tree.
+    let options = lopdf::LoadOptions::with_filter(|id, object| {
+        if let lopdf::Object::Stream(stream) = object
+            && !stream.dict.has_type(b"ObjStm")
+        {
+            return None;
+        }
+        Some((id, object.clone()))
+    });
+    let Ok(document) = lopdf::Document::load_with_options(pdf, options) else {
+        // TurboOCR can still read some PDFs that lopdf cannot parse.
+        return Ok(TARGET);
+    };
+    let mut dpi = TARGET;
+    for page in document.page_iter() {
+        let Some((width, height)) = crate::pdf_audit::media_box(&document, page) else {
+            continue;
+        };
+        let unit = document
+            .get_dictionary(page)
+            .and_then(|dict| dict.get_deref(b"UserUnit", &document))
+            .and_then(lopdf::Object::as_float_f64)
+            .unwrap_or(1.0)
+            .max(1.0);
+        // At most TARGET decrements across all pages, including mixed-size documents.
+        loop {
+            let scale = unit * f64::from(dpi) / 72.0;
+            let w = (width * scale).ceil();
+            let h = (height * scale).ceil();
+            if w <= MAX_SIDE && h <= MAX_SIDE && w * h <= MAX_PIXELS {
+                break;
+            }
+            if dpi == 1 {
+                return Err(OcrError::NoText(
+                    "PDF page exceeds TurboOCR render limits even at 1 dpi".to_owned(),
+                ));
+            }
+            dpi -= 1;
+        }
+    }
+    Ok(dpi)
+}
+
 /// `_stream_pdf`: POST the PDF to `/ocr/stream` and collect the NDJSON page events.
 fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed, OcrError> {
     let started = Instant::now();
@@ -363,6 +413,7 @@ fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed,
     let handle = tokio::runtime::Handle::try_current().map_err(|_| {
         OcrError::Unavailable("no async runtime for the TurboOCR request".to_owned())
     })?;
+    let dpi = render_dpi(pdf)?;
     handle.block_on(async {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -383,6 +434,7 @@ fn stream_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed,
                 ("tables", "1"),
                 ("autorotate", "1"),
             ])
+            .query(&[("dpi", dpi)])
             .header("Content-Type", "application/pdf")
             .body(body)
             .send()
