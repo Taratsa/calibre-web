@@ -235,6 +235,26 @@ async fn the_check_needs_a_signed_in_account_and_a_title_or_author() {
     assert!(neither.body.contains("At least one of"));
 }
 
+/// The Flask route never read `limit`: a bot that sends one gets every match. The Rust route must do the same, so the
+/// body is compared byte for byte with and without it, for a valid, zero, non-numeric and repeated value.
+#[tokio::test]
+async fn a_limit_parameter_is_ignored_like_flask_ignores_it() {
+    let f = fixture();
+    let hermes = login(&f, "hermes").await;
+    let plain = call(&f, "GET", "/api/webhook/check?title=Solo", Some(&hermes), None).await;
+    assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+    for query in [
+        "/api/webhook/check?title=Solo&limit=1",
+        "/api/webhook/check?limit=0&title=Solo",
+        "/api/webhook/check?title=Solo&limit=abc",
+        "/api/webhook/check?title=Solo&limit=1&limit=500",
+    ] {
+        let with_limit = call(&f, "GET", query, Some(&hermes), None).await;
+        assert_eq!(with_limit.status, StatusCode::OK, "{query}: {}", with_limit.body);
+        assert_eq!(with_limit.body, plain.body, "{query} changed the answer");
+    }
+}
+
 #[tokio::test]
 async fn a_title_search_answers_flasks_document() {
     let f = fixture();

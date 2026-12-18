@@ -1,0 +1,162 @@
+---
+// The PDF reader shell. The gates (library settings, login, viewer role, archive, visibility) and the signed PDF URL come
+// from the backend's `/api/read/<id>/pdf`, which answers with the visitor's own cookie. This page is therefore private
+// per visitor: it never caches at the edge and carries noindex, like the Rust shell it replaces.
+const bookId = Number(Astro.params.id);
+if (!Number.isInteger(bookId) || !/^\d+$/.test(String(Astro.params.id))) {
+  return new Response(null, { status: 404 });
+}
+
+// Per-visitor page: keep it out of every cache, as the Rust shell was (Caddy and Cloudflare must not store it).
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+Astro.response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+Astro.response.headers.set('X-Robots-Tag', 'noindex');
+Astro.response.headers.set('Vary', 'Cookie');
+
+const backendUrl = process.env.BACKEND_URL || Astro.url.origin;
+const requestHeaders = new Headers({ 'accept-language': Astro.request.headers.get('accept-language') ?? '' });
+const cookie = Astro.request.headers.get('cookie');
+if (cookie) requestHeaders.set('cookie', cookie);
+const authorization = Astro.request.headers.get('authorization');
+if (authorization) requestHeaders.set('authorization', authorization);
+
+let viewer: { book_id: number; title: string; pdf_url: string; download: boolean };
+try {
+  const reply = await fetch(new URL(`/api/read/${bookId}/pdf`, backendUrl), { headers: requestHeaders });
+  if (reply.status === 404) return new Response(null, { status: 404 });
+  if (!reply.ok) return new Response(null, { status: 503 });
+  viewer = await reply.json();
+} catch {
+  return new Response(null, { status: 503 });
+}
+
+// The OCR link is shown only when the backend reports cached OCR text, as the Rust shell did.
+let ocrAvailable = false;
+try {
+  const status = await fetch(new URL(`/api/read/${bookId}/ocr/status/pdf`, backendUrl), { headers: requestHeaders });
+  if (status.ok) ocrAvailable = (await status.json())?.available === true;
+} catch {}
+
+const title = viewer.title;
+const pageTitle = `Pembaca PDF | ${title}`;
+---
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>{pageTitle}</title>
+    <link rel="stylesheet" href="/static/css/libs/viewer.css" />
+    <style>
+      /* pdf.js's own toolbar is hidden, not removed: the viewer binds #toolbarContainer and #pageNumber by id. */
+      .toolbar { display: none !important; }
+      #outerContainer { top: 0 !important; }
+      .rdBar { position: fixed; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 10px; background: var(--body-bg-color, #fff); border-bottom: 1px solid var(--main-color-20, #ddd); font: message-box; }
+      .rdBar .rdTitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+      .rdBar .rdGroup { display: flex; align-items: center; gap: 4px; flex: none; }
+      .rdBar a, .rdBar button, .rdBar input { font: inherit; min-height: 30px; min-width: 30px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; padding: 0 7px; }
+      .rdBar a:hover, .rdBar button:hover { background: var(--button-hover-color, #eee); }
+      .rdBar :focus-visible { outline: 2px solid var(--progressBar-color, #36c); outline-offset: -2px; }
+      .rdBar input#rdPage { width: 56px; text-align: center; border-color: var(--main-color-20, #ccc); }
+      .rdBar button:disabled { opacity: .4; cursor: default; }
+      .rdBar .linkText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .rdBar .rdTitle { display: block; }
+      .rdEdge { position: fixed; top: 50%; transform: translateY(-50%); z-index: 9; width: 40px; height: 72px; border: 0; border-radius: 6px; background: rgba(0,0,0,.35); color: #fff; font-size: 22px; cursor: pointer; }
+      .rdEdge:hover { background: rgba(0,0,0,.55); }
+      .rdEdge:focus-visible { outline: 2px solid #fff; }
+      .rdEdge.prev { left: 8px; } .rdEdge.next { right: 8px; }
+      #viewerContainer { top: 44px !important; }
+      @media (max-width: 700px) { .rdBar .rdTitle { display: none; } }
+    </style>
+    <link rel="resource" type="application/l10n" href="/static/locale/locale.json" />
+  </head>
+  <body tabindex="0">
+    <div id="outerContainer">
+      <span id="viewer-alert" class="visuallyHidden" role="alert"></span>
+
+      <nav class="rdBar" aria-label="Pembaca PDF">
+        <a class="readerLink" href={`/book/${bookId}/`} lang="id" title="Halaman buku"><span aria-hidden="true">&larr;</span><span class="linkText">Halaman buku</span></a>
+        <span id="rdTitle" class="rdTitle">{title}</span>
+        {ocrAvailable && (
+          <span class="rdGroup" lang="id">
+            <a class="readerLink" href={`/read/${bookId}/ocr/pdf/`} title="Baca teks OCR"><span aria-hidden="true">T</span><span class="linkText">Baca teks OCR</span></a>
+          </span>
+        )}
+        {viewer.download && (
+          <button id="rdDownload" type="button" lang="id" title="Unduh PDF" data-download><span aria-hidden="true">&darr;</span><span class="linkText">Unduh PDF</span></button>
+        )}
+        <div class="rdGroup" role="group" aria-label="Halaman">
+          <button id="rdPrev" type="button" title="Halaman sebelumnya" aria-label="Halaman sebelumnya">&lsaquo;</button>
+          <input id="rdPage" type="number" min="1" value="1" aria-label="Nomor halaman" />
+          <span id="rdCount">/ 0</span>
+          <button id="rdNext" type="button" title="Halaman berikutnya" aria-label="Halaman berikutnya">&rsaquo;</button>
+        </div>
+        <div class="rdGroup" role="group" aria-label="Zoom">
+          <button id="rdZoomOut" type="button" title="Perkecil" aria-label="Perkecil">&minus;</button>
+          <button id="rdFit" type="button" title="Sesuaikan lebar" aria-label="Sesuaikan lebar">Lebar</button>
+          <button id="rdZoomIn" type="button" title="Perbesar" aria-label="Perbesar">&plus;</button>
+        </div>
+      </nav>
+      <button id="rdEdgePrev" class="rdEdge prev" type="button" aria-label="Halaman sebelumnya">&lsaquo;</button>
+      <button id="rdEdgeNext" class="rdEdge next" type="button" aria-label="Halaman berikutnya">&rsaquo;</button>
+
+      <div id="mainContainer">
+        <div class="toolbar"></div>
+        <div id="viewerContainer" tabindex="0">
+          <div id="viewer" class="pdfViewer"></div>
+        </div>
+      </div>
+    </div>
+
+    <script is:inline define:vars={{ pdfUrl: viewer.pdf_url, cmapUrl: "/static/cmaps/", fontUrl: "/static/standard_fonts/", wasmUrl: "/static/wasm/", iccUrl: "/static/iccs/", imageUrl: "/static/css/images/", workerUrl: "/static/js/libs/pdf.worker.mjs" }}>
+      window.addEventListener('webviewerloaded', function () {
+        const opts = window.PDFViewerApplicationOptions;
+        opts.set('disableAutoFetch', true);
+        opts.set('disableRange', false);
+        opts.set('disableStream', true);
+        opts.set('disablePreferences', true);
+        opts.set('cMapUrl', cmapUrl);
+        opts.set('standardFontDataUrl', fontUrl);
+        opts.set('imageResourcesPath', imageUrl);
+        opts.set('wasmUrl', wasmUrl);
+        opts.set('iccUrl', iccUrl);
+        opts.set('workerSrc', workerUrl);
+        opts.set('defaultUrl', pdfUrl);
+      });
+    </script>
+    <script type="module" src="/static/js/libs/viewer.mjs"></script>
+    <script is:inline define:vars={{ pdfUrl: viewer.pdf_url }}>
+      // The controls drive pdf.js through its public viewer API; the built-in toolbar stays hidden but in the DOM.
+      const app = () => window.PDFViewerApplication;
+      const $ = (id) => document.getElementById(id);
+      const total = () => (app().pdfDocument ? app().pdfDocument.numPages : 0);
+      const go = (page) => { if (app().pdfDocument && page >= 1 && page <= total()) app().pdfViewer.currentPageNumber = page; };
+      const sync = () => {
+        const current = app().pdfViewer ? app().pdfViewer.currentPageNumber : 1;
+        $('rdPage').max = total() || 1;
+        $('rdPage').value = current;
+        $('rdCount').textContent = '/ ' + total();
+        for (const id of ['rdPrev', 'rdEdgePrev']) $(id).disabled = current <= 1;
+        for (const id of ['rdNext', 'rdEdgeNext']) $(id).disabled = current >= total();
+      };
+      window.addEventListener('webviewerloaded', () => {
+        $('rdPrev').onclick = $('rdEdgePrev').onclick = () => go(app().pdfViewer.currentPageNumber - 1);
+        $('rdNext').onclick = $('rdEdgeNext').onclick = () => go(app().pdfViewer.currentPageNumber + 1);
+        $('rdPage').onchange = () => go(Math.trunc(Number($('rdPage').value)));
+        $('rdZoomIn').onclick = () => app().zoomIn();
+        $('rdZoomOut').onclick = () => app().zoomOut();
+        $('rdFit').onclick = () => { app().pdfViewer.currentScaleValue = 'page-width'; };
+        const download = $('rdDownload');
+        if (download) download.onclick = () => { window.location.href = pdfUrl; };
+        window.addEventListener('pagechanging', sync);
+        window.addEventListener('documentloaded', sync);
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.target.closest('input, textarea, select')) return;
+        if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); $('rdPrev').click(); }
+        if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); $('rdNext').click(); }
+      });
+    </script>
+  </body>
+</html>

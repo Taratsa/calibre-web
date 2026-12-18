@@ -892,6 +892,28 @@ async fn reader(
 }
 
 #[tokio::test]
+async fn the_pdf_viewer_data_is_gated_like_the_page_and_never_cached() {
+    let f = fixture(false);
+    reader_state(&f);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let sig = signing::signature(KEY, 7, "pdf", &f.version);
+    let (status, headers, body) = get(&f, "/api/read/7/pdf", None).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers[header::VARY], "Cookie");
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["book_id"], 7);
+    assert_eq!(json["title"], "Café Müller");
+    assert_eq!(json["pdf_url"], format!("/files/7/pdf/{}/{sig}", f.version));
+    // the guest has the download role in this fixture
+    assert_eq!(json["download"], true);
+    let (missing, _, _) = get(&f, "/api/read/999999/pdf", None).await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    let (not_digits, _, _) = get(&f, "/api/read/7x/pdf", None).await;
+    assert_eq!(not_digits, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn pdf_reader_renders_the_guest_page() {
     let f = fixture(false);
     reader_state(&f);
