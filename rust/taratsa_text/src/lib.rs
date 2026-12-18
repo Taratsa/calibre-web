@@ -10,7 +10,8 @@ mod onnx;
 pub(crate) mod orthography;
 mod sentiment;
 pub mod text;
+pub mod token_cache;
 pub mod tone;
 pub mod value;
 
-pub use constants::{ANALYSIS_VERSION, SENTENCE_TONE_VERSION};
+pub use constants::{ANALYSIS_VERSION, SENTENCE_TONE_VERSION, TOKEN_CACHE_VERSION};

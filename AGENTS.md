@@ -682,8 +682,9 @@ Two live search systems (plus the legacy advanced-search form):
   book/entity pages); keep its numbers/limits in sync with `constants.rs` and AGENTS. The seed keeps the previous
   `collection-analytics.json` when every analysis store is unavailable.
 - **Period word trends**: `Builder::prepare_trends()` picks the top 2,000 non-stopword candidates (>= 4 letters,
-  document frequency >= 5) after the normal pass; `analysis_job::build_corpus` re-reads the cached text of dated books
-  in a second batched pass and calls `add_trends()` so `corpus.json` `result.word_trends` has buckets (pre-1900 plus
+  document frequency >= 5) after the normal pass; `analysis_job::build_corpus` reads the per-book token caches of
+  dated books in a second batched pass and calls `add_trends_tokenized()` so `corpus.json` `result.word_trends` has
+  buckets (pre-1900 plus
   1900s-2020s, at least 20 dated books each) with top 10 over/under words `[word, tokens, books, ratio]`
   (over: >= 20 tokens on >= 5 books, ratio > 1; under: ratio < 1; ratio = decade share / share over all dated
   profiled books, rounded to 3 decimals). Only reliable years 1800..2029 count; missing dates/placeholders are
@@ -846,8 +847,31 @@ Two live search systems (plus the legacy advanced-search form):
   Corpus inputs without a previous book profile come first, profiles from another `ANALYSIS_VERSION` next, and
   current-version profiles last, but all cached inputs still participate: corpus-wide frequencies, rankings,
   similarity and trends cannot be updated by skipping previously analysed books. A corpus rebuild writes all three
-  files only after the pass, so its ordering does not checkpoint partial per-book results; an interrupted rebuild
-  repeats the pass. OCR/entity/tone keep their own per-book checkpoints.
+  files only after the pass, so an interrupted rebuild repeats aggregation, but per-book token caches written during
+  tokenization let it resume without re-tokenizing those books. OCR/entity/tone keep their own per-book checkpoints.
+- **Incremental corpus rebuild (2026-12-18)**: `analysis_job::build_corpus` keeps one binary tokenization cache per
+  book at `<OCR_CACHE_DIR>/../analysis/token-cache/<OCR source stem>.tok`, keyed by the exact OCR cache source identity
+  (`ocr_status::CacheKey`/`cache_file_name`: book id, format, name, size, mtime, `CACHE_VERSION`) plus
+  `TOKEN_CACHE_VERSION` in the payload. `rust/taratsa_text/src/token_cache.rs` stores a compact `Tokenized` (magic,
+  version, spelling, paragraph/character counts, per-book vocabulary strings and varint token ids) with magic/version
+  and every length/index/UTF-8 bound validated on decode; files are written through a temporary file and rename, and
+  write failures are logged once and do not fail the rebuild. Both the normal pass and the dated word-trends pass
+  decode valid token caches instead of parsing OCR JSON or re-tokenizing; only cache misses (missing, corrupt,
+  truncated, version-mismatched or stale source) parse the OCR cache and tokenize on the Builder pool in batches, and
+  newly tokenized caches are written before aggregation so an interrupted rebuild resumes tokenization. After a
+  successful build `<analysis>/corpus_inputs.json` records `analysis_version`, `token_cache_version`, `documents` and
+  the ordered entries (`id`, `format`, `path`, `name`, `authors`, `languages`, reliable `year`, and `ocr_source` cache
+  filename or null). Before rebuilding the manifest is compared with the current inputs; if identical and all three
+  outputs parse with the current `ANALYSIS_VERSION`, the rebuild is skipped and the stored document count returned
+  (no tokenization or aggregation). Any metadata/author/language/year/source change, version difference, or
+  missing/corrupt manifest or output forces a rebuild. Stale `.tok` files not referenced by current inputs are pruned
+  best effort after a successful build. Bump `TOKEN_CACHE_VERSION` for tokenizer, `text_html` or binary-layout
+  changes; bump `ANALYSIS_VERSION` as well when stored statistics change (the output/manifest version gate forces the
+  one-time rebuild). Disk tradeoff: the cache duplicates tokenized text beside the OCR JSON; on a 200-book ready-OCR
+  sample it was 36% of the OCR JSON size (10.5 KB/book average, ~0.3 GB scaled to 29,309 books). This is not
+  incremental aggregation: corpus-wide frequencies, n-gram tables, similarity, author clouds and trends still read
+  every cached input, so only retokenization and unchanged no-op rebuilds are skipped. Synthetic release measurement
+  (400 books, 20.8M chars, 2.55 MB token cache): cold 0.65-0.68 s, token-cache hit 0.46-0.48 s, unchanged skip 9 ms.
 - **OCR statistics on `/data`** ("Kecepatan OCR" panel, `CorpusAnalysis.astro`): the
   corpus rebuild adds an `ocr` object to `corpus.json`'s `result` (`rust/backend/src/ocr_stats.rs`, attached in
   `analysis_job::build_corpus`, NOT by the pure `taratsa_text::Builder`). It is public and part of the same file, so it

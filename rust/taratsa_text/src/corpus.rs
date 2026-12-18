@@ -23,6 +23,16 @@ pub struct BatchDocument {
     pub year: Option<i32>,
 }
 
+/// One already-tokenized document of an `add_many_tokenized` or `add_trends_tokenized` batch.
+pub struct TokenizedDocument {
+    pub tokenized: Tokenized,
+    pub book_format: String,
+    pub book_id: Option<i64>,
+    pub authors: Vec<(i64, String)>,
+    pub languages: Vec<String>,
+    pub year: Option<i32>,
+}
+
 /// Publication-decade buckets for word trends, ascending: pre-1900 then 1900..2020 in ten-year steps.
 const TREND_BUCKET_COUNT: usize = 14;
 const TREND_KEYS: [&str; TREND_BUCKET_COUNT] = [
@@ -627,7 +637,7 @@ impl Builder {
         year: Option<i32>,
     ) -> bool {
         self.add_tokenized(
-            tokenize(markup),
+            &tokenize(markup),
             book_format,
             book_id,
             authors,
@@ -636,19 +646,25 @@ impl Builder {
         )
     }
 
+    /// Tokenize markup on the builder's worker pool without changing builder state. Used by the corpus job on token
+    /// cache misses, so the same pool and thread cap serve markup and cached inputs.
+    pub fn tokenize_batch(&self, markups: &[&str]) -> Vec<Tokenized> {
+        self.pool
+            .install(|| markups.par_iter().map(|d| tokenize(d)).collect())
+    }
+
     /// Add a batch. Tokenizing is pure, so it runs on the pool; the counting stays serial and in input order, because
     /// the n-gram tables drop singletons depending on insertion order. The result is identical to calling `add` in a
     /// loop.
     pub fn add_many(&mut self, documents: &[BatchDocument]) -> Vec<bool> {
-        let tokenized: Vec<Tokenized> = self
-            .pool
-            .install(|| documents.par_iter().map(|d| tokenize(&d.markup)).collect());
+        let markups: Vec<&str> = documents.iter().map(|d| d.markup.as_str()).collect();
+        let tokenized = self.tokenize_batch(&markups);
         documents
             .iter()
             .zip(tokenized)
             .map(|(d, document)| {
                 self.add_tokenized(
-                    document,
+                    &document,
                     &d.book_format,
                     d.book_id,
                     &d.authors,
@@ -659,9 +675,11 @@ impl Builder {
             .collect()
     }
 
-    fn add_tokenized(
+    /// Add an already-tokenized document; False when it holds no words. Identical to [`Builder::add_with_year`]
+    /// given the same markup.
+    pub fn add_tokenized(
         &mut self,
-        document: Tokenized,
+        document: &Tokenized,
         book_format: &str,
         book_id: Option<i64>,
         authors: &[(i64, String)],
@@ -967,6 +985,23 @@ impl Builder {
         });
     }
 
+    /// Add a tokenized batch. The result is identical to calling [`Builder::add_tokenized`] in a loop.
+    pub fn add_many_tokenized(&mut self, documents: &[TokenizedDocument]) -> Vec<bool> {
+        documents
+            .iter()
+            .map(|d| {
+                self.add_tokenized(
+                    &d.tokenized,
+                    &d.book_format,
+                    d.book_id,
+                    &d.authors,
+                    &d.languages,
+                    d.year,
+                )
+            })
+            .collect()
+    }
+
     /// Count trend candidates for the dated profiled documents of a second pass. Normal corpus statistics are not
     /// changed; only documents with a book id, a reliable year in range and a decade bucket are counted.
     pub fn add_trends(&mut self, documents: &[BatchDocument]) {
@@ -989,12 +1024,41 @@ impl Builder {
                 .map(|(document, _)| tokenize(&document.markup))
                 .collect()
         });
+        self.count_trend_documents(
+            tokenized
+                .iter()
+                .zip(eligible.iter().map(|(_, bucket_index)| *bucket_index)),
+        );
+    }
+
+    /// Count trend candidates from already-tokenized dated documents; identical to [`Builder::add_trends`].
+    pub fn add_trends_tokenized(&mut self, documents: &[TokenizedDocument]) {
+        if self.trends.is_none() {
+            return;
+        }
+        let eligible: Vec<(&Tokenized, usize)> = documents
+            .iter()
+            .filter_map(|document| {
+                document.book_id?;
+                Some((&document.tokenized, document.year.and_then(trend_bucket)?))
+            })
+            .collect();
+        if eligible.is_empty() {
+            return;
+        }
+        self.count_trend_documents(eligible);
+    }
+
+    fn count_trend_documents<'a>(
+        &mut self,
+        documents: impl IntoIterator<Item = (&'a Tokenized, usize)>,
+    ) {
         let Some(trends) = self.trends.as_mut() else {
             return;
         };
         let mut counts = vec![0u32; trends.candidates.len()];
         let mut touched: Vec<usize> = Vec::new();
-        for ((_, bucket_index), tokenized) in eligible.into_iter().zip(tokenized) {
+        for (tokenized, bucket_index) in documents {
             touched.clear();
             for sentence in &tokenized.sentences {
                 for token in sentence {
@@ -1480,6 +1544,107 @@ mod tests {
         assert_eq!(serial.books.len(), batched.books.len());
         assert_eq!(serial.document_count(), 4);
         assert_eq!(batched.document_count(), 4);
+    }
+
+    fn tokenized_documents(
+        documents: &[BatchDocument],
+        worker: &Builder,
+    ) -> Vec<TokenizedDocument> {
+        let markups: Vec<&str> = documents.iter().map(|d| d.markup.as_str()).collect();
+        let tokenized = worker.tokenize_batch(&markups);
+        documents
+            .iter()
+            .zip(tokenized)
+            .map(|(d, tokenized)| TokenizedDocument {
+                tokenized,
+                book_format: d.book_format.clone(),
+                book_id: d.book_id,
+                authors: d.authors.clone(),
+                languages: d.languages.clone(),
+                year: d.year,
+            })
+            .collect()
+    }
+
+    fn output_dumps(builder: &Builder) -> (String, String, String) {
+        (
+            builder
+                .result()
+                .map_or_else(String::new, |m| Value::Map(m).dumps()),
+            Value::Map(builder.book_text(FxHashMap::default())).dumps(),
+            Value::Map(builder.author_text()).dumps(),
+        )
+    }
+
+    #[test]
+    fn tokenized_inputs_match_serial_markup_and_batched_add() {
+        let documents = documents();
+        let tokenized = tokenized_documents(&documents, &builder());
+
+        let mut markup = builder();
+        let markup_flags = markup.add_many(&documents);
+
+        let mut serial = builder();
+        let serial_flags: Vec<bool> = tokenized
+            .iter()
+            .map(|d| {
+                serial.add_tokenized(
+                    &d.tokenized,
+                    &d.book_format,
+                    d.book_id,
+                    &d.authors,
+                    &d.languages,
+                    d.year,
+                )
+            })
+            .collect();
+
+        let mut batched = builder();
+        let batched_flags = batched.add_many_tokenized(&tokenized);
+
+        assert_eq!(markup_flags, serial_flags);
+        assert_eq!(markup_flags, batched_flags);
+        assert_eq!(output_dumps(&markup), output_dumps(&serial));
+        assert_eq!(output_dumps(&markup), output_dumps(&batched));
+        assert_eq!(serial.document_count(), markup.document_count());
+    }
+
+    #[test]
+    fn tokenized_trends_match_markup_and_serial_passes() {
+        let documents = trend_documents();
+        let tokenized = tokenized_documents(&documents, &builder());
+
+        let mut markup = builder();
+        markup.add_many(&documents);
+        markup.prepare_trends();
+        markup.add_trends(&documents);
+
+        let mut serial = builder();
+        for d in &tokenized {
+            serial.add_tokenized(
+                &d.tokenized,
+                &d.book_format,
+                d.book_id,
+                &d.authors,
+                &d.languages,
+                d.year,
+            );
+        }
+        serial.prepare_trends();
+        for d in &tokenized {
+            serial.add_trends_tokenized(std::slice::from_ref(d));
+        }
+
+        let mut batched = builder();
+        batched.add_many_tokenized(&tokenized);
+        batched.prepare_trends();
+        batched.add_trends_tokenized(&tokenized);
+
+        let expected = output_dumps(&markup);
+        assert_eq!(expected, output_dumps(&serial));
+        assert_eq!(expected, output_dumps(&batched));
+        let result = markup.result().unwrap();
+        assert!(result.0.iter().any(|(key, _)| key == "word_trends"));
     }
 
     fn profile_entry<'a>(profiles: &'a Map, book_id: i64, key: &str) -> Option<&'a Value> {

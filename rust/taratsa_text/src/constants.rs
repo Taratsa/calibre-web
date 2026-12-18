@@ -5,6 +5,10 @@ pub const ANALYSIS_VERSION: u32 = 14;
 /// Oldest readable `corpus.json`, `book_text.json` and `author_text.json` snapshot. Raise only for incompatible changes;
 /// v14 adds optional spelling and word trends, so v13 remains readable without rebuilding the corpus.
 pub const MIN_SUPPORTED_ANALYSIS_VERSION: u32 = 13;
+/// Version of the per-book tokenization cache written under `<OCR cache dir>/../analysis/token-cache`. Bump it when
+/// the tokenizer, HTML-to-blocks output or the binary Tokenized layout changes, so old cache files are ignored and
+/// rebuilt; when the change also alters stored statistics, bump `ANALYSIS_VERSION` as well.
+pub const TOKEN_CACHE_VERSION: u32 = 1;
 
 /// Words of the stopword-free word cloud, and the shortest word it (and the edges of an n-gram) may show.
 pub const CLOUD_WORDS: usize = 100;

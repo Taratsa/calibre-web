@@ -90,8 +90,9 @@ flowchart TB
 ### Data flow
 
 - **Sources of truth.** `library/metadata.db` and the book files are Calibre's; `data/app.db` holds users, settings,
-  downloads, task history, duplicates and clippings state; `data/ocr-cache` holds extracted text; clippings are
-  Markdown files. Rust never alters Calibre's schema or password hashes.
+  downloads, task history, duplicates and clippings state; `data/ocr-cache` holds extracted text, with the corpus
+  rebuild's per-book token caches and `corpus_inputs.json` manifest under `analysis/` beside the snapshots; clippings
+  are Markdown files. Rust never alters Calibre's schema or password hashes.
 - **Reseed is batch.** `seed.mjs` reads metadata.db, app.db, the analysis stores, the OCR manifest and published
   clippings into `frontend/src/data`. Index snapshots are baked into the Astro image; the ~28k per-book JSON files
   are bind-mounted read-only. `rebuildd` runs the seed + image build + recreate after 90 s of library quiet.
@@ -99,8 +100,10 @@ flowchart TB
   CDN serves that URL for a year, so `/files` must never count.
 - **Search has three layers.** Catalog search is MiniSearch over `books.json` (Astro); `/search/text/` queries
   Manticore for passages inside books and subtitles; OPDS search uses the trigram FTS5 prefilter in `app.db`.
-- **Background work is a Rust queue.** OCR scans, corpus rebuilds, sentence tone/entities, full-text index,
-  thumbnails and duplicate scans run as cancellable, idempotent jobs; a restart costs a re-run, not data.
+ - **Background work is a Rust queue.** OCR scans, corpus rebuilds, sentence tone/entities, full-text index,
+  thumbnails and duplicate scans run as cancellable, idempotent jobs; a restart costs a re-run, not data. Corpus
+  rebuilds reuse per-book token caches, skip unchanged inputs via the manifest, and still aggregate every cached input
+  globally (only retokenization and no-op rebuilds are skipped).
 - **PDF compression audit and single-book compression.** `/admin/pdf-audit` parses the largest N PDFs (default 500,
   `0` = every PDF; checkpoints every 10 books) and writes `analysis/pdf_audit.json`. Any book can be audited alone,
   or compressed with a Ghostscript pass into `processed_books/pdf_compression/<id>/` and downloaded; the library file

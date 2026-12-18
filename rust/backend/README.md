@@ -152,6 +152,23 @@ version is unsupported or the file is missing. The admin button
 "Compute Text Analysis Now" and `taratsa_backend text-analysis` both rebuild it from the OCR cache. `/data` reads it
 server-side.
 
+The rebuild keeps a per-book binary tokenization cache in `<OCR_CACHE_DIR>/../analysis/token-cache/<OCR source
+stem>.tok`, keyed by the exact OCR cache source identity (`ocr_status::CacheKey`/`cache_file_name`: book id, format,
+name, size, mtime and `CACHE_VERSION`) with `TOKEN_CACHE_VERSION` in the payload. Both passes reuse valid caches
+instead of parsing OCR JSON or re-tokenizing; misses (missing/corrupt/truncated/version-mismatched, or a new source)
+are tokenized on the Builder pool in batches and written atomically before aggregation, and write failures are
+non-fatal. A successful build writes `<analysis>/corpus_inputs.json` after the three outputs with
+`analysis_version`, `token_cache_version`, `documents` and the ordered entries (`id`, `format`, `path`, `name`,
+`authors`, `languages`, reliable `year`, `ocr_source` filename or null); if the manifest still matches and all three
+outputs are readable at the current `ANALYSIS_VERSION`, the rebuild is skipped and returns the stored document count.
+Metadata/author/language/year/source changes, version changes and missing/corrupt manifests or outputs rebuild, and
+stale token caches are pruned best effort. Bump `TOKEN_CACHE_VERSION` when `text::tokenize`, `text_html` splitting or
+the binary layout changes; bump `ANALYSIS_VERSION` too when stored statistics change (the manifest/output gate forces
+the rebuild). The token cache duplicates tokenized text beside the OCR JSON: a 200-book ready-OCR sample measured 36%
+of the OCR JSON size (10.5 KB/book average, ~0.3 GB scaled to 29,309 books). Global aggregation still reads every
+cached input; incremental only skips retokenization and unchanged no-op rebuilds (synthetic release check: 400 books,
+20.8M chars: cold 0.65-0.68 s, cache hit 0.46-0.48 s, unchanged skip 9 ms).
+
 Measured against live Flask (2026-11-27), Rust on a copy of `app.db` with the real OCR cache read-only: 1,200 random
 book/format pairs, 1,186 answered by Rust and identical to Flask in status, every header except `Date` and body; the 14
 Rust did not answer are Flask's (`available:false` for 11 PDFs not yet OCR'd, 404 for 3 books whose PDF is not a PDF).
