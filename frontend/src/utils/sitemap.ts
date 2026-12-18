@@ -94,7 +94,7 @@ function imageUrl(path: string): string | undefined {
 export function getSitemapEntries(): SitemapEntry[] {
   const entries = new Map<string, SitemapEntry>();
   // Read for this one build and dropped: the finished chunks are cached by getCachedSitemapChunks().
-  // ocr-ready: per format, book id -> date (YYYY-MM-DD) the cached text was last written; see loadReadyOcr() in seed.mjs.
+  // ocr-ready: per format, book id -> date (YYYY-MM-DD) the cached text was last written; see loadReadyOcr() in seed.ts.
   const readyOcrDates = readDataJson<{ pdf: Record<string, string>; epub: Record<string, string> }>('ocr-ready', false);
   const fileUrls = readDataJson<{ url: string; lastmod?: string }[]>('file-urls', false);
 

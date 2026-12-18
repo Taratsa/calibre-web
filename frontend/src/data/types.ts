@@ -41,7 +41,7 @@ export interface BookDetail extends BookSummary {
 }
 
 /**
- * Corpus, sentence-tone and entity profiles are merged by `seed.mjs`. A book can have only one of them, so every
+ * Corpus, sentence-tone and entity profiles are merged by `seed.ts`. A book can have only one of them, so every
  * field is optional; read it with `?.` and a default.
  */
 export interface BookText {

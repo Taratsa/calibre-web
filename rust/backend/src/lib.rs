@@ -148,7 +148,7 @@ pub struct AppState {
     pub ocr_cache_directory: PathBuf,
     /// Umami endpoint of the server-side `file-download` event; `None` disables it (`UMAMI_URL=off`).
     pub umami_url: Option<String>,
-    /// `BOOK_SLUGS_PATH`: the id-to-slug map `seed.mjs` writes (see `legacy`); Flask reads the same variable.
+    /// `BOOK_SLUGS_PATH`: the id-to-slug map `seed.ts` writes (see `legacy`); Flask reads the same variable.
     pub book_slugs_path: Option<PathBuf>,
     /// The parsed map and the mtime (ns) it was read at, so a reseed is picked up without a restart.
     book_slugs: std::sync::Mutex<Option<legacy::SlugCache>>,

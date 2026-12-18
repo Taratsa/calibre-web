@@ -33,7 +33,7 @@ echo "=== 1/3 Seeding frontend data from live DBs ==="
 cd "$SCRIPT_DIR/frontend"
 CALIBRE_DB_PATH="$CALIBRE_DB" APP_DB_PATH="$APP_DB" OCR_CACHE_DIR="$SCRIPT_DIR/data/ocr-cache/results" \
     CLIPPINGS_DIR="$SCRIPT_DIR/data/clippings" \
-    bun scripts/seed.mjs "$CALIBRE_DB"
+    bun scripts/seed.ts "$CALIBRE_DB"
 
 echo "=== 2/3 Building frontend image (code only; cached when unchanged) ==="
 cd "$SCRIPT_DIR"

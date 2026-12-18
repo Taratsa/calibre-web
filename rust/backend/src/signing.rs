@@ -1,5 +1,5 @@
 //! Signed `/files` URLs. Must stay byte-identical to `_file_version` / `_file_signature` in
-//! `cps/helper.py` and to the Node copy in `frontend/scripts/seed.mjs`: the sitemap lists these URLs and the
+//! `cps/helper.py` and to the Node copy in `frontend/scripts/seed.ts`: the sitemap lists these URLs and the
 //! `Link: rel="canonical"` header names them.
 
 use hmac::{Hmac, KeyInit, Mac};

@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "seed": "bun scripts/seed.mjs",
-    "dev": "bun scripts/seed.mjs && astro dev",
+    "seed": "bun scripts/seed.ts",
+    "dev": "bun scripts/seed.ts && astro dev",
     "build": "astro build",
     "preview": "astro preview",
     "lint": "cd .. && oxlint frontend/src frontend/scripts frontend/astro.config.mjs readium-reader/src readium-reader/vite.config.mjs --ignore-pattern 'frontend/src/data/**'",

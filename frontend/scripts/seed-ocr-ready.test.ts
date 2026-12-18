@@ -4,22 +4,39 @@ import { zstdCompressSync } from "node:zlib";
 import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadReadyOcr } from "./seed.mjs";
+import { loadReadyOcr } from "./seed";
 
 const VERSION = Number(
   (await Bun.file(new URL("../../rust/backend/src/ocr_status.rs", import.meta.url)).text()).match(
     /const CACHE_VERSION: u32 = (\d+);/,
-  )[1],
+  )![1],
 );
 
-function entry(book, format, name, size, status = "ready") {
+type CacheFile = [name: string, body: string | Buffer, mtime: Date | null | undefined];
+
+function entry(
+  book: number,
+  format: "PDF" | "EPUB",
+  name: string,
+  size: number,
+  status = "ready",
+): string {
   return JSON.stringify({
     request: { version: VERSION, book_id: book, format, name, size, mtime_ns: 1 },
-    result: { status, markdown_html: "<p>x</p>", page_count: 1, pages_routed_to_ocr: 0, processing_time_ms: 1 },
-  }).replace('"request":', '"request": ').replace(',"result":', ', "result": ').replace('"status":', '"status": ');
+    result: {
+      status,
+      markdown_html: "<p>x</p>",
+      page_count: 1,
+      pages_routed_to_ocr: 0,
+      processing_time_ms: 1,
+    },
+  })
+    .replace('"request":', '"request": ')
+    .replace(',"result":', ', "result": ')
+    .replace('"status":', '"status": ');
 }
 
-function library() {
+function library(): Database {
   const db = new Database(":memory:");
   db.run("CREATE TABLE data (book INTEGER, format TEXT, name TEXT, uncompressed_size INTEGER)");
   for (const [book, format, size] of [
@@ -27,13 +44,16 @@ function library() {
     [2, "EPUB", 20],
     [3, "PDF", 30],
     [4, "PDF", 40],
-  ]) {
+  ] as const) {
     db.run("INSERT INTO data VALUES (?, ?, ?, ?)", [book, format, `b${book}`, size]);
   }
   return db;
 }
 
-async function withCache(files, run) {
+async function withCache<T>(
+  files: CacheFile[],
+  run: (directory: string) => Promise<T>,
+): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "seed-ocr-"));
   try {
     for (const [name, body, mtime] of files) {
@@ -69,13 +89,13 @@ describe("loadReadyOcr", () => {
   });
 
   test("a name in both forms counts once and the compressed file decides", async () => {
-    const result = await withCache(
+    const result = (await withCache(
       [
         ["1-a.json", entry(1, "PDF", "b1", 999), day],
         ["1-a.json.zst", zstdCompressSync(Buffer.from(entry(1, "PDF", "b1", 10))), day],
       ],
       (dir) => loadReadyOcr(library(), dir),
-    );
+    ))!;
     expect(result.pdf).toEqual({ 1: "2026-11-02" });
   });
 

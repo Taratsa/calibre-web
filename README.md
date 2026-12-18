@@ -93,7 +93,7 @@ flowchart TB
   downloads, task history, duplicates and clippings state; `data/ocr-cache` holds extracted text, with the corpus
   rebuild's per-book token caches and `corpus_inputs.json` manifest under `analysis/` beside the snapshots; clippings
   are Markdown files. Rust never alters Calibre's schema or password hashes.
-- **Reseed is batch.** `seed.mjs` reads metadata.db, app.db, the analysis stores, the OCR manifest and published
+- **Reseed is batch.** `seed.ts` reads metadata.db, app.db, the analysis stores, the OCR manifest and published
   clippings into `frontend/src/data`. Index snapshots are baked into the Astro image; the ~28k per-book JSON files
   are bind-mounted read-only. `rebuildd` runs the seed + image build + recreate after 90 s of library quiet.
 - **Downloads are counted exactly once.** `/download` counts and redirects to a signed, versioned `/files` URL; the

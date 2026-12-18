@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import MarkdownIt from 'markdown-it'
 import { readDataJson } from './load'
 
-/** Index row written by scripts/seed-clippings.mjs (published clippings only, newest first). */
+/** Index row written by scripts/seed-clippings.ts (published clippings only, newest first). */
 export interface ClippingSummary {
   id: string
   /** Stable numeric alias; 0 when the clipping has none. `/kliping/<number>/` redirects to the id URL. */

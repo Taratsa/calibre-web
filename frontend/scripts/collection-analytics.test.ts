@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { buildCollectionAnalytics } from "./collection-analytics.mjs";
+import { buildCollectionAnalytics } from "./collection-analytics";
 
-const book = (id, overrides = {}) => ({
+const book = (
+  id: number,
+  overrides: Partial<{
+    formats: string[];
+    languages: string[];
+    pubdate: string | null;
+    timestamp: string | null;
+  }> = {},
+) => ({
   id,
   formats: ["PDF"],
   languages: [],
@@ -9,7 +17,7 @@ const book = (id, overrides = {}) => ({
   timestamp: "2026-01-01",
   ...overrides,
 });
-const build = (input = {}) =>
+const build = (input: Partial<Parameters<typeof buildCollectionAnalytics>[0]> = {}) =>
   buildCollectionAnalytics(
     {
       books: [],
@@ -42,9 +50,10 @@ describe("collection analytics", () => {
       book(10, { pubdate: "2025-11-30" }),
       book(11),
     ];
-    const bookText = new Map(
-      books.slice(0, 10).map((b) => [b.id, { words: b.id === 2 ? "20" : 10 }]),
-    );
+    const bookText = new Map<
+      number,
+      { words: number | string; sentiment?: { score: number }; spelling?: string }
+    >(books.slice(0, 10).map((b) => [b.id, { words: b.id === 2 ? "20" : 10 }]));
     bookText.set(99, { words: 999, sentiment: { score: 1 }, spelling: "modern" });
     const result = build({ books, bookText });
     expect(result.generated_at).toBe("2026-12-18");
@@ -88,19 +97,23 @@ describe("collection analytics", () => {
         },
       ]),
     );
-    const sentenceTone = new Map([
+    const sentenceTone = new Map<
+      number,
+      {
+        score: number;
+        positive_share?: number | null;
+        emotions?: [string, number][];
+      }
+    >([
       [
         0,
         {
           score: 0.2,
           positive_share: null,
-          emotions: [
-            ["joy", 0.8],
-            ["sad", 0.2],
-          ],
+          emotions: [["joy", 0.8] as [string, number], ["sad", 0.2] as [string, number]],
         },
       ],
-      [1, { score: 0.8, positive_share: 0.9, emotions: [["sad", 1]] }],
+      [1, { score: 0.8, positive_share: 0.9, emotions: [["sad", 1] as [string, number]] }],
       [2, { score: 0.6, positive_share: 0.3, emotions: [] }],
       [3, { score: 0.4, positive_share: 0.6 }],
     ]);
@@ -137,21 +150,15 @@ describe("collection analytics", () => {
       [
         1,
         {
-          person: [
-            [" Ali ", 3],
-            ["ALI", 2],
-          ],
-          law: [["Act", 1]],
+          person: [[" Ali ", 3] as [string, number], ["ALI", 2] as [string, number]],
+          law: [["Act", 1] as [string, number]],
         },
       ],
       [
         2,
         {
-          person: [
-            ["Ali", 4],
-            ["Budi", 1],
-          ],
-          location: [["Solo", 2]],
+          person: [["Ali", 4] as [string, number], ["Budi", 1] as [string, number]],
+          location: [["Solo", 2] as [string, number]],
         },
       ],
       [3, {}],

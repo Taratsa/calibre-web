@@ -171,7 +171,7 @@ calibre-web/
 ├── frontend/
 │   ├── Dockerfile
 │   ├── src/
-│   └── scripts/seed.mjs
+│   └── scripts/seed.ts
 ├── cps/
 └── library/
 ```

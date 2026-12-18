@@ -102,7 +102,7 @@ docker compose logs -f
   the MiniSearch index and the first sitemap build (~100-150 MB while building).
 - **`books.json` carries only what the pages read from the index** (2026-12-18): `slugBase`, `url` and `author_sort`
   are no longer written (no page, util or script read them; `bookPath()` rebuilds the path from `slug`, and
-  `seed.mjs` still computes `slugBase` for the slug map). 29.1 -> 22.7 MB on disk; parsed in a fresh Bun 1.3.14
+  `seed.ts` still computes `slugBase` for the slug map). 29.1 -> 22.7 MB on disk; parsed in a fresh Bun 1.3.14
   process, JS heap 66.1 -> 54.4 MB and RSS 170 -> 137 MB (median of 3, parse only, so it excludes the MiniSearch
   index and the per-author/category maps). Per-book `books/<id>.json` files never carried them. Fields that look
   droppable but are read: `timestamp` (six listing sorts, search, stats, feeds), `last_modified` (OG ETag, feeds,
@@ -413,7 +413,7 @@ Two live search systems (plus the legacy advanced-search form):
   changed identity. A plain `.json` file is still read (an older build wrote it, or it is not migrated yet) and a name in
   both forms counts once, the compressed one winning. EVERY reader and writer goes through `ocr_cache` (`read_named`,
   `files`, `exists`, `write`, `remove`): a new reader that globs `*.json` itself would miss compressed entries. The
-  frontend seed (`loadReadyOcr`, exported, `scripts/seed-ocr-ready.test.mjs`) decompresses each file to read its head.
+  frontend seed (`loadReadyOcr`, exported, `scripts/seed-ocr-ready.test.ts`) decompresses each file to read its head.
   JSONL was rejected: reads are by key, one book at a time, and it saved nothing; a single file also needs an offset index
   and breaks `prune_superseded`. Measured on all 30,539 files (2.157 GB; Python 3.14 zstd, single thread): zstd-3 0.730 GB
   (3.0x, compress 14 s), zstd-9 0.672 GB (3.2x, 59 s), gzip-6 0.726 GB (141 s), zstd-3 with a trained dictionary 0.716 GB
@@ -692,7 +692,7 @@ Two live search systems (plus the legacy advanced-search form):
   (`components/CorpusAnalysis.astro`, styles in `src/styles/analysis.css`). Per-book analysis is limited to the
   "Tentang teks" block on book pages (see below)
 - **Collection analytics (2026-12-18)**: the seed writes `src/data/collection-analytics.json`
-  (`frontend/scripts/collection-analytics.mjs`, pure builder covered by `collection-analytics.test.mjs`) for `/data`:
+  (`frontend/scripts/collection-analytics.ts`, pure builder covered by `collection-analytics.test.ts`) for `/data`:
   coverage per layer (text, entities, sentence tone, lexicon sentiment, reliable date, language), cohort book/token
   splits by format, language and publication decade (profiled books only; EPUB wins over PDF when a book has both;
   decades use reliable dates in 1800..2029), the decade "Denyut koleksi" (median sentence tone and positive share,
@@ -813,7 +813,7 @@ Two live search systems (plus the legacy advanced-search form):
   file incrementally every few batches, and the first full pass is run as a separate process so the worker queue (OCR,
   duplicates, full text) is not held for days. It writes `<OCR_CACHE_DIR>/../analysis/sentiment_sentences.json`
   (`{version, built_at, model, books: {id: {score, positive_share, sentences}}}`, version =
-  `SENTENCE_TONE_VERSION` in `rust/taratsa_text/src/constants.rs`, not `ANALYSIS_VERSION`; `seed.mjs` regex-reads it
+  `SENTENCE_TONE_VERSION` in `rust/taratsa_text/src/constants.rs`, not `ANALYSIS_VERSION`; `seed.ts` regex-reads it
   there). The task sets `progress` per book and its message reads "Scoring sentence tone: N of M books", because the
   store is only rewritten every 200 books; before 2026-11-30 it stayed at 0% for the whole multi-day pass. Sampling is
   deterministic per book (the 60
@@ -821,10 +821,10 @@ Two live search systems (plus the legacy advanced-search form):
   (positive probability - negative probability) over the sample, calibrated across the library (shift so the median
   book is 0, scale so the middle half reaches about +-0.25, clip +-1, scale capped at 4). `positive_share` = share of
   non-neutral sentences called positive, `null` below 30 sentences. The page shows "cenderung positif" from +0.25,
-  "cenderung negatif" at or below -0.25, otherwise "berimbang". `seed.mjs` (`loadSentenceTone()`) merges the record
+  "cenderung negatif" at or below -0.25, otherwise "berimbang". `seed.ts` (`loadSentenceTone()`) merges the record
   into `books/<id>.json` as `text.tone`; a missing or version-mismatched file means no line, never a stale one.
   Re-run the task and then `./build-frontend.sh` to publish new tone numbers
-- **A book can have `text` with only `tone`** (2026-11-28 500 on `/book/<slug>/`): `seed.mjs` builds `text` from the corpus
+- **A book can have `text` with only `tone`** (2026-11-28 500 on `/book/<slug>/`): `seed.ts` builds `text` from the corpus
   profile AND the tone record, so a book scored by the classifier but not yet in the corpus rebuild (630 books on that
   day, mostly the recent `YPKP 1965` and similar uploads, e.g. ids 21712-21722 and 8842) gets `text = {tone}` with no `top`, `distinct`,
   `phrases`, `words`, `similar` or `sentiment`. The book page read `text.top.length` and threw, so every one of those pages
@@ -921,7 +921,7 @@ Two live search systems (plus the legacy advanced-search form):
     was empty
 - Book page "Tentang teks" block (`pages/book/[id]/index.astro`, styles in `book.css`, replaced the word cloud): the
   corpus rebuild also writes `analysis/book_text.json` (`{version, built_at, books: {id: profile}}`; per-book data, so
-  it is a separate file from the public `corpus.json` and has no API route). `seed.mjs` (`loadAnalysis()`) merges the
+  it is a separate file from the public `corpus.json` and has no API route). `seed.ts` (`loadAnalysis()`) merges the
   profile into `src/data/books/<id>.json` as `text` (type `BookText`); a file outside the supported analysis version
   window is ignored. Profile = `words` (tokens), `longer_than` (% of the library's books with fewer
   words), `spelling` (optional, see above), `top` (12 most FREQUENT non-stopwords), `distinct` (12 by count x log(books / books using the word): frequent
@@ -939,7 +939,7 @@ Two live search systems (plus the legacy advanced-search form):
   location: [...], organization: [...], event: [...], law: [...], year: [...]}}, sources: {id: sha256(ocr markup)}}`)
   and leaves `corpus.json`/`book_text.json`/`ANALYSIS_VERSION` untouched; the frontend seed merges a stored book's
   `books[id]` object into `text.entities`, ignores `sources`, and accepts a store of `ENTITY_VERSION` or older
-  (`storeIsUsable` in `scripts/entity-index.mjs`): bumping the version must not blank the entity lists on book pages for
+  (`storeIsUsable` in `scripts/entity-index.ts`): bumping the version must not blank the entity lists on book pages for
   the days a full re-extraction takes; an older store's missing categories stay empty and the seed warns. A store NEWER
   than the seed understands is refused. `ENTITY_VERSION` 5
   (2026-12-08) added `event` (`EVT`), `law` (`LAW`) and `year`: a date span (`DAT`) contributes only the four-digit
@@ -1002,9 +1002,9 @@ Two live search systems (plus the legacy advanced-search form):
   The v3 store written by `cahya` was copied to `analysis/entities.v3-cahya-2026-12-08.json` before the first v4 run.
 - **Homepage ranking "Tokoh, organisasi, tempat, peristiwa, dan hukum" and the name pages** (2026-12-08,
   `components/EntityRanking.astro`, below "Daftar Terbaru"): the ten most mentioned people, organisations, places,
-  events, laws and years across the books the entity job has processed. `seed.mjs` writes `src/data/entity-index.json`
-  and `src/data/entity-pages.json` through `scripts/entity-index.mjs` (`buildEntityIndex`, tested in
-  `entity-index.test.mjs`); the shared `scripts/slug.mjs` is the one slug implementation (book and name URLs).
+  events, laws and years across the books the entity job has processed. `seed.ts` writes `src/data/entity-index.json`
+  and `src/data/entity-pages.json` through `scripts/entity-index.ts` (`buildEntityIndex`, tested in
+  `entity-index.test.ts`); the shared `scripts/slug.ts` is the one slug implementation (book and name URLs).
   Index rows are `[name, mentions, books, slug]`: `mentions` SUMS each book's count (whole text as the model read it, from
   `ENTITY_VERSION` 6; a store of version 1-5 holds sampled counts), so it is not a plain string count (OCR damage, old and new
   spellings); `books` is how many books list
@@ -1056,8 +1056,8 @@ Two live search systems (plus the legacy advanced-search form):
   links `/entitas/` (after Bahasa). The Rak disclosure is CLOSED by default and opens only on a `/shelf/` page, so it cannot
   hide the page the reader is on. `/entitas/` and the six kind pages are indexable and in the sitemap; the individual name
   pages stay `noindex,follow` (see below).
-- **Related names and decades (2026-12-18)**: `entity-index.mjs` also exports `buildEntityRelated(entities, pages)`,
-  which `seed.mjs` writes to `src/data/entity-related.json` (`<category>/<slug>` -> up to 8
+- **Related names and decades (2026-12-18)**: `entity-index.ts` also exports `buildEntityRelated(entities, pages)`,
+  which `seed.ts` writes to `src/data/entity-related.json` (`<category>/<slug>` -> up to 8
   `[category, slug, name, sharedBooks]` entries, sharedBooks >= 2, sorted sharedBooks desc/category/name). It keeps only
   edges touching the top 200 names per category (by books, mentions, name) to bound memory: top->non-top edges are
   omitted, so a top name lists only top neighbours while a smaller name can list top neighbours. The name page shows
@@ -1086,7 +1086,7 @@ Two live search systems (plus the legacy advanced-search form):
   old pure-Python `finish` step take about 4 min for the library
 - Author page word cloud (`pages/author/[id].astro` page 1, `components/AuthorCloud.astro`): the corpus rebuild also writes
   `analysis/author_text.json` (`{version, built_at, authors: {id: {books, cloud: [[word, count, books_using]]}}}`);
-  `seed.mjs` (`loadAnalysis()`, shared with the book profiles) writes it to `src/data/author-text.json` (always written,
+  `seed.ts` (`loadAnalysis()`, shared with the book profiles) writes it to `src/data/author-text.json` (always written,
   `{}` when missing, so the page import stays valid), read through `authorText(id)` in `src/data/index.ts`.
   `rebuild_corpus()` passes each book's `(author id, name)` pairs to `CorpusBuilder.add()`. Built by
   `CorpusBuilder.author_text()`: sums the books' candidate words (top `BOOK_CANDIDATES` each) and ranks by summed count
@@ -1132,7 +1132,7 @@ Two live search systems (plus the legacy advanced-search form):
   delete/merge/archive, settings and webhook uploads; Calibre's schema and password hashes are never altered.
   Settings are re-read from app.db at most once per second. app.db runs in WAL mode (`appdb_init::ensure_wal`), so
   reads do not block writers.
-- **Signed URLs:** `signing.rs` and `frontend/scripts/seed.mjs` must agree byte-for-byte (`last_modified` as UTC plus
+- **Signed URLs:** `signing.rs` and `frontend/scripts/seed.ts` must agree byte-for-byte (`last_modified` as UTC plus
   `uncompressed_size`); the sitemap, the `rel="canonical"` header and the served bytes all depend on it.
 - **`/files` metadata embedding:** the embedded copy is cached per immutable `(book, version, format)` in
   `CACHE_DIRECTORY/exports` (`EXPORT_CACHE_MB`, default 2048; oldest evicted first). The first request exports with
@@ -1718,7 +1718,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Seed cost: per-book JSON writes run 16 at a time in batches of 256, the OCR manifest reads its ~30k cache heads 32
   at a time, and each output directory is created once. Measured 2026-12-10 on a temp copy of `src/data` (same disk,
   while a frontend image built): **87 s cold** (empty output) against the **184 s** in the rebuildd log at 06:48
-  (old code, less load); a warm rerun rewrites every file, so it is the same work. `seed.mjs` also copies
+  (old code, less load); a warm rerun rewrites every file, so it is the same work. `seed.ts` also copies
   `metadata.db`/`app.db` plus their WAL into a temp dir when SQLite cannot open the live `-shm`, which is the case
   when the directory belongs to another user: rebuildd and a manual seed run as `devuser` while Calibre writes as
   `wibi`, and an existing WAL otherwise fails every query with `SQLITE_READONLY_DIRECTORY`.
@@ -1728,7 +1728,7 @@ Two live search systems (plus the legacy advanced-search form):
 - **Why `commit.draft()` hung on reseeded data (diagnosed 2026-11-30)**: omp's `commit.draft()` line-attributes every
   changed text file itself and ignores `.git/info/attributes`, so the `binary` attribute used earlier did nothing. Cost
   is superlinear in changed lines: `popular.json` alone (1.3 MB, ~40k changed lines) took 666 s in a clean throwaway
-  repo, the 11 reseed files together 963 s; the same files minified to one line drafted in 0.26 s. `seed.mjs`'s
+  repo, the 11 reseed files together 963 s; the same files minified to one line drafted in 0.26 s. `seed.ts`'s
   `writeJson()` therefore writes MINIFIED JSON (`JSON.stringify(data)`, no indent): a reseed changes about one line per
   file. The first commit after the switch still shows each pretty-printed file as one huge deletion (measured 0.7 s,
   because the new side is one line). A file above omp's size cut-off (`books.json`) is a single whole-file unit anyway.
@@ -1935,8 +1935,8 @@ Two live search systems (plus the legacy advanced-search form):
   counterpart (Rust does not write the session cookie), so results travel as `?saved=1` / `?deleted=1` /
   `?imported=N` / `?error=…`; the redirect is 302 as Flask's is. Bulk import: upload `.md` files (frontmatter supplies
   metadata)
-- Public site (Astro, `/kliping/` list + `/kliping/<id>/` detail): `frontend/scripts/seed-clippings.mjs` (run by
-  `seed.mjs`, so `./build-frontend.sh`; reads `CLIPPINGS_DIR`, `data/clippings` on the host) snapshots ONLY
+- Public site (Astro, `/kliping/` list + `/kliping/<id>/` detail): `frontend/scripts/seed-clippings.ts` (run by
+  `seed.ts`, so `./build-frontend.sh`; reads `CLIPPINGS_DIR`, `data/clippings` on the host) snapshots ONLY
   `status: published` files into `src/data/clippings.json` + `src/data/clippings/<id>.json`. The directory is rebuilt as
   a whole, so unpublishing/deleting a clipping removes it on the next reseed + image rebuild; a missing source dir
   keeps the previous snapshot. Unparseable files are skipped with a `[seed]` warning. The seed's id/date/key rules
@@ -2042,7 +2042,7 @@ Two live search systems (plus the legacy advanced-search form):
   max-age=15552000`, `cf-cache-status: HIT`). The cause was a Cloudflare Cache Rule matching `/read/*`; see
   "Cloudflare caching" below
 - The sitemap lists `/read/<id>/ocr/<fmt>/` only for books in `frontend/src/data/ocr-ready.json`, written by
-  `seed.mjs` from the OCR cache (`OCR_CACHE_DIR`, set by `build-frontend.sh`): entries of the current
+  `seed.ts` from the OCR cache (`OCR_CACHE_DIR`, set by `build-frontend.sh`): entries of the current
   `CACHE_VERSION` (read from `cps/ocr_service.py`) that are `ready` and still match the library file's name
   and size. The file is `{pdf: {<book id>: "YYYY-MM-DD"}, epub: {...}}`: the date is the cache file's mtime (entries are
   replaced atomically, so it moves only when the text changes) and is that page's `<lastmod>`. It used to be the
@@ -2258,7 +2258,7 @@ Two live search systems (plus the legacy advanced-search form):
   of following a version that changes with every metadata edit. No `X-Robots-Tag` on files; only the viewer shells
   carry it. EPUB is a ZIP container and is not a Google-indexable document format: its discovery surface is the
   HTML text page `/read/<id>/ocr/epub/` (linked from the book page and sitemapped when ready).
-- The sitemap (`file-urls.json`, written by `seed.mjs` from `metadata.db`; only visible books, pdf/epub only) uses the
+- The sitemap (`file-urls.json`, written by `seed.ts` from `metadata.db`; only visible books, pdf/epub only) uses the
   same stable URLs. ~27.4k file URLs. Cloudflare copies cached before the switch still carry the old signed canonical
   and headers, so purge `/files/*` after deploying a canonical-shape change.
 
@@ -2308,7 +2308,7 @@ Two live search systems (plus the legacy advanced-search form):
   2:3, import-linter contract `cover-placeholder-is-pure`). It is rendered on demand by `get_cover_on_failure()` in
   `cps/helper.py` at the SAME URLs as real covers (`/cover/<id>`, `/cover_thumb/<id>[/sm|md|lg]`, `/opds/cover/<id>`),
   so every consumer (Astro cards, book page, search, OG image, sitemap image, OPDS) needs no special case and
-  `seed.mjs` always emits `/cover_thumb/<id>` and `/cover/<id>/og`. Each card is rendered ONCE and kept on disk:
+  `seed.ts` always emits `/cover_thumb/<id>` and `/cover/<id>/og`. Each card is rendered ONCE and kept on disk:
   `cover_placeholder.render_persisted()` writes `cache/placeholders/<sha256(title \\0 publisher \\0 height \\0 fmt)[:32]>.<webp|jpg>`
   (atomic tmp + rename; a failed write only costs a re-render), and the Rust backend computes the same name
   (`cover::placeholder_name`) and serves that file itself (2026-11-28), so a repeat costs Flask nothing and a crawler

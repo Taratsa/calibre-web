@@ -1,4 +1,4 @@
-import { CATEGORIES } from "./entity-index.mjs";
+import { CATEGORIES } from "./entity-index";
 
 const LANGUAGES = [
   ["ind", "Indonesia"],
@@ -11,9 +11,74 @@ const SPELLINGS = [
   ["van_ophuijsen", "Ejaan Van Ophuijsen"],
   ["soewandi", "Ejaan Soewandi"],
   ["modern", "Ejaan modern"],
-];
+] as const;
 
-function reliableYear(book) {
+type AnalyticsBook = {
+  id: number;
+  formats: string[];
+  languages: string[];
+  pubdate?: string | null;
+  timestamp?: string | null;
+};
+type SentimentProfile = { score: number; trend?: (number | null)[] };
+type BookTextProfile = {
+  words?: number | string | null;
+  spelling?: string;
+  sentiment?: SentimentProfile | null;
+};
+type SentenceToneProfile = {
+  score: number;
+  positive_share?: number | null;
+  emotions?: [string, number][];
+};
+type EntityCategory = (typeof CATEGORIES)[number];
+type EntityRecord = Partial<Record<EntityCategory, [string, number][]>>;
+type EntityAttempt = {
+  book: number;
+  outcome?: string;
+  sentences?: number | string | null;
+  at?: string;
+};
+type EntityStore = { version: number | null; builtAt: string | null };
+type CollectionAnalyticsInput = {
+  books: AnalyticsBook[];
+  bookText: Map<number, BookTextProfile>;
+  sentenceTone: Map<number, SentenceToneProfile>;
+  entities: Map<number, EntityRecord>;
+  entityStore: EntityStore;
+  attempts?: EntityAttempt[] | null;
+};
+type CollectionAnalyticsOptions = { now?: string };
+type Cohort = { key: string; label: string; books: number; tokens: number };
+type SpellingKey = "van_ophuijsen" | "soewandi" | "modern";
+type SpellingTotal = { key: SpellingKey; label: string; books: number };
+type SpellingDecade = {
+  key: string;
+  label: string;
+  van_ophuijsen: number;
+  soewandi: number;
+  modern: number;
+  books: number;
+};
+type DecadeBucket = {
+  key: string;
+  label: string;
+  books: number;
+  tokens: number;
+  tone: number[];
+  positive: number[];
+  sentiment: number[];
+  emotions: Map<string, number>;
+  emotionBooks: number;
+  arc: number[][];
+  spelling: SpellingDecade;
+};
+
+function isSpellingKey(value: string | undefined): value is SpellingKey {
+  return value === "van_ophuijsen" || value === "soewandi" || value === "modern";
+}
+
+function reliableYear(book: AnalyticsBook): number | null {
   if (!book.pubdate || book.pubdate.slice(0, 10) === "0101-01-01") return null;
   const published = Date.parse(`${book.pubdate.slice(0, 10)}T00:00:00Z`);
   const timestamp = book.timestamp ? Date.parse(`${book.timestamp.slice(0, 10)}T00:00:00Z`) : NaN;
@@ -25,29 +90,29 @@ function reliableYear(book) {
   return Number(book.pubdate.slice(0, 4));
 }
 
-function median(values) {
+function median(values: number[]): number | null {
   if (!values.length) return null;
   values.sort((a, b) => a - b);
   const middle = Math.floor(values.length / 2);
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
-function decade(year) {
+function decade(year: number | null): string | null {
   if (year === null || year < 1800 || year > 2029) return null;
   return year < 1900 ? "pre1900" : String(Math.floor(year / 10) * 10);
 }
 
-function decadeLabel(key) {
+function decadeLabel(key: string): string {
   return key === "pre1900" ? "Sebelum 1900" : `${key}–${Number(key) + 9}`;
 }
 
-function summarizeAttempts(attempts) {
+function summarizeAttempts(attempts: EntityAttempt[] | null | undefined) {
   if (!attempts?.length) return null;
-  const latest = new Map();
+  const latest = new Map<number, EntityAttempt>();
   for (const attempt of attempts) latest.set(attempt.book, attempt);
   let failed = 0;
   let sentences = 0;
-  let lastAt = null;
+  let lastAt: string | null = null;
   for (const attempt of latest.values()) {
     if (attempt.outcome === "failed") failed += 1;
     sentences += Number(attempt.sentences) || 0;
@@ -59,8 +124,8 @@ function summarizeAttempts(attempts) {
 
 /** Build the collection dashboard snapshot without changing any input records. */
 export function buildCollectionAnalytics(
-  { books, bookText, sentenceTone, entities, entityStore, attempts },
-  options = {},
+  { books, bookText, sentenceTone, entities, entityStore, attempts }: CollectionAnalyticsInput,
+  options: CollectionAnalyticsOptions = {},
 ) {
   const coverage = {
     total: books.length,
@@ -71,18 +136,20 @@ export function buildCollectionAnalytics(
     reliableDate: 0,
     languageKnown: 0,
   };
-  const formats = new Map([
+  const formats = new Map<string, Cohort>([
     ["pdf", { key: "pdf", label: "PDF", books: 0, tokens: 0 }],
     ["epub", { key: "epub", label: "EPUB", books: 0, tokens: 0 }],
   ]);
-  const languages = new Map(
+  const languages = new Map<string, Cohort>(
     LANGUAGES.map(([key, label]) => [key, { key, label, books: 0, tokens: 0 }]),
   );
-  const totals = new Map(SPELLINGS.map(([key, label]) => [key, { key, label, books: 0 }]));
-  const buckets = new Map();
+  const totals = new Map<SpellingKey, SpellingTotal>(
+    SPELLINGS.map(([key, label]) => [key, { key, label, books: 0 }]),
+  );
+  const buckets = new Map<string, DecadeBucket>();
   for (const profile of bookText.values()) {
     if (profile.sentiment != null) coverage.sentiment += 1;
-    if (totals.has(profile.spelling)) totals.get(profile.spelling).books += 1;
+    if (isSpellingKey(profile.spelling)) totals.get(profile.spelling)!.books += 1;
   }
   for (const book of books) {
     const year = reliableYear(book);
@@ -96,7 +163,7 @@ export function buildCollectionAnalytics(
     const language =
       ["ind", "msa", "eng"].find((code) => book.languages.includes(code)) ??
       (book.languages.length ? "other" : "unset");
-    for (const cohort of [formats.get(format), languages.get(language)]) {
+    for (const cohort of [formats.get(format)!, languages.get(language)!]) {
       cohort.books += 1;
       cohort.tokens += tokens;
     }
@@ -112,9 +179,9 @@ export function buildCollectionAnalytics(
         tone: [],
         positive: [],
         sentiment: [],
-        emotions: new Map(),
+        emotions: new Map<string, number>(),
         emotionBooks: 0,
-        arc: Array.from({ length: 16 }, () => []),
+        arc: Array.from({ length: 16 }, () => [] as number[]),
         spelling: {
           key,
           label: decadeLabel(key),
@@ -142,10 +209,10 @@ export function buildCollectionAnalytics(
       bucket.sentiment.push(profile.sentiment.score);
       for (let section = 0; section < 16; section += 1) {
         const value = profile.sentiment.trend?.[section];
-        if (value != null) bucket.arc[section].push(value);
+        if (value != null) bucket.arc[section]!.push(value);
       }
     }
-    if (totals.has(profile.spelling)) {
+    if (isSpellingKey(profile.spelling)) {
       bucket.spelling[profile.spelling] += 1;
       bucket.spelling.books += 1;
     }
@@ -154,10 +221,10 @@ export function buildCollectionAnalytics(
     (a, b) =>
       (a.key === "pre1900" ? 1800 : Number(a.key)) - (b.key === "pre1900" ? 1800 : Number(b.key)),
   );
-  const kinds = {};
-  const names = {};
+  const kinds: Record<string, { books: number; mentions: number }> = {};
+  const names: Record<string, number> = {};
   for (const category of CATEGORIES) {
-    const distinct = new Set();
+    const distinct = new Set<string>();
     let count = 0;
     let mentions = 0;
     for (const record of entities.values()) {
@@ -192,7 +259,7 @@ export function buildCollectionAnalytics(
         ? bucket.sentiment.reduce((sum, value) => sum + value, 0) / bucket.sentiment.length
         : null,
       emotions: [...bucket.emotions]
-        .map(([code, share]) => [code, share / bucket.emotionBooks])
+        .map(([code, share]): [string, number] => [code, share / bucket.emotionBooks])
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, 6),
       arc: bucket.arc.map((values) => (values.length >= 10 ? median(values) : null)),

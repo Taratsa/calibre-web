@@ -5,7 +5,7 @@
 //! `<app.db dir>/clippings`. Delete moves the file to `.trash/`, never unlinks it.
 //!
 //! Two details decide the file format: `serde_yaml_ng` parses YAML (serde does the type mapping) and the writer below
-//! reproduces PyYAML's `safe_dump` output for the values a clipping holds, because `seed-clippings.mjs` and the Flask
+//! reproduces PyYAML's `safe_dump` output for the values a clipping holds, because `seed-clippings.ts` and the Flask
 //! admin read the same files. The Markdown PREVIEW is rendered by `clippings_admin` (pulldown-cmark plus ammonia);
 //! a second renderer here would drift from it, and the file format above is what Rust owns.
 

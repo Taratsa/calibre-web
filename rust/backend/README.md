@@ -15,7 +15,7 @@ response (404/405/501) unless the route is listed as supported.
    authentication state, book-manager delete/merge state, metadata backup marks and webhook-upload book/files. Calibre metadata.db
    remains Calibre-owned. Settings are re-read from app.db at most once per second.
  - **Same signing key.** `flask_settings.flask_session_key` (or `SECRET_KEY`) signs the `/files` URLs; `src/signing.rs` and
-   `frontend/scripts/seed.mjs` stay byte-identical.
+   `frontend/scripts/seed.ts` stay byte-identical.
 
 ## Ported routes
 
@@ -269,7 +269,7 @@ too (`read.html` was missed once, the same trap as `readpdf.html`).
 The legacy numeric URLs of the main host, which Flask answers with a `301` to the canonical slug page and Caddy sends to
 Flask (`@legacy_book`, `@legacy_author`). Rust answers the same `301` for the visitor with no cookie or credential:
 
-* **Book**: `book-slugs.json` (`BOOK_SLUGS_PATH`, the file `seed.mjs` writes) maps id to slug; the map is re-read when
+* **Book**: `book-slugs.json` (`BOOK_SLUGS_PATH`, the file `seed.ts` writes) maps id to slug; the map is re-read when
   the file's mtime changes, like `_get_book_slugs`. `/book/<id>` and `/book/<id>/` give `/book/<slug>/`;
   `/book/<id>/<slug>[/<extra>]` gives `/book/<id>/`. An id missing from the map, a slug that fails Flask's
   `[a-z0-9]+(-[a-z0-9]+)*` pattern, an unreadable map, a library that needs a login and the `old-pustaka` host (which

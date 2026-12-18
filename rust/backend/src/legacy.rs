@@ -1,7 +1,7 @@
 //! The legacy numeric URLs of the main host: `/book/<id>[/...]` and `/author/<id>[/<page>]`. Flask answers them with a
 //! `301` to the canonical slug page; Rust does the same lookup and nothing else answers for it.
 //!
-//! * Book (`web.show_book`, `web.redirect_book_slug`): `book-slugs.json` maps id to slug (the file `seed.mjs` writes and
+//! * Book (`web.show_book`, `web.redirect_book_slug`): `book-slugs.json` maps id to slug (the file `seed.ts` writes and
 //!   Flask re-reads when its mtime changes). A known id answers `/book/<slug>/`; the `/book/<id>/<anything>[/<extra>]`
 //!   aliases answer `/book/<id>/`. An id missing from the map is a 404 page.
 //! * Author (`web.redirect_author_slug`): the slug is computed from the author's name, with a `-<id>` suffix when two
