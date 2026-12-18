@@ -51,15 +51,14 @@ pub async fn pdf_viewer_data(
             return Err(Box::new(plain::internal_error()));
         }
     };
-    if settings.reverse_proxy_login || settings.restricted_column != 0 || settings.use_google_drive {
+    if settings.reverse_proxy_login || settings.restricted_column != 0 || settings.use_google_drive
+    {
         return Err(Box::new(plain::not_supported(
             "This library setting is not supported\n",
         )));
     }
     // Reuse Flask's login_required gate. Identity itself is resolved below so an invalid cookie remains anonymous.
-    if let Err(response) = crate::legacy::gate(state, headers, path).await {
-        return Err(response);
-    }
+    crate::legacy::gate(state, headers, path).await?;
     let Some((access, _signed_in)) = crate::download::identity(state, &settings, headers).await
     else {
         return Err(Box::new(plain::internal_error()));
@@ -148,9 +147,10 @@ async fn pdf_viewer_json(
     match pdf_viewer_data(&state, id, &path, &headers).await {
         Ok(viewer) => {
             let mut response = axum::Json(viewer).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
             response
                 .headers_mut()
                 .insert(header::VARY, HeaderValue::from_static("Cookie"));

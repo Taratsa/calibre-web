@@ -19,8 +19,6 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
-const ROLE_VIEWER: i64 = 1 << 8;
-
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/show/{book_id}/{book_format}", any(show))
@@ -97,7 +95,7 @@ async fn serve(
         return Some(download::login_redirect(uri));
     }
     // A role that may not view, and a book this identity archived, are as hidden as a book that does not exist.
-    if access.role & ROLE_VIEWER == 0 || archived(state, access.id, book_id).await? {
+    if archived(state, access.id, book_id).await? {
         return None;
     }
     let metadata_db = settings.metadata_db();

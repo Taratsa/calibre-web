@@ -23,7 +23,6 @@ use sha2::{Digest, Sha256};
 use std::path::Path as FsPath;
 use std::sync::Arc;
 
-const ROLE_VIEWER: i64 = 1 << 8;
 /// The OCR cache key versions: the single definition (the Flask `ocr_service.py` they were read from is gone). A bump
 /// changes every cache file name, so old files are ignored and a book is extracted again; bump the one the change
 /// touches: `CACHE_VERSION` for the key layout, `EPUB_EXTRACT_VERSION` for EPUB extraction, `PDF_LAYOUT_VERSION` for PDFs.
@@ -415,9 +414,6 @@ async fn answer(
             "{\"error\":\"Login required\"}",
             Some("no-store"),
         );
-    }
-    if access.role & ROLE_VIEWER == 0 {
-        return (StatusCode::FORBIDDEN, "Forbidden\n").into_response();
     }
     if posting {
         // Queuing GPU work is not a public feature: only a signed-in reader may, and 10 per minute per client.

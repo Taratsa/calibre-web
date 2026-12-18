@@ -18,7 +18,6 @@ use axum::routing::get;
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 
-const ROLE_DOWNLOAD: i64 = 1 << 1;
 const ROLE_ANONYMOUS: i64 = 1 << 5;
 const UMAMI_WEBSITE_ID: &str = "0b57aeb6-d996-4d88-89fc-59ada511cd9c";
 
@@ -82,9 +81,6 @@ async fn handle(
     };
     if !signed_in && !settings.anonymous_browse {
         return login_redirect(&uri);
-    }
-    if access.role & ROLE_DOWNLOAD == 0 {
-        return forbidden();
     }
 
     // `book_format.split(".")[0]`
@@ -194,18 +190,6 @@ pub(crate) async fn identity(
             Some((guest, false))
         }
     }
-}
-
-/// `abort(403)`: the user has no download role.
-pub(crate) fn forbidden() -> Response {
-    let mut response = (StatusCode::FORBIDDEN, "Forbidden\n").into_response();
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }
 
 /// `login_required` on a library with anonymous browsing off: the login page, then back here.

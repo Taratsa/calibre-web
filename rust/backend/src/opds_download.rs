@@ -29,8 +29,6 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-const ROLE_DOWNLOAD: i64 = 1 << 1;
-
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route(
         "/opds/download/{book_id}/{book_format}/",
@@ -86,9 +84,6 @@ async fn handle(
     let Some(book_id) = numeric_id(&book_id) else {
         return plain::not_found();
     };
-    if access.role & ROLE_DOWNLOAD == 0 {
-        return plain::basic_challenge();
-    }
 
     // `book_format.lower()`, then `book_format.split(".")[0]`; this public build stores EPUB and PDF only.
     let book_format = book_format

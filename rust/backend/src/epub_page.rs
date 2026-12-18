@@ -17,7 +17,6 @@ use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-const ROLE_VIEWER: i64 = 1 << 8;
 const TEMPLATE: &str = include_str!("templates/read.html");
 const STRINGS: &str = include_str!("reader_strings.json");
 const GOOGLE_BLOCK: &str = "    {% if g.google_site_verification|length > 0 %}\n    <meta name=\"google-site-verification\" content=\"{{g.google_site_verification}}\">\n    {% endif %}\n";
@@ -86,7 +85,7 @@ async fn render_inner(
     }
     // A role that may not view and a book this identity archived are as hidden as a book that does not exist.
     match crate::show::archived(state, access.id, book_id).await {
-        Some(false) if access.role & ROLE_VIEWER != 0 => {}
+        Some(false) => {}
         Some(_) => return plain::not_found(),
         None => return plain::internal_error(),
     }

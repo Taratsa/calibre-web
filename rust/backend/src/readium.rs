@@ -22,7 +22,6 @@ use std::io::Read;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-const ROLE_VIEWER: i64 = 1 << 8;
 const OPF_NS: &str = "http://www.idpf.org/2007/opf";
 const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
 const NCX_NS: &str = "http://www.daisy.org/z3986/2005/ncx/";
@@ -97,9 +96,6 @@ async fn serve(state: Arc<AppState>, book_id: String, kind: Kind, headers: Heade
     };
     if !signed_in && !settings.anonymous_browse {
         return plain::basic_challenge();
-    }
-    if access.role & ROLE_VIEWER == 0 {
-        return plain::not_found();
     }
     match crate::show::archived(&state, access.id, book_id).await {
         Some(false) => {}

@@ -67,6 +67,10 @@ const pageTitle = `Pembaca PDF | ${title}`;
       .rdEdge:focus-visible { outline: 2px solid #fff; }
       .rdEdge.prev { left: 8px; } .rdEdge.next { right: 8px; }
       #viewerContainer { top: 44px !important; }
+      /* Wiley's reader (pasted CSS): a neutral page surround, and the invisible text layer kept for selection and find. */
+      body { background-color: rgb(212 212 215); }
+      .pdfViewer .page { border: 9px solid transparent; margin: 1px auto -8px; background-clip: content-box; }
+      .textLayer { opacity: .25 !important; }
       @media (max-width: 700px) { .rdBar .rdTitle { display: none; } }
     </style>
     <link rel="resource" type="application/l10n" href="/static/locale/locale.json" />
