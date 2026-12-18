@@ -59,13 +59,28 @@ const tiles = getAllBooks()
     clip: rect(0 0 0 0);
     white-space: nowrap;
   }
-  .jelajah {
+  /* One screen: the content column is exactly the viewport tall, the wall takes what the footer leaves, so the whole
+     footer is visible without scrolling. Only a viewport too short for the footer plus a 200px wall scrolls. */
+  :global(body.bare .content) {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+  }
+  :global(body.bare main.container) {
     position: relative;
-    margin: 0 calc(50% - 50vw);
-    height: calc(100vh - 140px);
-    min-height: 460px;
-    border: 1px solid var(--border-subtle);
-    border-radius: 4px;
+    flex: 1 1 0;
+    min-height: 200px;
+    max-width: none;
+    padding: 0;
+  }
+  :global(body.bare .site-footer) {
+    flex: none;
+  }
+  .jelajah {
+    position: absolute;
+    inset: 0;
+    border: solid var(--border-subtle);
+    border-width: 1px 0;
     overflow: hidden;
     background: #fff;
   }
