@@ -425,7 +425,10 @@ Two live search systems (plus the legacy advanced-search form):
   differs (exit 1). It can be stopped and rerun while the server is up. Run it ONLY after the backend image with
   `ocr_cache` is live: an older backend does not look for `.zst`, so every migrated book would be a cache miss and be
   queued for OCR again. Dry run on the live cache 2026-12-18: 30,709 files, 2.160 -> 0.673 GB, 0 failures; a real run on
-  a 3,000-file copy gave 0 byte differences and 0 changed mtimes. The live migration was NOT run when this was written.
+  a 3,000-file copy gave 0 byte differences and 0 changed mtimes. LIVE 2026-12-18: backend image `calibre-web:zstd-cache`
+  (rollback `calibre-web:pre-zstd-cache-20261218`, the previous image `01a0b74eb921`) was running first; then
+  `ocr-cache-compress` converted 31,147 files, 2.179 GB -> 0.681 GB, 0 failures, 68 s, as user `abc`. Cache is now 723 MB on
+  disk. The seed was rerun and the OCR pages render from the compressed files.
 - OCR cache housekeeping: a cache file is `<book id>-<sha256 of the request>.json`, so a `CACHE_VERSION` bump, a layout
   version bump or a changed source file writes a NEW name. `extract_book_ocr()` calls `_prune_superseded()` right
   after a successful `_save_cache()` and deletes the other files of the same book and format (a file that does not
