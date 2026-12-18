@@ -2,6 +2,7 @@
 // The PDF reader shell. The gates (library settings, login, viewer role, archive, visibility) and the signed PDF URL come
 // from the backend's `/api/read/<id>/pdf`, which answers with the visitor's own cookie. This page is therefore private
 // per visitor: it never caches at the edge and carries noindex, like the Rust shell it replaces.
+import { publishedDate } from '~/utils/pubdate';
 const bookId = Number(Astro.params.id);
 if (!Number.isInteger(bookId) || !/^\d+$/.test(String(Astro.params.id))) {
   return new Response(null, { status: 404 });
@@ -20,7 +21,19 @@ if (cookie) requestHeaders.set('cookie', cookie);
 const authorization = Astro.request.headers.get('authorization');
 if (authorization) requestHeaders.set('authorization', authorization);
 
-let viewer: { book_id: number; title: string; pdf_url: string; download: boolean };
+let viewer: {
+  book_id: number;
+  title: string;
+  pdf_url: string;
+  download: boolean;
+  authors: string[];
+  publisher: string | null;
+  pubdate: string | null;
+  timestamp: string | null;
+  series: string | null;
+  series_index: number | null;
+  languages: string[];
+};
 try {
   const reply = await fetch(new URL(`/api/read/${bookId}/pdf`, backendUrl), { headers: requestHeaders });
   if (reply.status === 404) return new Response(null, { status: 404 });
@@ -39,6 +52,11 @@ try {
 
 const title = viewer.title;
 const pageTitle = `Pembaca PDF | ${title}`;
+// publishedDate applies the same placeholder rule as the book pages (Calibre's import date is not a publication date).
+const shownDate = publishedDate({ pubdate: viewer.pubdate, timestamp: viewer.timestamp });
+const authorNames = viewer.authors.map((name) => name.replace(/\|/g, ', '));
+// The download is the signed file itself, the same URL the viewer reads.
+const pdfDownloadUrl = viewer.pdf_url;
 ---
 <!doctype html>
 <html lang="id">
@@ -70,6 +88,24 @@ const pageTitle = `Pembaca PDF | ${title}`;
       .rdEdge:hover { background: rgba(0,0,0,.55); }
       .rdEdge:focus-visible { outline: 2px solid #fff; }
       .rdEdge.prev { left: 8px; } .rdEdge.next { right: 8px; }
+      .rdPanel { position: fixed; top: 44px; bottom: 0; left: 0; width: 280px; z-index: 9; overflow: auto; background: var(--toolbar-bg-color, #f9f9fa); border-right: 1px solid var(--main-color-20, #ddd); font: message-box; font-size: 13px; }
+      .rdPanel[hidden] { display: none; }
+      .rdPanelOpen #viewerContainer { left: 280px !important; }
+      .rdTabs { display: flex; border-bottom: 1px solid var(--main-color-20, #ddd); }
+      .rdTab { flex: 1; min-height: 36px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: 12px; letter-spacing: .02em; }
+      .rdTab[aria-selected="true"] { border-bottom-color: var(--progressBar-color, #36c); font-weight: 600; }
+      .rdTab:focus-visible { outline: 2px solid var(--progressBar-color, #36c); outline-offset: -2px; }
+      .rdPane { padding: 14px 16px; }
+      .rdPanelTitle { font-size: 15px; font-weight: 600; line-height: 1.35; margin: 0 0 8px; }
+      .rdAuthors { margin: 0 0 14px; color: var(--main-color-70, #555); }
+      .rdFacts { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0 0 14px; }
+      .rdFacts dt { color: var(--main-color-70, #666); }
+      .rdFacts dd { margin: 0; overflow-wrap: anywhere; }
+      .rdEmpty { color: var(--main-color-70, #666); margin: 0; }
+      .rdOutline, .rdMaterials { list-style: none; padding: 0; margin: 0; }
+      .rdOutline li, .rdMaterials li { padding: 6px 0; }
+      .rdOutline a, .rdMaterials a, .rdLink a { color: inherit; }
+      #rdPanelToggle { font-size: 18px; }
       #viewerContainer { top: 44px !important; }
       /* Wiley's reader (pasted CSS): a neutral page surround, and the invisible text layer kept for selection and find. */
       body { background-color: rgb(212 212 215); }
@@ -85,6 +121,7 @@ const pageTitle = `Pembaca PDF | ${title}`;
 
       <nav class="rdBar" aria-label="Pembaca PDF">
         <div class="rdGroup rdLeft">
+          <button id="rdPanelToggle" type="button" aria-expanded="false" aria-controls="rdPanel" title="Tampilkan panel info" aria-label="Tampilkan panel info">&#9776;</button>
           <a class="readerLink" href={`/book/${bookId}/`} lang="id" title="Halaman buku"><span aria-hidden="true">&larr;</span><span class="linkText">Halaman buku</span></a>
           <span id="rdTitle" class="rdTitle">{title}</span>
         </div>
@@ -113,6 +150,36 @@ const pageTitle = `Pembaca PDF | ${title}`;
       <button id="rdEdgePrev" class="rdEdge prev" type="button" aria-label="Halaman sebelumnya">&lsaquo;</button>
       <button id="rdEdgeNext" class="rdEdge next" type="button" aria-label="Halaman berikutnya">&rsaquo;</button>
 
+      <aside id="rdPanel" class="rdPanel" hidden aria-label="Info buku">
+        <div class="rdTabs" role="tablist" aria-label="Bagian panel">
+          <button id="rdTabDetails" class="rdTab" type="button" role="tab" aria-selected="true" aria-controls="rdPaneDetails" data-tab="details">Rincian</button>
+          <button id="rdTabOutline" class="rdTab" type="button" role="tab" aria-selected="false" aria-controls="rdPaneOutline" data-tab="outline">Daftar isi</button>
+          <button id="rdTabMaterials" class="rdTab" type="button" role="tab" aria-selected="false" aria-controls="rdPaneMaterials" data-tab="materials">Materi</button>
+        </div>
+        <section id="rdPaneDetails" class="rdPane" role="tabpanel" aria-labelledby="rdTabDetails">
+          <h2 class="rdPanelTitle">{title}</h2>
+          {authorNames.length > 0 && (
+            <p class="rdAuthors">{authorNames.join('; ')}</p>
+          )}
+          <dl class="rdFacts">
+            {viewer.publisher && (<><dt>Penerbit</dt><dd>{viewer.publisher}</dd></>)}
+            {shownDate && (<><dt>Tahun</dt><dd>{shownDate.label}</dd></>)}
+            {viewer.series && (<><dt>Seri</dt><dd>{viewer.series}{viewer.series_index != null ? ` #${viewer.series_index}` : ''}</dd></>)}
+            {viewer.languages.length > 0 && (<><dt>Bahasa</dt><dd>{viewer.languages.join(', ')}</dd></>)}
+          </dl>
+          <p class="rdLink"><a href={`/book/${bookId}/`}>Lihat halaman buku</a></p>
+        </section>
+        <section id="rdPaneOutline" class="rdPane" role="tabpanel" aria-labelledby="rdTabOutline" hidden>
+          <p class="rdEmpty" id="rdOutlineEmpty">Dokumen ini tidak memiliki daftar isi.</p>
+          <ul id="rdOutlineList" class="rdOutline" hidden></ul>
+        </section>
+        <section id="rdPaneMaterials" class="rdPane" role="tabpanel" aria-labelledby="rdTabMaterials" hidden>
+          <ul class="rdMaterials">
+            {ocrAvailable && (<li><a href={`/read/${bookId}/ocr/pdf/`}>Teks OCR</a></li>)}
+            {viewer.download && (<li><a href={pdfDownloadUrl} download>Unduh PDF</a></li>)}
+          </ul>
+        </section>
+      </aside>
       <div id="mainContainer">
         <div class="toolbar">
           <div id="toolbarContainer">
@@ -949,6 +1016,52 @@ const pageTitle = `Pembaca PDF | ${title}`;
         $('rdPrev').onclick = $('rdEdgePrev').onclick = () => go(app().pdfViewer.currentPageNumber - 1);
         $('rdNext').onclick = $('rdEdgeNext').onclick = () => go(app().pdfViewer.currentPageNumber + 1);
         $('rdFirst').onclick = () => go(1);
+        // Info panel: toggle, and the three tabs. The viewer shifts right while the panel is open.
+        const panel = $('rdPanel');
+        const setPanel = (open) => {
+          panel.hidden = !open;
+          document.getElementById('outerContainer').classList.toggle('rdPanelOpen', open);
+          $('rdPanelToggle').setAttribute('aria-expanded', String(open));
+        };
+        $('rdPanelToggle').onclick = () => setPanel(panel.hidden);
+        const tabs = [...document.querySelectorAll('.rdTab')];
+        const showTab = (name) => {
+          for (const tab of tabs) {
+            const on = tab.dataset.tab === name;
+            tab.setAttribute('aria-selected', String(on));
+          }
+          for (const pane of document.querySelectorAll('.rdPane')) pane.hidden = pane.id !== 'rdPane' + name.charAt(0).toUpperCase() + name.slice(1);
+        };
+        for (const tab of tabs) tab.onclick = () => showTab(tab.dataset.tab);
+        // Outline: pdf.js's own outline when the document has one; the empty note stays otherwise.
+        const buildOutline = async () => {
+          const outline = await app().pdfDocument.getOutline();
+          if (!outline || outline.length === 0) return;
+          const list = $('rdOutlineList');
+          const add = (items, depth) => {
+            for (const item of items) {
+              const li = document.createElement('li');
+              li.style.paddingLeft = depth * 12 + 'px';
+              const a = document.createElement('a');
+              a.href = '#';
+              a.textContent = item.title || '(tanpa judul)';
+              a.onclick = async (event) => {
+                event.preventDefault();
+                const dest = typeof item.dest === 'string' ? await app().pdfDocument.getDestination(item.dest) : item.dest;
+                if (!dest) return;
+                const index = await app().pdfDocument.getPageIndex(dest[0]);
+                go(index + 1);
+              };
+              li.appendChild(a);
+              list.appendChild(li);
+              if (item.items && item.items.length) add(item.items, depth + 1);
+            }
+          };
+          add(outline, 0);
+          list.hidden = false;
+          $('rdOutlineEmpty').hidden = true;
+        };
+        window.addEventListener('documentloaded', () => { buildOutline().catch(() => {}); });
         $('rdLast').onclick = () => go(total());
         $('rdPage').onchange = () => go(Math.trunc(Number($('rdPage').value)));
         $('rdZoomIn').onclick = () => app().zoomIn();

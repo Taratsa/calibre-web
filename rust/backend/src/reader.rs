@@ -31,6 +31,14 @@ pub struct PdfViewer {
     pub title: String,
     pub pdf_url: String,
     pub download: bool,
+    /// Catalogue details for the sidebar's Details pane. Raw Calibre values: the page decides what to show.
+    pub authors: Vec<String>,
+    pub publisher: Option<String>,
+    pub pubdate: Option<String>,
+    pub timestamp: Option<String>,
+    pub series: Option<String>,
+    pub series_index: Option<f64>,
+    pub languages: Vec<String>,
 }
 
 /// The viewer's gates, shared by `/read/<id>/pdf` and `/api/read/<id>/pdf`, in the same order as before: library settings,
@@ -120,6 +128,13 @@ pub async fn pdf_viewer_data(
         pdf_url,
         // Downloading is not role-gated: every visitor who can read the book gets the download control.
         download: true,
+        authors: book.authors,
+        publisher: book.publisher,
+        pubdate: book.pubdate,
+        timestamp: book.timestamp,
+        series: book.series,
+        series_index: book.series_index,
+        languages: book.languages,
     })
 }
 
