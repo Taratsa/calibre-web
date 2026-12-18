@@ -179,7 +179,10 @@ const citations = citationBook
       .textLayer { opacity: .25 !important; }
       /* A phone cannot fit paging, zoom, OCR and download in one row: wrap to two and let the panel and viewer follow. */
       @media (max-width: 700px) {
-        :root { --rd-bar-h: 84px; }
+        :root { --rd-bar-h: 92px; }
+        .rdBar a, .rdBar button, .rdBar input { min-height: 40px; min-width: 40px; }
+        .rdBar a.readerLink, .rdBar button#rdDownload { padding: 0 10px; }
+        .rdLink a { display: inline-block; padding: 10px 0; }
         .rdBar { height: var(--rd-bar-h); flex-wrap: wrap; align-content: center; row-gap: 2px; }
         .rdBar .rdTitle { display: none; }
         .rdBar .rdRight { flex: 1 1 100%; justify-content: space-between; }
