@@ -959,6 +959,10 @@ const pageTitle = `Pembaca PDF | ${title}`;
         window.addEventListener('pagechanging', sync);
         window.addEventListener('documentloaded', sync);
         window.addEventListener('pagesinit', sync);
+        // pagesinit can fire before this listener exists; read the state the viewer already has.
+        const waitForPages = setInterval(() => {
+          if (app().pagesCount) { sync(); clearInterval(waitForPages); }
+        }, 200);
       });
       document.addEventListener('keydown', (event) => {
         if (event.target.closest('input, textarea, select')) return;
