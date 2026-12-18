@@ -136,7 +136,7 @@ const citations = citationBook
       .rdEdge:hover { background: rgba(0,0,0,.55); }
       .rdEdge:focus-visible { outline: 2px solid #fff; }
       .rdEdge.prev { left: 8px; } .rdEdge.next { right: 8px; }
-      .rdPanel { position: fixed; top: 44px; bottom: 0; left: 0; width: 280px; z-index: 9; overflow: auto; background: var(--toolbar-bg-color, #f9f9fa); border-right: 1px solid var(--main-color-20, #ddd); font: message-box; font-size: 13px; }
+      .rdPanel { position: fixed; top: var(--rd-bar-h, 44px); bottom: 0; left: 0; width: 280px; z-index: 9; overflow: auto; background: var(--toolbar-bg-color, #f9f9fa); border-right: 1px solid var(--main-color-20, #ddd); font: message-box; font-size: 13px; }
       .rdPanel[hidden] { display: none; }
       .rdPanelOpen #viewerContainer { left: 280px !important; }
       /* On a phone the panel covers the document instead of squeezing it to a sliver. */
@@ -172,12 +172,18 @@ const citations = citationBook
       .rdCiteFormat pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 0 0 6px; }
       .rdCopy { min-height: 32px; padding: 0 10px; border: 1px solid var(--main-color-20, #ddd); border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
       #rdPanelToggle { font-size: 18px; }
-      #viewerContainer { top: 44px !important; }
+      #viewerContainer { top: var(--rd-bar-h, 44px) !important; }
       /* Wiley's reader (pasted CSS): a neutral page surround, and the invisible text layer kept for selection and find. */
       body { background-color: rgb(212 212 215); }
       .pdfViewer .page { border: 9px solid transparent; margin: 1px auto -8px; background-clip: content-box; }
       .textLayer { opacity: .25 !important; }
-      @media (max-width: 700px) { .rdBar .rdTitle { display: none; } }
+      /* A phone cannot fit paging, zoom, OCR and download in one row: wrap to two and let the panel and viewer follow. */
+      @media (max-width: 700px) {
+        :root { --rd-bar-h: 84px; }
+        .rdBar { height: var(--rd-bar-h); flex-wrap: wrap; align-content: center; row-gap: 2px; }
+        .rdBar .rdTitle { display: none; }
+        .rdBar .rdRight { flex: 1 1 100%; justify-content: space-between; }
+      }
     </style>
     <link rel="resource" type="application/l10n" href="/static/locale/locale.json" />
   </head>
