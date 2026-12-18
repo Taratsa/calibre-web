@@ -132,10 +132,6 @@ const citations = citationBook
       .rdBar button:disabled { opacity: .4; cursor: default; }
       .rdBar .linkText { white-space: nowrap; }
       .rdBar .rdTitle { display: block; }
-      .rdEdge { position: fixed; top: 50%; transform: translateY(-50%); z-index: 9; width: 40px; height: 72px; border: 0; border-radius: 6px; background: rgba(0,0,0,.35); color: #fff; font-size: 22px; cursor: pointer; }
-      .rdEdge:hover { background: rgba(0,0,0,.55); }
-      .rdEdge:focus-visible { outline: 2px solid #fff; }
-      .rdEdge.prev { left: 8px; } .rdEdge.next { right: 8px; }
       .rdPanel { position: fixed; top: var(--rd-bar-h, 44px); bottom: 0; left: 0; width: 280px; z-index: 9; overflow: auto; background: var(--toolbar-bg-color, #f9f9fa); border-right: 1px solid var(--main-color-20, #ddd); font: message-box; font-size: 13px; }
       .rdPanel[hidden] { display: none; }
       .rdPanelOpen #viewerContainer { left: 280px !important; }
@@ -227,8 +223,6 @@ const citations = citationBook
           )}
         </div>
       </nav>
-      <button id="rdEdgePrev" class="rdEdge prev" type="button" aria-label="Halaman sebelumnya">&lsaquo;</button>
-      <button id="rdEdgeNext" class="rdEdge next" type="button" aria-label="Halaman berikutnya">&rsaquo;</button>
 
       <aside id="rdPanel" class="rdPanel" aria-label="Info buku">
         <div class="rdTabs" role="tablist" aria-label="Bagian panel">
@@ -1126,12 +1120,12 @@ const citations = citationBook
         $('rdPage').max = total() || 1;
         $('rdPage').value = current;
         $('rdCount').textContent = '/ ' + total();
-        for (const id of ['rdPrev', 'rdEdgePrev']) $(id).disabled = current <= 1;
-        for (const id of ['rdNext', 'rdEdgeNext']) $(id).disabled = current >= total();
+        $('rdPrev').disabled = current <= 1;
+        $('rdNext').disabled = current >= total();
       };
       window.addEventListener('webviewerloaded', () => {
-        $('rdPrev').onclick = $('rdEdgePrev').onclick = () => go(app().pdfViewer.currentPageNumber - 1);
-        $('rdNext').onclick = $('rdEdgeNext').onclick = () => go(app().pdfViewer.currentPageNumber + 1);
+        $('rdPrev').onclick = () => go(app().pdfViewer.currentPageNumber - 1);
+        $('rdNext').onclick = () => go(app().pdfViewer.currentPageNumber + 1);
         $('rdFirst').onclick = () => go(1);
         // Info panel: toggle, and the three tabs. The viewer shifts right while the panel is open.
         const panel = $('rdPanel');
