@@ -11,7 +11,6 @@ export interface BookSummary {
   title: string;
   slug: string;
   authors: AuthorRef[];
-  author_sort: string | null;
   tags: string[];
   publisher: PublisherRef | null;
   publishers: PublisherRef[];
@@ -25,7 +24,6 @@ export interface BookSummary {
   cover_url: string;
   cover_og_url: string;
   has_cover: boolean;
-  url: string;
   rating: { avg: number; count: number } | null;
 }
 

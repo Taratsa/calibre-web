@@ -392,7 +392,6 @@ async function loadBooks(db, bookText, sentenceTone, entities) {
       b.timestamp     AS timestamp,
       b.last_modified AS last_modified,
       b.sort          AS title_sort,
-      b.author_sort   AS author_sort,
       b.series_index  AS series_index,
       b.has_cover     AS has_cover
     FROM books b
@@ -533,7 +532,6 @@ async function loadBooks(db, bookText, sentenceTone, entities) {
     const comment = commentsByBook.get(book.id) || null;
 
     const seriesIndex = book.series_index || (series[0] && series[0].series_index) || null;
-    const slugBaseValue = slugBase(`${book.title} ${authors.map(a => a.name).join(' ')}`);
     const slug = slugMap.get(book.id);
 
     const pubdateStr = book.pubdate ? String(book.pubdate).slice(0, 10) : null;
@@ -542,9 +540,7 @@ async function loadBooks(db, bookText, sentenceTone, entities) {
       id: book.id,
       title: book.title.trim(),
       slug,
-      slugBase: slugBaseValue,
       authors: authors.map(a => ({ id: a.id, name: a.name })),
-      author_sort: book.author_sort ? cleanAuthorName(book.author_sort) : null,
       tags: tags.map(t => t.name),
       publisher: publishers[0] ? { id: publishers[0].id, name: publishers[0].name } : null,
       publishers: publishers,
@@ -562,7 +558,6 @@ async function loadBooks(db, bookText, sentenceTone, entities) {
       // True only for a real cover file; false means Flask serves the generated text card. The sitemap lists images
       // for real covers only (Google advises against indexing generic or text-only images).
       has_cover: book.has_cover === 1,
-      url: `/book/${slug}/`,
       rating: rating,
     };
 

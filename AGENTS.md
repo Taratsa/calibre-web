@@ -100,6 +100,15 @@ docker compose logs -f
   objects. Same request sequence before/after: first `/` 728 -> 334 MB, peak 1230 -> 894 MB; 25 routes were
   byte-identical to the running image (the video sitemap only matches with `TZ=UTC`, as in the container). Still large:
   the MiniSearch index and the first sitemap build (~100-150 MB while building).
+- **`books.json` carries only what the pages read from the index** (2026-12-18): `slugBase`, `url` and `author_sort`
+  are no longer written (no page, util or script read them; `bookPath()` rebuilds the path from `slug`, and
+  `seed.mjs` still computes `slugBase` for the slug map). 29.1 -> 22.7 MB on disk; parsed in a fresh Bun 1.3.14
+  process, JS heap 66.1 -> 54.4 MB and RSS 170 -> 137 MB (median of 3, parse only, so it excludes the MiniSearch
+  index and the per-author/category maps). Per-book `books/<id>.json` files never carried them. Fields that look
+  droppable but are read: `timestamp` (six listing sorts, search, stats, feeds), `last_modified` (OG ETag, feeds,
+  sitemap), `identifiers` (book page ISBN and JSON-LD), `publishers` (the publisher grouping in `data/index.ts`).
+  `cover_og_url` and `has_cover` are read only by the image sitemap and could be derived from `id` and `cover_url`.
+  Dropping those five as well measured 41.1 MB heap / 103 MB RSS, but needs those readers changed first.
 
 ### Video Transcripts (`/video/<id>/`)
 - The video page renders a collapsible "Subtitel" section from
