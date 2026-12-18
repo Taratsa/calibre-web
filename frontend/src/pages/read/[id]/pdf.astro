@@ -5,6 +5,7 @@
 import { publishedDate } from '~/utils/pubdate';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import Cover from '~/components/Cover.astro';
 const bookId = Number(Astro.params.id);
 if (!Number.isInteger(bookId) || !/^\d+$/.test(String(Astro.params.id))) {
   return new Response(null, { status: 404 });
@@ -64,9 +65,12 @@ type TextProfile = {
   entities?: Record<string, [string, number][] | undefined>;
 };
 let textProfile: TextProfile | null = null;
+// Cover from the same seeded file, only when the book has one (a placeholder card is not a cover).
+let coverImage: string | null = null;
 try {
   const profile = JSON.parse(readFileSync(join(process.cwd(), 'src', 'data', 'books', `${bookId}.json`), 'utf8'));
   textProfile = profile.text ?? null;
+  if (profile.has_cover && profile.cover_url) coverImage = String(profile.cover_url).replace(/\?.*$/, '');
 } catch {}
 const topWords = (textProfile?.top ?? []).slice(0, 12);
 const entityGroups = [
@@ -94,6 +98,10 @@ const pdfDownloadUrl = viewer.pdf_url;
       #outerContainer { top: 0 !important; }
       .rdBar { position: fixed; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 10px; background: var(--body-bg-color, #fff); border-bottom: 1px solid var(--main-color-20, #ddd); font: message-box; }
       .rdBar .rdTitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+      /* Download progress along the bottom edge of the bar; hidden once the document is ready. */
+      .rdLoadTrack { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: transparent; }
+      .rdLoadTrack[hidden] { display: none; }
+      .rdLoad { display: block; height: 100%; width: 0; background: var(--main-color-70, #666); transition: width .15s linear; }
       .rdBar .rdGroup { display: flex; align-items: center; gap: 4px; flex: none; }
       .rdBar .rdLeft { flex: 1 1 0; min-width: 0; }
       .rdBar .rdCentre { flex: none; }
@@ -129,6 +137,8 @@ const pdfDownloadUrl = viewer.pdf_url;
       .rdFacts dt { color: var(--main-color-70, #666); }
       .rdFacts dd { margin: 0; overflow-wrap: anywhere; }
       .rdTextBlock { margin: 0 0 14px; }
+      .rdCover { width: 140px; margin: 0 0 12px; }
+      .rdCover :global(img) { display: block; width: 100%; height: auto; }
       .rdSubhead { font-size: 12px; font-weight: 600; letter-spacing: .02em; margin: 0 0 6px; color: var(--main-color-70, #666); }
       .rdWords, .rdEntities { margin: 0; padding: 0; list-style: none; font-size: 13px; }
       .rdWords { padding-left: 1.4em; list-style: decimal; }
@@ -153,6 +163,9 @@ const pdfDownloadUrl = viewer.pdf_url;
       <span id="viewer-alert" class="visuallyHidden" role="alert"></span>
 
       <nav class="rdBar" aria-label="Pembaca PDF">
+        <div class="rdLoadTrack" role="progressbar" aria-label="Memuat dokumen" aria-valuemin="0" aria-valuemax="100">
+          <span id="rdLoad" class="rdLoad"></span>
+        </div>
         <div class="rdGroup rdLeft">
           <button id="rdPanelToggle" type="button" aria-expanded="false" aria-controls="rdPanel" title="Tampilkan panel info" aria-label="Tampilkan panel info">&#9776;</button>
           <a class="readerLink" href={`/book/${bookId}/`} lang="id" title="Halaman buku"><span aria-hidden="true">&larr;</span><span class="linkText">Halaman buku</span></a>
@@ -191,6 +204,11 @@ const pdfDownloadUrl = viewer.pdf_url;
         </div>
         <section id="rdPaneDetails" class="rdPane" role="tabpanel" aria-labelledby="rdTabDetails">
           <h2 class="rdPanelTitle">{title}</h2>
+          {coverImage && (
+            <div class="rdCover">
+              <Cover image={coverImage} alt={viewer.title} width={160} height={240} loading="eager" />
+            </div>
+          )}
           {authorNames.length > 0 && (
             <p class="rdAuthors">{authorNames.join('; ')}</p>
           )}
@@ -1127,6 +1145,22 @@ const pdfDownloadUrl = viewer.pdf_url;
         window.addEventListener('pagechanging', sync);
         window.addEventListener('documentloaded', sync);
         window.addEventListener('pagesinit', sync);
+        // The built-in loading bar is hidden with the toolbar, so show download progress in our own bar.
+        const loadBar = document.getElementById('rdLoad');
+        const showProgress = (percent) => {
+          if (!loadBar) return;
+          const value = Math.max(0, Math.min(100, Math.round(percent)));
+          loadBar.style.width = `${value}%`;
+          loadBar.parentElement.setAttribute('aria-valuenow', String(value));
+          loadBar.parentElement.hidden = value >= 100;
+        };
+        // The viewer keeps the download percentage on its loading bar; it emits no window event for it, so poll that value.
+        const watchProgress = setInterval(() => {
+          const percent = app()?.loadingBar?.percent ?? 0;
+          showProgress(percent);
+          if (percent >= 100 || app()?.pdfDocument) clearInterval(watchProgress);
+        }, 150);
+        window.addEventListener('documentloaded', () => { clearInterval(watchProgress); showProgress(100); });
         // pagesinit can fire before this listener exists; read the state the viewer already has.
         const waitForPages = setInterval(() => {
           if (app().pagesCount) { sync(); clearInterval(waitForPages); }
