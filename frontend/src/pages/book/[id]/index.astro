@@ -145,7 +145,7 @@ const textFacts = text?.words
 // "Sentimen kata": a coarse lexicon score from the corpus rebuild; null when the book is not scored.
 const sentiment = text?.sentiment ?? null;
 const sentimentHits = sentiment ? sentiment.positive + sentiment.negative : 0;
-const positiveShare = sentimentHits > 0 ? sentiment.positive / sentimentHits : 0;
+const positiveShare = sentiment && sentimentHits > 0 ? sentiment.positive / sentimentHits : 0;
 // "cenderung negatif" is shown only when negative words really are the majority: the label must not contradict the
 // counts printed beside it (a 52% positive share used to read "negatif" under an older, corpus-quartile cut-off).
 // "cenderung positif" starts at 0.70 because Indonesian prose has a positive baseline (median ~0.61 positive share).

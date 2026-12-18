@@ -19,6 +19,7 @@
     "enrich:video-descriptions": "bun scripts/enrich-video-descriptions.ts",
     "enrich:video-transcripts": "bun scripts/enrich-video-transcripts.ts",
     "validate:videos": "bun scripts/validate-videos.ts",
+    "check": "astro check",
     "astro": "astro"
   },
   "dependencies": {
@@ -35,12 +36,13 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@astrojs/check": "^0.9.12",
     "@astrojs/compiler-rs": "0.6.0",
     "@types/bun": "^1.4.5",
     "@types/markdown-it": "^14.2.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
-    "typescript": "^7.0.2"
+    "typescript": "^6.0.3"
   },
   "overrides": {
     "@astrojs/compiler-rs": "0.6.0"

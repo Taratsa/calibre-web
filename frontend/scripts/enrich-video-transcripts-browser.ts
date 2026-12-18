@@ -213,7 +213,8 @@ const CHECK = `(() => {
 
 type Check =
   | { state: 'ok'; rows: Array<[string, string]> }
-  | { state: 'loading' | 'waiting' | 'consent' | 'empty' | 'nopanel' | 'blocked' | 'unavailable' }
+  | { state: 'loading' | 'waiting' | 'consent' }
+  | { state: 'empty' | 'nopanel' | 'blocked' | 'unavailable' }
 
 async function grab(page: Page, id: string): Promise<Grab> {
   const started = Date.now()

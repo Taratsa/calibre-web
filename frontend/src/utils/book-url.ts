@@ -8,7 +8,8 @@ export interface BookLike {
 }
 
 const books = readDataJson<BookLike[]>('books');
-const slugsById = new Map(books.map((book) => [book.id, book.slug].filter((entry): entry is [number, string] => Boolean(entry[1]))));
+const slugsById = new Map<number, string>();
+for (const book of books) if (book.slug) slugsById.set(book.id, book.slug);
 const legacyBookIds = readDataJson<Record<string, number>>('legacy-book-slugs');
 
 const TRANSLITERATIONS: Record<string, string> = {

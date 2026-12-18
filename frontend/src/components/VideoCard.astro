@@ -36,7 +36,7 @@ const href = `/video/${video.id}/`
       <a href={href}>{video.title}</a>
     </Heading>
     <p class="video-card__meta">
-      <a href={`/video/?q=${encodeURIComponent(video.channel)}`}>{video.channel}</a> · {video.year}
+      {video.channel && <><a href={`/video/?q=${encodeURIComponent(video.channel)}`}>{video.channel}</a> · </>}{video.year}
     </p>
   </article>
 </li>

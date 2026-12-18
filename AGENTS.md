@@ -54,6 +54,17 @@ docker compose logs -f
   2026-12-18) for both stages, runs `bun run build`, and starts `bun ./dist/server/entry.mjs` (the Node adapter's
   standalone output runs unchanged on Bun; the compose healthcheck is `bun -e` too). Node is only needed on the host
   for npm lockfile maintenance.
+- **Type check: `bun run check`** (`astro check`, in `frontend/`; exit 1 on any error, so it is usable in CI). It
+  type-checks `.astro` files, which `tsc` and Oxlint do not, and runs `astro sync` first. `astro check` refuses
+  TypeScript 7 ("does not currently support TypeScript 7.0") and `@astrojs/check` 0.9.12 accepts only `^5 || ^6`, so
+  `typescript` is pinned to `^6.0.3`; raise it only when `@astrojs/check` supports it (the TypeScript 7.1 route is
+  `@astrojs/ts-content-mapper` + `tsc --runExternalCode`, which runs code from `node_modules` and was not adopted).
+  `tsconfig.json` sets `types: ["bun", "bun-types/test-globals"]` because the scripts use `Bun.*` and the `*.test.ts`
+  files use the global `describe`/`test`/`expect`; without it 270 of the 297 errors found on 2026-12-18 were those
+  names (36 for `Bun`, 234 for the test globals). State at 2026-12-18: 0 errors, 0 warnings, 12 hints (unused
+  imports/variables, not fixed). It found a real
+  bug: `utils/recent-books.ts` called `plainText` without importing it, inside a `try/catch` that returns `''`, so
+  `/feed.atom` and `/rss.xml` had no `<summary>` at all. Run `check` after changing `.astro` files or `BookSummary`.
 - Images: `@astrojs/image-napi` 0.1.0 is the `astro:assets` service (`astro.config.mjs` `image.service`), and
   `src/utils/og-image.ts` renders satori SVG → PNG and WebP cover → PNG with the same engine, `@napi-rs/image`
   1.16.1, directly (sharp is no longer imported; Astro still installs it as an optional dependency, so the package

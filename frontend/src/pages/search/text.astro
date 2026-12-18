@@ -37,8 +37,10 @@ const requestedVideoPage = clampVideoPage(Number.parseInt(params.get('vpage') ??
 
 const bookConfigured = fulltextConfigured();
 const videoConfigured = videoFulltextConfigured();
-let bookResult: FulltextResult | null = null;
-let videoResult: VideoFulltextResult | null = null;
+// Assigned inside the promise callbacks below, which TypeScript's flow analysis does not follow (it would narrow
+// these to `never`), so the declared type is stated with a cast.
+let bookResult = null as FulltextResult | null;
+let videoResult = null as VideoFulltextResult | null;
 let bookError = false;
 let videoError = false;
 if (q) {

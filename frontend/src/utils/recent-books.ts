@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAllBooks } from '~/data';
 import { bookPath } from '~/utils/book-url';
-import { FEED_LIMIT, atomDate, type FeedEntry } from '~/utils/feed';
+import { FEED_LIMIT, atomDate, plainText, type FeedEntry } from '~/utils/feed';
 const SITE = 'https://pustaka.taratsa.id';
 const CONTENT_DIR = join(process.cwd(), 'src', 'data', 'books');
 

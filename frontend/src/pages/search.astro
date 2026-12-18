@@ -273,7 +273,7 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
         </ol>
         {textTotal > textHits.length && (
           <p class="search-passages__more">
-            <a href={`/search/text/?q=${encodeURIComponent(request.q)}`}>Lihat {formatCount.format(textTotal)} buku yang memuat "{request.q}"</a>
+            <a href={`/search/text/?q=${encodeURIComponent(request.q ?? '')}`}>Lihat {formatCount.format(textTotal)} buku yang memuat "{request.q}"</a>
           </p>
         )}
       </section>
