@@ -50,9 +50,10 @@ docker compose logs -f
   request (`books/<id>.json`, `clippings/`, `video-transcripts/`), but the memoised snapshots (`readDataJson`) only after
   a restart, so `build-frontend.sh` still recreates the container. The seed writes by temporary file + rename and leaves
   byte-identical files alone (a second seed with no change moved 3 files in 6 s; the first moved 35 in 33 s).
-- The Astro build and SSR runtime are Bun, not Node: `frontend/Dockerfile` uses `oven/bun:1.4.5-slim` for both stages,
-  runs `bun run build`, and starts `bun ./dist/server/entry.mjs` (the Node adapter's standalone output runs unchanged
-  on Bun; the compose healthcheck is `bun -e` too). Node is only needed on the host for npm lockfile maintenance.
+- The Astro build and SSR runtime are Bun, not Node: `frontend/Dockerfile` uses `oven/bun:canary-slim` (Bun 1.5.0 at
+  2026-12-18) for both stages, runs `bun run build`, and starts `bun ./dist/server/entry.mjs` (the Node adapter's
+  standalone output runs unchanged on Bun; the compose healthcheck is `bun -e` too). Node is only needed on the host
+  for npm lockfile maintenance.
 - Images: `@astrojs/image-napi` 0.1.0 is the `astro:assets` service (`astro.config.mjs` `image.service`), and
   `src/utils/og-image.ts` renders satori SVG → PNG and WebP cover → PNG with the same engine, `@napi-rs/image`
   1.16.1, directly (sharp is no longer imported; Astro still installs it as an optional dependency, so the package
