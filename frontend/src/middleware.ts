@@ -30,6 +30,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const contentType = response.headers.get('Content-Type') || '';
   if (context.url.pathname.startsWith('/read/')) {
     response.headers.set('Cache-Control', 'private, no-store');
+  } else if (context.url.pathname === '/torrent/') {
+    // The page sets its own short cache: its magnet changes with every build, so the day-long stale window is wrong.
   } else if (context.request.method === 'GET' && response.status === 200 && contentType.includes('text/html')) {
     response.headers.set('Cache-Control', HTML_CACHE_CONTROL);
   }

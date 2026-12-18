@@ -39,6 +39,7 @@ const STATIC_PATHS = [
   '/entitas/tempat/',
   '/entitas/tokoh/',
   '/kebijakan-preservasi/',
+  '/torrent/',
   '/category/',
   '/formats/',
   '/kliping/',

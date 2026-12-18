@@ -48,6 +48,7 @@ In \`/search/?q=\` a quoted phrase matches whole words in order inside one field
 - [OAI-PMH](${SITE}/oai?verb=Identify): Dublin Core records (\`oai_dc\`) for harvesters.
 - [Atom feed](${SITE}/feed.atom): The 50 most recently added books.
 - [RSS feed](${SITE}/rss.xml): The same 50 books.
+- [Torrent](${SITE}/torrent/): magnet link and .torrent of the whole collection with a metadata.db snapshot; always the newest.
 - [Sitemap](${SITE}/sitemap.xml)
 - [OpenSearch description](${SITE}/opensearch.xml)
 - [API catalogue](${SITE}/.well-known/api-catalog): OPDS service links.

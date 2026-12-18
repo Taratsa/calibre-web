@@ -310,6 +310,15 @@ fn finish(
     })
 }
 
+fn write_whitelist(dir: &Path, entries: &[Entry]) -> Result<(), String> {
+    let mut whitelist = String::new();
+    for known in entries {
+        whitelist.push_str(&known.infohash);
+        whitelist.push('\n');
+    }
+    write_atomic(&dir.join("tracker-whitelist.txt"), whitelist.as_bytes())
+}
+
 /// Record a finished torrent and hand it to the services beside this process: the tracker only announces info
 /// hashes listed in `tracker-whitelist.txt` (so nobody can use it as a public tracker), and the seeder adds whatever
 /// `.torrent` lands in `watch/` (Transmission renames it afterwards, which is why it is a copy).
@@ -318,12 +327,7 @@ fn push_entry(dir: &Path, entry: Entry) -> Result<(), String> {
     entries.retain(|old| old.name != entry.name);
     entries.push(entry.clone());
     save_index(dir, &entries)?;
-    let mut whitelist = String::new();
-    for known in &entries {
-        whitelist.push_str(&known.infohash);
-        whitelist.push('\n');
-    }
-    write_atomic(&dir.join("tracker-whitelist.txt"), whitelist.as_bytes())?;
+    write_whitelist(dir, &entries)?;
     let watch = dir.join("watch");
     std::fs::create_dir_all(&watch).map_err(|e| format!("{}: {e}", watch.display()))?;
     std::fs::copy(
@@ -336,6 +340,24 @@ fn push_entry(dir: &Path, entry: Entry) -> Result<(), String> {
 
 fn stamp() -> String {
     chrono::Utc::now().format("%Y%m%d").to_string()
+}
+
+/// `pustaka-<date>`, or `pustaka-<date>-2`, `-3`, ... when one with that name exists in the index or on disk: a second
+/// build the same day must not delete the staging tree of the first, which is still being seeded.
+fn next_name(dir: &Path) -> String {
+    let known: std::collections::HashSet<String> = load_index(dir)
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    let base = format!("pustaka-{}", stamp());
+    let taken = |name: &str| known.contains(name) || dir.join("stage").join(name).exists();
+    if !taken(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|name| !taken(name))
+        .expect("an unused name exists")
 }
 
 /// `VACUUM INTO` a consistent copy of `metadata.db` (it is live, in WAL mode, so the file's own bytes are not a
@@ -414,12 +436,10 @@ pub fn build_library(
     progress: &mut dyn FnMut(f64, &str),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Entry, String> {
-    let name = format!("pustaka-{}", stamp());
+    let name = next_name(dir);
     let root = dir.join("stage").join(&name);
-    if root.exists() {
-        // Only links live here; `remove_dir_all` does not follow a symlink.
-        std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    }
+    // The name is unused, so nothing from an earlier torrent can be here. An earlier build keeps its staging tree,
+    // its `.torrent`, its whitelist entry and its seeder entry until `prune` retires it.
     std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     progress(0.0, "Copying metadata.db");
     let snapshot = root.join("metadata.db");
@@ -507,11 +527,17 @@ pub fn build_library(
     write_atomic(&dir.join(format!("{name}.files.tsv")), listing.as_bytes())?;
     let entry = finish(dir, &name, info, (bytes, count + 1, LIBRARY_PIECE, skipped))?;
     push_entry(dir, entry.clone())?;
+    let retired = prune(dir, keep_count())?;
     progress(
         1.0,
         &format!(
-            "torrent written: metadata.db + {count} book files, {hard} hard-linked, {} symlinked",
-            count - hard
+            "torrent written: metadata.db + {count} book files, {hard} hard-linked, {} symlinked; retired {}",
+            count - hard,
+            if retired.is_empty() {
+                "none".to_owned()
+            } else {
+                retired.join(", ")
+            }
         ),
     );
     Ok(entry)
@@ -525,6 +551,69 @@ pub struct Relink {
     /// The library file no longer has the size the torrent recorded: the torrent is stale for it.
     pub changed: usize,
     pub missing: usize,
+}
+
+/// How many torrents stay seeded (`TORRENT_KEEP`, default 2: the newest and the one before it).
+pub fn keep_count() -> usize {
+    std::env::var("TORRENT_KEEP")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|keep| *keep >= 1)
+        .unwrap_or(2)
+}
+
+/// The index entries beyond the newest `keep`, oldest last: what a retention pass would retire.
+pub fn expired(entries: &[Entry], keep: usize) -> Vec<Entry> {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.name.cmp(&a.name)));
+    sorted.into_iter().skip(keep).collect()
+}
+
+/// Retire torrents beyond `keep`: drop them from the index and the tracker whitelist, delete their `.torrent`,
+/// `.files.tsv` and staging tree (links only; never a library file), and remove the seeder's `.added` copy. The
+/// seeder keeps a retired torrent in its own list until an admin removes it there; the tracker stops announcing it.
+pub fn prune(dir: &Path, keep: usize) -> Result<Vec<String>, String> {
+    let entries = load_index(dir);
+    let retired = expired(&entries, keep);
+    if retired.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: std::collections::HashSet<&str> = retired.iter().map(|e| e.name.as_str()).collect();
+    let remaining: Vec<Entry> = entries
+        .iter()
+        .filter(|entry| !names.contains(entry.name.as_str()))
+        .cloned()
+        .collect();
+    save_index(dir, &remaining)?;
+    write_whitelist(dir, &remaining)?;
+    for entry in &retired {
+        let _ = std::fs::remove_file(dir.join(&entry.torrent_file));
+        let _ = std::fs::remove_file(dir.join(format!("{}.files.tsv", entry.name)));
+        let _ = std::fs::remove_file(dir.join("watch").join(&entry.torrent_file));
+        let _ = std::fs::remove_file(
+            dir.join("watch")
+                .join(format!("{}.added", entry.torrent_file)),
+        );
+        // Only links live in a staging tree; `remove_dir_all` does not follow a symlink.
+        let _ = std::fs::remove_dir_all(dir.join("stage").join(&entry.name));
+    }
+    Ok(retired.into_iter().map(|entry| entry.name).collect())
+}
+
+/// Re-point the links of EVERY kept torrent (each has its own staging tree), summed.
+pub fn relink_all(
+    dir: &Path,
+    metadata_db: &Path,
+    library: &Path,
+) -> Result<Vec<(String, Relink)>, String> {
+    let mut entries = load_index(dir);
+    entries.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.name.cmp(&a.name)));
+    entries
+        .into_iter()
+        .map(|entry| {
+            relink(dir, &entry.name, metadata_db, library).map(|result| (entry.name, result))
+        })
+        .collect()
 }
 
 /// Re-point the symlinks of one library torrent after metadata edits renamed folders, and count what drifted.
@@ -813,5 +902,108 @@ mod tests {
             .filter(|f| f.file_name().to_string_lossy().ends_with(".torrent"))
             .count();
         assert_eq!((torrents, load_index(&out).len()), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+
+    fn entry(name: &str, created: &str, hash: &str) -> Entry {
+        Entry {
+            name: name.to_owned(),
+            created: created.to_owned(),
+            infohash: hash.to_owned(),
+            magnet: String::new(),
+            torrent_file: format!("{name}.torrent"),
+            bytes: 1,
+            files: 1,
+            piece_length: 16,
+            pieces: 1,
+            skipped: 0,
+        }
+    }
+
+    #[test]
+    fn a_second_build_the_same_day_keeps_the_first_torrent_seeding() {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = dir.path().join("metadata.db");
+        let lib = dir.path().join("lib");
+        Connection::open(&metadata)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, path TEXT);
+                 CREATE TABLE data (book INTEGER, format TEXT, uncompressed_size INTEGER, name TEXT);
+                 INSERT INTO books VALUES (1,'A','x/A (1)');
+                 INSERT INTO data VALUES (1,'PDF',0,'A');",
+            )
+            .unwrap();
+        std::fs::create_dir_all(lib.join("x/A (1)")).unwrap();
+        std::fs::write(lib.join("x/A (1)/A.pdf"), vec![1u8; 50]).unwrap();
+        let out = dir.path().join("t");
+        std::fs::create_dir_all(&out).unwrap();
+        let first = build_library(&out, &metadata, &lib, &mut |_, _| {}, &|| false).unwrap();
+        let second = build_library(&out, &metadata, &lib, &mut |_, _| {}, &|| false).unwrap();
+        assert_ne!(first.name, second.name);
+        assert!(second.name.ends_with("-2"));
+        // The first torrent's staging tree, .torrent, watch copy and whitelist line all survive.
+        assert!(
+            out.join("stage")
+                .join(&first.name)
+                .join("1")
+                .join("A.pdf")
+                .exists()
+        );
+        assert!(out.join(&first.torrent_file).exists());
+        assert!(out.join("watch").join(&first.torrent_file).exists());
+        let whitelist = std::fs::read_to_string(out.join("tracker-whitelist.txt")).unwrap();
+        assert!(whitelist.contains(&first.infohash) && whitelist.contains(&second.infohash));
+        assert_eq!(load_index(&out).len(), 2);
+        // Relink reaches both trees.
+        let results = relink_all(&out, &metadata, &lib).unwrap();
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn retention_retires_only_the_oldest_and_leaves_library_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("t");
+        std::fs::create_dir_all(out.join("watch")).unwrap();
+        let library_file = dir.path().join("book.pdf");
+        std::fs::write(&library_file, b"keep me").unwrap();
+        let mut list = Vec::new();
+        for (name, when, hash) in [
+            ("pustaka-1", "2026-12-16T00:00:00Z", "11"),
+            ("pustaka-2", "2026-12-17T00:00:00Z", "22"),
+            ("pustaka-3", "2026-12-18T00:00:00Z", "33"),
+        ] {
+            let stage = out.join("stage").join(name).join("1");
+            std::fs::create_dir_all(&stage).unwrap();
+            // A symlink into the "library": deleting the tree must not follow it.
+            std::os::unix::fs::symlink(&library_file, stage.join("book.pdf")).unwrap();
+            std::fs::write(out.join(format!("{name}.torrent")), b"t").unwrap();
+            std::fs::write(out.join(format!("{name}.files.tsv")), b"").unwrap();
+            std::fs::write(
+                out.join("watch").join(format!("{name}.torrent.added")),
+                b"t",
+            )
+            .unwrap();
+            list.push(entry(name, when, hash));
+        }
+        save_index(&out, &list).unwrap();
+        assert_eq!(expired(&list, 2).len(), 1);
+        let retired = prune(&out, 2).unwrap();
+        assert_eq!(retired, vec!["pustaka-1".to_owned()]);
+        assert!(!out.join("stage").join("pustaka-1").exists());
+        assert!(!out.join("pustaka-1.torrent").exists());
+        assert!(!out.join("watch").join("pustaka-1.torrent.added").exists());
+        assert!(
+            out.join("stage").join("pustaka-2").exists() && out.join("pustaka-3.torrent").exists()
+        );
+        assert_eq!(std::fs::read(&library_file).unwrap(), b"keep me");
+        let whitelist = std::fs::read_to_string(out.join("tracker-whitelist.txt")).unwrap();
+        assert_eq!(whitelist, "22\n33\n");
+        assert_eq!(load_index(&out).len(), 2);
+        assert!(prune(&out, 2).unwrap().is_empty());
     }
 }

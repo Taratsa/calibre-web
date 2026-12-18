@@ -1563,6 +1563,19 @@ Two live search systems (plus the legacy advanced-search form):
 - Reachability measured 2026-12-18 from check-host.net probe nodes in four countries each: TCP 51413 and TCP 6969
   open. UDP (the tracker's `udp://` announce, DHT, uTP) was NOT probed. A second client on the SAME host cannot test
   this (hairpin NAT), so a real download from another network is still unverified.
+- **Public page and older torrents (2026-12-18)**: `/torrent/` (Astro, `pages/torrent.astro`, SSR, in the sitemap, footer and
+  `llms.txt`) always shows the NEWEST magnet, size, file count, date and the seeder's peer count; `/torrent/latest.torrent`
+  proxies the metainfo. Both read the Rust routes `GET /api/torrent` (JSON, no paths) and `GET /api/torrent/latest.torrent`
+  (`torrent_public.rs`: anonymous, 404 when `config_anonbrowse` is off, `public, max-age=60`). Link to the page, never to a
+  magnet: every build is a new info hash. With no torrent the page says so and is `noindex`; with the backend down it
+  answers 503 `no-store`. `parseTorrent` (`utils/torrent.ts`) refuses a reply whose magnet is not `magnet:?xt=urn:btih:<hash>`
+  for the same hash, so a bad reply never becomes a link.
+- A build NEVER deletes an earlier torrent's staging tree: a second build on one day is `pustaka-<date>-2` (`next_name`).
+  Every torrent in the index stays in the tracker whitelist, in `watch/` and in the seeder. `TORRENT_KEEP` (default 2)
+  retires the oldest beyond that after a successful build (`prune`: index, whitelist, `.torrent`, `.files.tsv`, staging
+  links only - never a library file, tested with a symlink into a "library"). Retiring does NOT remove the torrent from
+  Transmission; remove it there (`transmission-remote -t <id> --remove`) or it keeps seeding from a deleted staging tree
+  and errors. Relink (`/admin/torrent` button, `torrent relink`) now covers every kept torrent.
 - **Hashing speed** (2026-12-18): disk read measured 1.2 GB/s (2.7 GB/s with 4 readers) but one SHA-1 core 0.76 GB/s,
   so a serial read-then-hash loop was hash-bound (0.58 GB/s on a 1.5 GB sample). `Pieces` now fills 16 MiB pieces
   from one sequential read and hashes them on a pool of `cores - 1` (max 6) threads over a bounded queue; a test

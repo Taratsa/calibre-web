@@ -1,0 +1,98 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { formatBytes, formatDate, parseTorrent, type TorrentInfo } from '~/utils/torrent';
+
+export const prerender = false;
+
+let torrent: TorrentInfo | null = null;
+let unavailable = false;
+try {
+  const response = await fetch(new URL('/api/torrent', process.env.BACKEND_URL || Astro.url.origin), {
+    signal: AbortSignal.timeout(4000),
+  });
+  if (response.status === 200) torrent = parseTorrent(await response.json());
+  else if (response.status !== 404) unavailable = true;
+} catch {
+  unavailable = true;
+}
+if (!torrent && unavailable) Astro.response.status = 503;
+Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxage=60' : 'no-store');
+---
+
+<BaseLayout
+  title="Unduh koleksi lewat torrent"
+  description="Tautan magnet dan berkas torrent untuk seluruh koleksi Pustaka Taratsa, termasuk salinan metadata.db. Tautan di halaman ini selalu yang terbaru."
+  noindex={!torrent}
+>
+  <article class="mx-auto max-w-3xl">
+    <header class="mb-8 border-b pb-6 border-[var(--border-subtle)]">
+      <h1 class="mb-3">Unduh koleksi lewat torrent</h1>
+      <p class="m-0 text-[var(--muted)]">
+        Seluruh berkas buku beserta salinan basis data katalog (<code>metadata.db</code>) dalam satu torrent.
+      </p>
+    </header>
+
+    {torrent ? (
+      <>
+        <section class="mb-10" aria-labelledby="terbaru">
+          <h2 id="terbaru">Torrent terbaru</h2>
+          <p class="mb-4">
+            <a class="button" href={torrent.magnet}>Buka tautan magnet</a>
+            <a class="button" href="/torrent/latest.torrent" download>Unduh berkas .torrent</a>
+          </p>
+          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <div class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
+              <dt class="text-sm text-[var(--muted)]">Ukuran</dt>
+              <dd class="m-0 text-2xl font-semibold">{formatBytes(torrent.bytes)}</dd>
+            </div>
+            <div class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
+              <dt class="text-sm text-[var(--muted)]">Berkas</dt>
+              <dd class="m-0 text-2xl font-semibold">{torrent.files.toLocaleString('id-ID')}</dd>
+            </div>
+            <div class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
+              <dt class="text-sm text-[var(--muted)]">Dibuat</dt>
+              <dd class="m-0 text-2xl font-semibold">{formatDate(torrent.created)}</dd>
+            </div>
+          </dl>
+          {torrent.seederStatus && torrent.seederPeers !== null && (
+            <p class="mt-3 text-sm text-[var(--muted)]">
+              Penyemai kami: {torrent.seederStatus}, {torrent.seederPeers} koneksi aktif saat halaman dibuat.
+            </p>
+          )}
+          <p class="mt-3 text-sm text-[var(--muted)]">
+            Info hash (SHA-1): <code class="break-all">{torrent.infohash}</code>
+          </p>
+          <details class="mt-4">
+            <summary>Tautan magnet lengkap</summary>
+            <p><code class="break-all">{torrent.magnet}</code></p>
+          </details>
+        </section>
+
+        <section class="mb-10" aria-labelledby="isi">
+          <h2 id="isi">Isi torrent</h2>
+          <ul class="a11y-list">
+            <li><code>metadata.db</code>: salinan katalog Calibre yang konsisten (diambil dengan <code>VACUUM INTO</code>) pada saat torrent dibuat. Berkas ini bisa dibuka dengan Calibre atau SQLite.</li>
+            <li><code>&lt;id buku&gt;/&lt;nama berkas&gt;</code>: setiap berkas buku (PDF, EPUB, dan format lain), dikelompokkan menurut nomor buku di <code>metadata.db</code>, bukan menurut folder penulis dan judul.</li>
+          </ul>
+          <p class="text-sm text-[var(--muted)]">
+            Berkas yang dibagikan adalah berkas tersimpan apa adanya. Unduhan dari situs ini membawa metadata terbaru di dalam berkasnya, sedangkan berkas di torrent tidak.
+          </p>
+        </section>
+
+        <section class="mb-10" aria-labelledby="pembaruan">
+          <h2 id="pembaruan">Tentang pembaruan</h2>
+          <p class="mb-4">
+            Torrent adalah foto koleksi pada tanggal pembuatannya. Buku yang ditambahkan, diubah, atau dihapus sesudahnya
+            tidak ada di torrent ini. Setiap torrent baru punya tautan magnet baru; halaman ini selalu menunjuk yang
+            terbaru, jadi simpan alamat halaman ini, bukan tautan magnetnya. Torrent sebelumnya tetap kami semai selama
+            masih ada pembaruan yang menggantikannya.
+          </p>
+        </section>
+      </>
+    ) : unavailable ? (
+      <p role="status">Layanan torrent sedang tidak dapat dihubungi. Coba lagi beberapa saat lagi.</p>
+    ) : (
+      <p role="status">Belum ada torrent yang dibuat.</p>
+    )}
+  </article>
+</BaseLayout>

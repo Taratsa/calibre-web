@@ -287,18 +287,19 @@ async fn main() {
                     .map(|entry| format!("{}\n{}", entry.infohash, entry.magnet))
                 }
                 taratsa_backend::torrent_admin::Kind::Relink => {
-                    let name = taratsa_backend::torrent::load_index(&dir)
-                        .into_iter()
-                        .max_by(|a, b| a.created.cmp(&b.created))
-                        .map(|entry| entry.name)
-                        .ok_or_else(|| "no library torrent has been built yet".to_owned())?;
-                    taratsa_backend::torrent::relink(
+                    let results = taratsa_backend::torrent::relink_all(
                         &dir,
-                        &name,
                         &settings.metadata_db(),
                         settings.book_path(),
-                    )
-                    .map(|result| format!("{name}: {result:?}"))
+                    )?;
+                    if results.is_empty() {
+                        return Err("no torrent has been built yet".to_owned());
+                    }
+                    Ok(results
+                        .iter()
+                        .map(|(name, result)| format!("{name}: {result:?}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"))
                 }
             }
         });

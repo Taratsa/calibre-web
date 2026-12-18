@@ -109,6 +109,7 @@ pub mod thumbnail_job;
 pub mod tone_job;
 pub mod torrent;
 pub mod torrent_admin;
+pub mod torrent_public;
 pub mod totp;
 pub mod turnstile;
 pub mod twofa;
@@ -283,6 +284,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
         .merge(crate::torrent_admin::routes())
+        .merge(crate::torrent_public::routes())
         .merge(crate::schedule_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::tasks_admin::routes())

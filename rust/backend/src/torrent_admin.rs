@@ -75,16 +75,20 @@ impl Job for TorrentBuild {
                 )?;
             }
             Kind::Relink => {
-                let latest = torrent::load_index(&self.dir)
-                    .into_iter()
-                    .max_by(|a, b| a.created.cmp(&b.created))
-                    .ok_or("no library torrent has been built yet")?;
-                let result =
-                    torrent::relink(&self.dir, &latest.name, &self.metadata_db, &self.library)?;
-                ctx.message(format!(
-                    "{}: {} intact, {} re-pointed, {} recreated, {} changed since hashing (build a new torrent), {} missing",
-                    latest.name, result.intact, result.repointed, result.recreated, result.changed, result.missing
-                ));
+                let results = torrent::relink_all(&self.dir, &self.metadata_db, &self.library)?;
+                if results.is_empty() {
+                    return Err("no torrent has been built yet".to_owned());
+                }
+                let lines: Vec<String> = results
+                    .iter()
+                    .map(|(name, r)| {
+                        format!(
+                            "{name}: {} intact, {} re-pointed, {} recreated, {} changed since hashing, {} missing",
+                            r.intact, r.repointed, r.recreated, r.changed, r.missing
+                        )
+                    })
+                    .collect();
+                ctx.message(lines.join("; "));
             }
         }
         Ok(())
@@ -199,7 +203,7 @@ async fn page(
         button(
             "relink",
             "Re-point links after edits",
-            "Re-point staged links of the newest torrent?"
+            "Re-point staged links of every kept torrent?"
         ),
     );
     let shell = auth_page::layout_htmx(
