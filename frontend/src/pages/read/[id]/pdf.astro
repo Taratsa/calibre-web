@@ -927,7 +927,7 @@ const pageTitle = `Pembaca PDF | ${title}`;
       // The controls drive pdf.js through its public viewer API; the built-in toolbar stays hidden but in the DOM.
       const app = () => window.PDFViewerApplication;
       const $ = (id) => document.getElementById(id);
-      const total = () => (app().pdfDocument ? app().pdfDocument.numPages : 0);
+      const total = () => app().pagesCount || (app().pdfDocument ? app().pdfDocument.numPages : 0);
       const go = (page) => { if (app().pdfDocument && page >= 1 && page <= total()) app().pdfViewer.currentPageNumber = page; };
       const sync = () => {
         const current = app().pdfViewer ? app().pdfViewer.currentPageNumber : 1;
@@ -948,6 +948,7 @@ const pageTitle = `Pembaca PDF | ${title}`;
         if (download) download.onclick = () => { window.location.href = pdfUrl; };
         window.addEventListener('pagechanging', sync);
         window.addEventListener('documentloaded', sync);
+        window.addEventListener('pagesinit', sync);
       });
       document.addEventListener('keydown', (event) => {
         if (event.target.closest('input, textarea, select')) return;
