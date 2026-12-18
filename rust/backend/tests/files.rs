@@ -944,24 +944,28 @@ async fn pdf_reader_renders_the_guest_page() {
     assert!(page.contains("window.umami.track(\"pdf-read\""));
 }
 
+/// Viewing and downloading are not role-gated: a visitor with no download or viewer bit still reads the PDF and gets the
+/// download control. Only login, archive and visibility decide access.
 #[tokio::test]
-async fn pdf_reader_hides_download_buttons_without_the_role() {
+async fn a_visitor_without_the_download_or_viewer_role_still_reads_and_downloads() {
     let f = fixture(false);
     Connection::open(&f.app_db)
         .unwrap()
-        .execute("UPDATE user SET role = 32 | 256 WHERE id = 1", [])
+        .execute("UPDATE user SET role = 32 WHERE id = 1", [])
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let (status, _, page) = reader(&f, &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!page.contains("id=\"downloadButton\"") && !page.contains("id=\"printButton\""));
-    assert!(!page.contains("id=\"secondaryDownload\""));
-    assert!(!page.contains("id=\"downloadPdfLink\""));
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("id=\"downloadPdfLink\""), "{page}");
+    let (viewer, _, body) = get(&f, "/api/read/7/pdf", None).await;
+    assert_eq!(viewer, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["download"], true);
 }
 
+/// The viewer bit is gone from the gate: taking it away changes nothing for reading.
 #[tokio::test]
-async fn pdf_reader_applies_the_guest_role_at_once() {
-    // the viewer bit is read fresh, not through the 1 s settings cache
+async fn pdf_reader_no_longer_depends_on_the_viewer_bit() {
     let f = fixture(false);
     reader_state(&f);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
@@ -970,7 +974,7 @@ async fn pdf_reader_applies_the_guest_role_at_once() {
         .unwrap()
         .execute("UPDATE user SET role = 34 WHERE id = 1", [])
         .unwrap();
-    assert_eq!(reader(&f, &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(reader(&f, &[]).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

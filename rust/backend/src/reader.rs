@@ -9,9 +9,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use std::sync::Arc;
 
-const ROLE_DOWNLOAD: i64 = 1 << 1;
-const ROLE_VIEWER: i64 = 1 << 8;
-
 const TEMPLATE: &str = include_str!("templates/readpdf.html");
 const GOOGLE_BLOCK: &str = "    {% if g.google_site_verification|length > 0 %}\n      <meta name=\"google-site-verification\" content=\"{{g.google_site_verification}}\">\n    {% endif %}\n";
 // no trailing newline: the template's own newline after the include stays
@@ -63,9 +60,6 @@ pub async fn pdf_viewer_data(
     else {
         return Err(Box::new(plain::internal_error()));
     };
-    if access.role & ROLE_VIEWER == 0 {
-        return Err(Box::new(plain::not_found()));
-    }
     let app_db = state.app_db.clone();
     let identity_id = access.id;
     let archived = tokio::task::spawn_blocking(move || {
@@ -124,7 +118,8 @@ pub async fn pdf_viewer_data(
         book_id,
         title: book.title,
         pdf_url,
-        download: access.role & ROLE_DOWNLOAD != 0,
+        // Downloading is not role-gated: every visitor who can read the book gets the download control.
+        download: true,
     })
 }
 
@@ -218,13 +213,10 @@ async fn pdf_reader(
         .replace("{{ book_id }}", &book_id.to_string())
         .replace(UMAMI_BLOCK, &umami_script(book_id, &title));
     page = replace_static_urls(page);
-    page = if viewer.download {
-        // the open and close tag lines are empty lines
-        page.replace(DOWNLOAD_OPEN, "\n")
-            .replace(DOWNLOAD_CLOSE, "\n")
-    } else {
-        remove_blocks(&page, DOWNLOAD_OPEN, DOWNLOAD_CLOSE, "\n")
-    };
+    // Viewing and downloading are not role-gated: the download control is always kept.
+    page = page
+        .replace(DOWNLOAD_OPEN, "\n")
+        .replace(DOWNLOAD_CLOSE, "\n");
     if page.contains("{{") || page.contains("{%") {
         tracing::error!("unresolved Jinja markup in the PDF reader template");
         return plain::internal_error();
@@ -272,31 +264,6 @@ pub(crate) fn replace_static_urls(page: String) -> String {
     page
 }
 
-/// Replaces every `opening ... closing` span (the Jinja `{% if %}` blocks whose condition is false) with
-/// `replacement`: the blank line Jinja leaves where the tag lines were.
-pub(crate) fn remove_blocks(
-    input: &str,
-    opening: &str,
-    closing: &str,
-    replacement: &str,
-) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find(opening) {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + opening.len()..];
-        match after.find(closing) {
-            Some(end) => {
-                out.push_str(replacement);
-                rest = &after[end + closing.len()..];
-            }
-            None => return out,
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// `markupsafe.escape`.
 pub(crate) fn escape_html(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -320,15 +287,4 @@ fn umami_script(book_id: i64, title: &str) -> String {
     format!(
         "    \n    \n<script defer=\"\" src=\"https://umami.kenadera.org/script.js\" data-website-id=\"0b57aeb6-d996-4d88-89fc-59ada511cd9c\" data-performance=\"true\" data-do-not-track=\"true\" type=\"text/javascript\" data-cfasync=\"false\"></script>\n<script type=\"text/javascript\" data-cfasync=\"false\">\n  window.addEventListener('load', function () {{\n    if (window.umami && typeof window.umami.track === 'function') {{\n      window.umami.track(\"pdf-read\", {{\n        book_id: {book_id},\n        format: \"pdf\",\n        title: {title}\n      }});\n    }}\n  }});\n</script>"
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::remove_blocks;
-
-    #[test]
-    fn removes_only_the_marked_blocks() {
-        assert_eq!(remove_blocks("a[x]b[y]c", "[", "]", ""), "abc");
-        assert_eq!(remove_blocks("a[unclosed", "[", "]", ""), "a");
-    }
 }
