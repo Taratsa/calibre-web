@@ -51,6 +51,7 @@ serde_yaml_ng = "0.10.0"
 text_html = { path = "../text_html" }
 taratsa_text = { path = "../taratsa_text" }
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
+zstd = "0.14.5"
 
 [dev-dependencies]
 http-body-util = "0.1.5"

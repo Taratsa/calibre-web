@@ -65,6 +65,7 @@ pub mod metrics;
 pub mod mime;
 pub mod ner_http;
 pub mod oai;
+pub mod ocr_cache;
 pub mod ocr_epub;
 pub mod ocr_extract;
 pub mod ocr_job;

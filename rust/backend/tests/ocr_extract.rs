@@ -217,7 +217,12 @@ async fn pdf_flow_against_a_fake_turboocr_server() {
         .map(|e| e.unwrap().path())
         .collect();
     assert_eq!(files.len(), 1, "{files:?}");
-    let text = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(
+        files[0].to_string_lossy().ends_with(".json.zst"),
+        "new files are stored compressed: {files:?}"
+    );
+    let text =
+        String::from_utf8(taratsa_backend::ocr_cache::read_bytes(&files[0]).unwrap()).unwrap();
     assert!(text.starts_with("{\"request\": {\"version\": 6, \"book_id\": 1, \"format\": \"PDF\", \"name\": \"Title\", \"size\": 15, \"mtime_ns\": "), "{text}");
     assert!(text.contains(", \"layout_version\": 2}, \"result\": {\"status\": \"ready\", \"markdown_html\": \"<p>Halaman"), "{text}");
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();

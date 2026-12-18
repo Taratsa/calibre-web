@@ -75,6 +75,49 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend ocr-cache-compress [--dry-run]`: convert the plain `<name>.json` OCR results to `<name>.json.zst`
+    // in place (`ocr_cache::migrate`: verified round trip, modification time kept, plain file removed last). Safe to
+    // run while the server is up and to stop and rerun: readers take either form. Run it as the app user so the new
+    // files keep the cache directory's owner.
+    if subcommand.as_deref() == Some("ocr-cache-compress") {
+        let dry_run = args.next().as_deref() == Some("--dry-run");
+        let dir = PathBuf::from(
+            std::env::var("OCR_CACHE_DIR").unwrap_or_else(|_| "/config/ocr-cache/results".into()),
+        );
+        let started = std::time::Instant::now();
+        let result = taratsa_backend::ocr_cache::migrate(&dir, dry_run, |done, total| {
+            if done % 2000 == 0 || done == total {
+                eprintln!("{done} of {total} files");
+            }
+        });
+        match result {
+            Ok(report) => {
+                println!(
+                    "{}: {} converted, {} already compressed, {} conflicts left alone, {} failed; {:.3} GB -> {:.3} GB in {:.0} s",
+                    if dry_run {
+                        "dry run, nothing written"
+                    } else {
+                        "done"
+                    },
+                    report.converted,
+                    report.already,
+                    report.conflicts,
+                    report.failed,
+                    report.bytes_before as f64 / 1e9,
+                    report.bytes_after as f64 / 1e9,
+                    started.elapsed().as_secs_f64()
+                );
+                if report.failed > 0 || report.conflicts > 0 {
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("{}: {error}", dir.display());
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend rebuild-duplicates`: the admin "Scan" button's work (`duplicate_index::write_keys`), so a stale
     // index can be repaired without a browser session. It rewrites duplicate_book_key and the cache row in app.db.
     if subcommand.as_deref() == Some("rebuild-duplicates") {

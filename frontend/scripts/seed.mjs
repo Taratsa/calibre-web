@@ -22,8 +22,9 @@
  * Read-only — never writes to the calibre DB. PRAGMA query_only=1 enforces it.
  */
 
+import { zstdDecompressSync } from 'node:zlib';
 import { Database } from 'bun:sqlite';
-import { mkdir, open, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { accessSync, constants as fsConstants, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -118,13 +119,16 @@ function ocrCacheVersion() {
  * the library, each mapped to the UTC date (YYYY-MM-DD) its text was last written (the cache file's mtime: entries are
  * replaced atomically, so it moves only when the text itself changes). The sitemap needs that date for `<lastmod>` of
  * /read/<id>/ocr/<format>/, whose content is that text and not the book's metadata.
- * Reads only the head of each cache file (`{"request": {...}, "result": {"status": ...`).
+ * Reads only the head of each cache file (`{"request": {...}, "result": {"status": ...`). A file is `<name>.json.zst`
+ * (zstd, how the backend stores it since 2026-12-18, see rust/backend/src/ocr_cache.rs) or a plain `<name>.json` an
+ * older build wrote; a name that exists in both forms counts once. A zstd frame cannot be read partially, so the
+ * whole file is decompressed (0.15 ms each, ~5 s for the library) and only its head is looked at.
  * Returns null when the cache directory is absent so a stale manifest is kept instead of emptied.
  */
-async function loadReadyOcr(db) {
+export async function loadReadyOcr(db, directory = OCR_CACHE_DIR) {
   let files;
   try {
-    files = await readdir(OCR_CACHE_DIR);
+    files = await readdir(directory);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -137,18 +141,33 @@ async function loadReadyOcr(db) {
   const requestPrefix = '{"request": ';
   const resultMarker = '}, "result": ';
   const ready = { pdf: new Map(), epub: new Map() };
+  const logicalNames = new Set(files.filter((file) => file.endsWith('.json.zst') && !file.startsWith('.')).map((file) => file.slice(0, -4)));
   const scanned = await mapLimit(files, OCR_SCAN_CONCURRENCY, async (file) => {
-    if (!file.endsWith('.json') || file.startsWith('.')) return null;
-    const buffer = Buffer.alloc(OCR_CACHE_HEAD_BYTES);
-    const handle = await open(join(OCR_CACHE_DIR, file), 'r');
+    if (file.startsWith('.')) return null;
+    const compressed = file.endsWith('.json.zst');
+    if (!compressed && !file.endsWith('.json')) return null;
+    // The compressed copy is the current one; a plain file of the same name is a leftover of an interrupted migration.
+    if (!compressed && logicalNames.has(file)) return null;
     let head;
     let modified;
-    try {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      head = buffer.toString('utf8', 0, bytesRead);
-      modified = (await handle.stat()).mtime.toISOString().slice(0, 10);
-    } finally {
-      await handle.close();
+    if (compressed) {
+      const path = join(directory, file);
+      try {
+        head = zstdDecompressSync(await readFile(path)).toString('utf8', 0, OCR_CACHE_HEAD_BYTES);
+      } catch {
+        return null;
+      }
+      modified = (await stat(path)).mtime.toISOString().slice(0, 10);
+    } else {
+      const buffer = Buffer.alloc(OCR_CACHE_HEAD_BYTES);
+      const handle = await open(join(directory, file), 'r');
+      try {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        head = buffer.toString('utf8', 0, bytesRead);
+        modified = (await handle.stat()).mtime.toISOString().slice(0, 10);
+      } finally {
+        await handle.close();
+      }
     }
     const end = head.indexOf(resultMarker);
     if (!head.startsWith(requestPrefix) || end < 0) return null;

@@ -288,7 +288,7 @@ fn prioritize_scan(rows: &mut [ScanRow], config: &Config) {
         }) else {
             continue;
         };
-        if std::fs::metadata(config.cache_dir.join(&name)).is_ok() {
+        if crate::ocr_cache::exists(&config.cache_dir, &name) {
             fresh.insert((row.book, row.format.clone()));
         }
         names.push(name);
@@ -296,31 +296,27 @@ fn prioritize_scan(rows: &mut [ScanRow], config: &Config) {
     let current: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
     let wanted: std::collections::HashSet<i64> = rows.iter().map(|row| row.book).collect();
     let mut previous = std::collections::HashSet::new();
-    if let Ok(files) = std::fs::read_dir(&config.cache_dir) {
-        for file in files.flatten() {
-            let name = file.file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with(".json") || current.contains(name.as_ref()) {
-                continue;
-            }
-            let Some(id) = name.split_once('-').and_then(|(id, _)| id.parse().ok()) else {
-                continue;
-            };
-            if !wanted.contains(&id) {
-                continue;
-            }
-            // Read only the few stale candidates to learn their format; current files are settled by name above.
-            let Ok(bytes) = std::fs::read(file.path()) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                continue;
-            };
-            let Some(format) = value["request"]["format"].as_str() else {
-                continue;
-            };
-            previous.insert((id, format.to_ascii_uppercase()));
+    for (name, path) in crate::ocr_cache::files(&config.cache_dir) {
+        if current.contains(name.as_str()) {
+            continue;
         }
+        let Some(id) = name.split_once('-').and_then(|(id, _)| id.parse().ok()) else {
+            continue;
+        };
+        if !wanted.contains(&id) {
+            continue;
+        }
+        // Read only the few stale candidates to learn their format; current files are settled by name above.
+        let Ok(bytes) = crate::ocr_cache::read_bytes(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let Some(format) = value["request"]["format"].as_str() else {
+            continue;
+        };
+        previous.insert((id, format.to_ascii_uppercase()));
     }
     crate::analysis_job::prioritize(rows, |row| {
         let priority = if fresh.contains(&(row.book, row.format.clone())) {

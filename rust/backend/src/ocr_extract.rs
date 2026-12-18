@@ -203,37 +203,26 @@ pub(crate) fn cache_json(key: &CacheKey<'_>, document: &Document) -> String {
     )
 }
 
-/// `_save_cache`: write a temporary file next to the target, then rename it over.
-fn save_cache(path: &Path, key: &CacheKey<'_>, document: &Document) -> std::io::Result<()> {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, cache_json(key, document))?;
-    std::fs::rename(&temporary, path)
+/// `_save_cache`: the entry `name` is written compressed through a temporary file and a rename (`ocr_cache::write`),
+/// which also drops a plain file of the same name an older build left.
+fn save_cache(
+    dir: &Path,
+    name: &str,
+    key: &CacheKey<'_>,
+    document: &Document,
+) -> std::io::Result<()> {
+    crate::ocr_cache::write(dir, name, cache_json(key, document).as_bytes()).map(|_| ())
 }
 
 /// `_prune_superseded`: delete the other cache files of this book and format once `current` holds the new text.
 /// Files that do not parse or name another format stay; a failed delete is logged and ignored.
-fn prune_superseded(cache_dir: &Path, current: &Path, book_id: i64, format: &str) {
+fn prune_superseded(cache_dir: &Path, current: &str, book_id: i64, format: &str) {
     let prefix = format!("{book_id}-");
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if path == current
-            || !file.starts_with(&prefix)
-            || !file.ends_with(".json")
-            || file.starts_with('.')
-        {
+    for (file, path) in crate::ocr_cache::files(cache_dir) {
+        if file == current || !file.starts_with(&prefix) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = crate::ocr_cache::read_bytes(&path) else {
             continue;
         };
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -247,7 +236,7 @@ fn prune_superseded(cache_dir: &Path, current: &Path, book_id: i64, format: &str
         {
             continue;
         }
-        if let Err(error) = std::fs::remove_file(&path) {
+        if let Err(error) = crate::ocr_cache::remove(cache_dir, &file) {
             tracing::warn!("Could not prune superseded OCR cache {file}: {error}");
         }
     }
@@ -256,15 +245,8 @@ fn prune_superseded(cache_dir: &Path, current: &Path, book_id: i64, format: &str
 /// `ready_ocr_entries`: `(book id, lower-case format, newest mtime ns)` of every ready cache file of the current version.
 pub fn ready_ocr_entries(cache_dir: &Path) -> Vec<(i64, String, u128)> {
     let mut entries: BTreeMap<(i64, String), u128> = BTreeMap::new();
-    let Ok(read) = std::fs::read_dir(cache_dir) else {
-        return Vec::new();
-    };
-    for entry in read.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
+    for (_, path) in crate::ocr_cache::files(cache_dir) {
+        let Ok(bytes) = crate::ocr_cache::read_bytes(&path) else {
             continue;
         };
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -280,7 +262,7 @@ pub fn ready_ocr_entries(cache_dir: &Path) -> Vec<(i64, String, u128)> {
         }
         let (Some(book_id), Some(modified)) = (
             request["book_id"].as_i64(),
-            entry.metadata().ok().and_then(|m| mtime_ns(&m)),
+            std::fs::metadata(&path).ok().and_then(|m| mtime_ns(&m)),
         ) else {
             continue;
         };
@@ -760,10 +742,10 @@ fn extract_uncached(
         processing_time_ms,
     };
     std::fs::create_dir_all(&config.cache_dir).map_err(|e| OcrError::Unavailable(e.to_string()))?;
-    let path = config.cache_dir.join(cache_file_name(&key.as_key()));
-    save_cache(&path, &key.as_key(), &document)
+    let name = cache_file_name(&key.as_key());
+    save_cache(&config.cache_dir, &name, &key.as_key(), &document)
         .map_err(|e| OcrError::Unavailable(e.to_string()))?;
-    prune_superseded(&config.cache_dir, &path, book.id, format);
+    prune_superseded(&config.cache_dir, &name, book.id, format);
     if config.index_fulltext {
         index_later(book.id, format, &document.markdown_html);
     }

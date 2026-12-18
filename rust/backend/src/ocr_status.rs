@@ -20,7 +20,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use sha2::{Digest, Sha256};
-use std::path::{Path as FsPath, PathBuf};
+use std::path::Path as FsPath;
 use std::sync::Arc;
 
 const ROLE_VIEWER: i64 = 1 << 8;
@@ -541,8 +541,7 @@ pub(crate) fn cache_file_name(key: &CacheKey<'_>) -> String {
 
 /// The `ready` result `_load_cache` accepts, with the four fields both bodies read, or `None` (a miss).
 pub(crate) fn load_ready(directory: &FsPath, key: &CacheKey<'_>) -> Option<Ready> {
-    let path: PathBuf = directory.join(cache_file_name(key));
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::ocr_cache::read_named(directory, &cache_file_name(key)).ok()?;
     let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
     let result = &value["result"];
     if result["status"] != "ready" {

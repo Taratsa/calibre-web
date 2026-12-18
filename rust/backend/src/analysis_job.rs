@@ -269,7 +269,7 @@ pub(crate) fn cached_markup(
 fn source_cache_name(book_path: &Path, cache_directory: &Path, entry: &Entry) -> Option<String> {
     let key = source_key(book_path, entry)?;
     let name = cache_file_name(&key);
-    cache_directory.join(&name).is_file().then_some(name)
+    crate::ocr_cache::exists(cache_directory, &name).then_some(name)
 }
 
 fn token_cache_file_name(source_name: &str) -> String {
@@ -547,7 +547,7 @@ pub(crate) fn build_corpus(
             continue;
         };
         let source_name = cache_file_name(&key);
-        if !cache_directory.join(&source_name).is_file() {
+        if !crate::ocr_cache::exists(cache_directory, &source_name) {
             continue;
         }
         let (tokenized, markup, characters) = if let Some(document) =

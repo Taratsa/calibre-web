@@ -169,17 +169,9 @@ fn day_of(time: std::time::SystemTime) -> Option<String> {
 /// Every ready PDF of the cache with its timing. EPUB entries are skipped: extracting one is a local parse, so its
 /// "processing time" says nothing about OCR.
 fn read_cache(cache_dir: &Path) -> Vec<CachedPdf> {
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.ends_with(".json") || name.starts_with('.') {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(entry.path()) else {
+    for (_, path) in crate::ocr_cache::files(cache_dir) {
+        let Ok(bytes) = crate::ocr_cache::read_bytes(&path) else {
             continue;
         };
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -196,8 +188,7 @@ fn read_cache(cache_dir: &Path) -> Vec<CachedPdf> {
         ) else {
             continue;
         };
-        let Some((day, finished_ms)) = entry
-            .metadata()
+        let Some((day, finished_ms)) = std::fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|time| {

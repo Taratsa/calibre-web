@@ -407,6 +407,25 @@ Two live search systems (plus the legacy advanced-search form):
   have left the library. 4 writers (`buffer_unordered`), the measured optimum. ~250 s for 8,386 formats. After a bulk
   reindex run `optimize index text_chunks option cutoff=1, sync=1` (~140 s) to merge to one disk chunk (1.19 GB). A
   write while Manticore is down is lost until the next full rebuild
+- **OCR results are zstd-compressed (2026-12-18, `rust/backend/src/ocr_cache.rs`)**: an entry is stored as
+  `<book id>-<sha256>.json.zst` (level 9, temporary file + rename). The LOGICAL name stays `.json`: it is what
+  `ocr_status::cache_file_name`, the corpus manifest (`ocr_source`) and the token-cache names use, so nothing downstream
+  changed identity. A plain `.json` file is still read (an older build wrote it, or it is not migrated yet) and a name in
+  both forms counts once, the compressed one winning. EVERY reader and writer goes through `ocr_cache` (`read_named`,
+  `files`, `exists`, `write`, `remove`): a new reader that globs `*.json` itself would miss compressed entries. The
+  frontend seed (`loadReadyOcr`, exported, `scripts/seed-ocr-ready.test.mjs`) decompresses each file to read its head.
+  JSONL was rejected: reads are by key, one book at a time, and it saved nothing; a single file also needs an offset index
+  and breaks `prune_superseded`. Measured on all 30,539 files (2.157 GB; Python 3.14 zstd, single thread): zstd-3 0.730 GB
+  (3.0x, compress 14 s), zstd-9 0.672 GB (3.2x, 59 s), gzip-6 0.726 GB (141 s), zstd-3 with a trained dictionary 0.716 GB
+  (2% better, not worth it); reading one book parsed: raw 0.19 ms, zstd 0.29-0.31 ms, `.zst` file with `open` 0.35 ms;
+  a seed scan decompresses a file in 0.15 ms (~5 s for the library). Not measured: a full corpus rebuild in Rust.
+- **Migrating the existing cache**: `taratsa_backend ocr-cache-compress [--dry-run]` (`ocr_cache::migrate`) compresses
+  each plain file, decompresses it again and compares before writing, keeps the file's modification time (reader pages,
+  sitemap `lastmod` and OCR statistics use it), removes the plain file last, and leaves a plain file whose `.zst` twin
+  differs (exit 1). It can be stopped and rerun while the server is up. Run it ONLY after the backend image with
+  `ocr_cache` is live: an older backend does not look for `.zst`, so every migrated book would be a cache miss and be
+  queued for OCR again. Dry run on the live cache 2026-12-18: 30,709 files, 2.160 -> 0.673 GB, 0 failures; a real run on
+  a 3,000-file copy gave 0 byte differences and 0 changed mtimes. The live migration was NOT run when this was written.
 - OCR cache housekeeping: a cache file is `<book id>-<sha256 of the request>.json`, so a `CACHE_VERSION` bump, a layout
   version bump or a changed source file writes a NEW name. `extract_book_ocr()` calls `_prune_superseded()` right
   after a successful `_save_cache()` and deletes the other files of the same book and format (a file that does not
