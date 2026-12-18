@@ -164,8 +164,7 @@ async fn view(
     let newest = tokio::task::spawn_blocking(move || latest_torrents(&app_db))
         .await
         .unwrap_or_default();
-    let torrents =
-        crate::torrent_admin::table(&newest, &crate::seeder::fetch(&state.http_client).await);
+    let torrents = crate::torrent_admin::table(&newest, &crate::seeder::fetch().await);
     let mut body = dashboard_body(&users, &csrf, notice, &torrents);
     body.push_str(&auth_page::upload_panel(admin.locale, &csrf));
     let upload = auth_page::upload_control(admin.locale, &admin.settings.upload_formats);

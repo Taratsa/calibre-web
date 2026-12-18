@@ -1,9 +1,8 @@
-//! Live state of the torrents from the Transmission seeder (`TRANSMISSION_URL`, its JSON RPC), for the dashboard.
-//! Read-only: it only asks `torrent-get`. A seeder that cannot be reached is reported, never an error page.
+//! Live state of the torrents from the Transmission seeder (`TRANSMISSION_STATE`, a file with its `torrent-get` reply),
+//! for the dashboard. Read-only. A seeder that is not writing it is reported, never an error page.
 
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stat {
@@ -16,7 +15,7 @@ pub struct Stat {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Seeder {
-    /// `TRANSMISSION_URL` is not set.
+    /// `TRANSMISSION_STATE` is not set.
     NotConfigured,
     Unreachable(String),
     Torrents(HashMap<String, Stat>),
@@ -84,59 +83,46 @@ fn parse(body: &[u8]) -> Result<HashMap<String, Stat>, String> {
         .collect())
 }
 
-pub async fn fetch(client: &reqwest::Client) -> Seeder {
-    let Some(url) = std::env::var("TRANSMISSION_URL")
+/// A state file older than this means the seeder (or its writer) stopped; the dashboard says so instead of showing
+/// numbers from an hour ago.
+const STALE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Read the `torrent-get` reply the seeder container writes every 10 s (`docker/seeder/state.sh`). The host firewall
+/// drops container-to-host traffic, so the backend cannot call Transmission's RPC itself.
+pub fn read_state(path: &std::path::Path) -> Seeder {
+    let age = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
         .ok()
-        .filter(|v| !v.trim().is_empty())
-    else {
+        .and_then(|modified| modified.elapsed().ok());
+    match age {
+        None => return Seeder::Unreachable("no state file from the seeder yet".to_owned()),
+        Some(age) if age > STALE => {
+            return Seeder::Unreachable(format!("state file is {} s old", age.as_secs()));
+        }
+        Some(_) => {}
+    }
+    match std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| parse(&bytes))
+    {
+        Ok(map) => Seeder::Torrents(map),
+        Err(error) => Seeder::Unreachable(error),
+    }
+}
+
+pub fn state_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("TRANSMISSION_STATE")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+pub async fn fetch() -> Seeder {
+    let Some(path) = state_path() else {
         return Seeder::NotConfigured;
     };
-    let user = std::env::var("TRANSMISSION_USER").unwrap_or_default();
-    let pass = std::env::var("TRANSMISSION_PASS").unwrap_or_default();
-    let request = serde_json::json!({
-        "method": "torrent-get",
-        "arguments": {"fields": ["hashString", "status", "percentDone", "peersConnected", "uploadedEver", "errorString"]}
-    });
-    let mut session = String::new();
-    // Transmission answers 409 with the session id the first time; send it back once.
-    for _ in 0..2 {
-        let mut call = client
-            .post(&url)
-            .timeout(Duration::from_secs(4))
-            .json(&request);
-        if !user.is_empty() {
-            call = call.basic_auth(&user, Some(&pass));
-        }
-        if !session.is_empty() {
-            call = call.header("X-Transmission-Session-Id", &session);
-        }
-        let response = match call.send().await {
-            Ok(response) => response,
-            Err(error) => return Seeder::Unreachable(error.to_string()),
-        };
-        if response.status() == reqwest::StatusCode::CONFLICT {
-            session = response
-                .headers()
-                .get("X-Transmission-Session-Id")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_owned();
-            continue;
-        }
-        if !response.status().is_success() {
-            return Seeder::Unreachable(format!("HTTP {}", response.status()));
-        }
-        return match response
-            .bytes()
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|b| parse(&b))
-        {
-            Ok(map) => Seeder::Torrents(map),
-            Err(error) => Seeder::Unreachable(error),
-        };
-    }
-    Seeder::Unreachable("no session id".to_owned())
+    tokio::task::spawn_blocking(move || read_state(&path))
+        .await
+        .unwrap_or_else(|_| Seeder::Unreachable("state read failed".to_owned()))
 }
 
 #[cfg(test)]
@@ -163,5 +149,28 @@ mod tests {
         assert_eq!(map["beef"].percent, 45);
         assert_eq!(map["beef"].error, "No such file");
         assert!(parse(b"not json").is_err());
+    }
+
+    #[test]
+    fn a_missing_or_stale_state_file_is_reported_not_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        assert!(matches!(read_state(&path), Seeder::Unreachable(m) if m.contains("no state file")));
+        std::fs::write(
+            &path,
+            br#"{"arguments":{"torrents":[{"hashString":"ab","status":6,"percentDone":1}]}}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(read_state(&path), Seeder::Torrents(map) if map["ab"].status == "seeding")
+        );
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(matches!(read_state(&path), Seeder::Unreachable(m) if m.contains("old")));
     }
 }

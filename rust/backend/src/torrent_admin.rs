@@ -171,7 +171,7 @@ async fn page(
     };
     let csrf = csrf_value(&admin, &headers);
     let list = entries(&state.app_db);
-    let seeder = seeder::fetch(&state.http_client).await;
+    let seeder = seeder::fetch().await;
     let notice = if query.contains_key("queued") {
         "<p role=\"status\">Queued; progress is on <a href=\"/tasks\">Tasks</a>.</p>"
     } else if query.contains_key("csrf") {

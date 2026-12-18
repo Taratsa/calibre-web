@@ -1546,11 +1546,23 @@ Two live search systems (plus the legacy advanced-search form):
   re-points renamed symlinks and counts files whose size no longer matches the torrent (those need a new build). A
   symlink does NOT survive a PDF replace; a book changed after the build is stale until the next build.
 - Services in `docker-compose.yml`: `tracker` (opentracker, `docker/tracker`, closed: it announces only the hashes in
-  `data/torrents/tracker-whitelist.txt`, which every build rewrites; SIGHUP reload on change) and `seeder`
-  (Transmission, RPC unpublished, `data/torrents/watch` is its drop folder: it renames a file to `.added`, so the
-  backend copies the `.torrent` there each build). Ports 6969 tcp/udp (tracker) and 51413 tcp/udp (seeder) are
-  published and must be reachable; put the public announce URL(s) in `.env` as `TORRENT_TRACKERS`, comma separated,
-  or the torrent has no tracker and relies on DHT. `TORRENT_DIR` defaults to `<app.db dir>/torrents`.
+  `data/torrents/tracker-whitelist.txt`, which every build rewrites; SIGHUP reload on change; its peer list is in
+  memory, so a restart empties it until the seeder re-announces) and `seeder` (Transmission, `data/torrents/watch` is
+  its drop folder: it renames a file to `.added`, so the backend copies the `.torrent` there each build). Ports 6969
+  tcp/udp (tracker) and 51413 tcp/udp (seeder) are published; put the public announce URL(s) in `.env` as
+  `TORRENT_TRACKERS`, comma separated, or the torrent has no tracker and relies on DHT. `TORRENT_DIR` defaults to
+  `<app.db dir>/torrents`.
+- **The seeder MUST be on the host network** (`network_mode: host`, found 2026-12-18 when a client sat on "metadata
+  needed"): on a bridge its announce to this host's own public IP is NATed, so the tracker stored Docker's gateway
+  `172.20.0.1:51413` as the only seeder, which nobody outside can reach. On the host network the tracker lists
+  `159.195.29.170:51413`. Consequences: (1) the host firewall (ufw, `docker/seeder`) drops container-to-host traffic, so
+  the backend cannot call Transmission's RPC; RPC is bound to `127.0.0.1` (`docker/seeder/10-rpc-bind.sh`) and
+  `docker/seeder/state.sh` (an s6 service) writes Transmission's `torrent-get` reply to
+  `data/torrents/seeder/state.json` every 10 s, which `seeder.rs` reads (`TRANSMISSION_STATE`; older than 120 s is shown
+  as unreachable). (2) The tracker, on a bridge, sees outside clients' real addresses and is unaffected.
+- Reachability measured 2026-12-18 from check-host.net probe nodes in four countries each: TCP 51413 and TCP 6969
+  open. UDP (the tracker's `udp://` announce, DHT, uTP) was NOT probed. A second client on the SAME host cannot test
+  this (hairpin NAT), so a real download from another network is still unverified.
 - **Hashing speed** (2026-12-18): disk read measured 1.2 GB/s (2.7 GB/s with 4 readers) but one SHA-1 core 0.76 GB/s,
   so a serial read-then-hash loop was hash-bound (0.58 GB/s on a 1.5 GB sample). `Pieces` now fills 16 MiB pieces
   from one sequential read and hashes them on a pool of `cores - 1` (max 6) threads over a bounded queue; a test
@@ -1564,7 +1576,7 @@ Two live search systems (plus the legacy advanced-search form):
   the snapshot opened (`quick_check` ok, 40 books); the tracker answered "not authorized" for an unlisted hash. Unit
   tests: piece hashing across files, info hash and piece SHA-1 of the built torrent, relink after a rename and a
   replace, snapshot consistency, Transmission reply parsing. NOT run: the whole library (33k files, ~302 GB), the
-  compose services themselves (`docker compose up` was not run), the admin pages in a browser, a seeder outside this host.
+  the admin pages in a browser, a real download from another network.
 
 ### Job queue and `/tasks`
 - `jobs::Queue` (`AppState::queue()`, started on first use): one worker, tasks run in order on `spawn_blocking`; a

@@ -19,7 +19,7 @@ services:
       # mounts, so staged entries are symlinks; TORRENT_LINK_ROOT is where the seeder sees the library.
       - TORRENT_LINK_ROOT=/library
       - TORRENT_TRACKERS=${TORRENT_TRACKERS:-}
-      - TRANSMISSION_URL=http://pustaka-seeder:9091/transmission/rpc
+      - TRANSMISSION_STATE=/config/torrents/seeder/state.json
       - NETWORK_SHARE_MODE=false
       - OAUTHLIB_RELAX_TOKEN_SCOPE=1
       - ONION_LOCATION=${ONION_LOCATION:-}
@@ -133,11 +133,16 @@ services:
       - caddy_net
 
   # Seeder: Transmission seeds the staging tree the backend builds (data/torrents/stage) and takes every .torrent
-  # dropped in data/torrents/watch. The library is mounted read-only; the RPC port is NOT published (only the backend
-  # reads its state, over caddy_net). Peer port 51413 must be reachable from outside.
+  # dropped in data/torrents/watch. The library is mounted read-only. It runs on the HOST network on purpose: on a
+  # bridge, its announce to this host's own public IP is NATed and the tracker records Docker's gateway (172.20.0.1),
+  # which no outside client can reach ("metadata needed" forever). The host firewall drops container-to-host
+  # traffic, so the backend cannot call its RPC: RPC listens on loopback only and a small service writes the
+  # torrent-get reply to data/torrents/seeder/state.json, which the dashboard reads. Peer port 51413 tcp/udp must be
+  # open in the host firewall.
   seeder:
     image: lscr.io/linuxserver/transmission:latest
     container_name: pustaka-seeder
+    network_mode: host
     environment:
       - PUID=1000
       - PGID=1000
@@ -148,12 +153,9 @@ services:
       - ./data/torrents/stage:/downloads/complete
       - ./data/torrents/watch:/watch
       - ./library:/library:ro
-    ports:
-      - "51413:51413/tcp"
-      - "51413:51413/udp"
+      - ./docker/seeder/10-rpc-bind.sh:/custom-cont-init.d/10-rpc-bind.sh:ro
+      - ./docker/seeder/state.sh:/custom-services.d/state:ro
     restart: unless-stopped
-    networks:
-      - caddy_net
 
   # rebuild-watcher: REMOVED
   # Frontend rebuilds are now triggered manually via ./build-frontend.sh on host.
