@@ -81,6 +81,14 @@ docker compose logs -f
   (lossless): a book card is 229,532 B instead of 359,150 B for ~60 ms once. In the image 2026-12-11: first book
   card 134 ms, repeats 18–21 ms with identical bytes; home card 45 ms -> 5 ms. Cloudflare Polish still recompresses
   at the edge (`cf-polished: ok, orig_size=…`).
+- **Cover-less OG cards** (2026-12-18, `cardOgTemplate`/`renderCardOgImageCached` in `utils/og-image.ts`, shared LRU with
+  the book cards; responses in `utils/og-response.ts`): `/og/home.png`, `/og/entitas.png`, `/og/entitas/<kind>.png` and
+  `/og/entitas/<kind>/<slug>.png` render a title, subtitle, count line and path (no "PT" placeholder where a cover would
+  be; the home card used to be a book card). `BaseLayout` takes `ogImage`/`ogImageAlt`; `/entitas/`, each kind page and
+  each name page set their own, the home page keeps `/og/home.png`. An unknown kind or name answers 404. Checked on a
+  scratch build: every card is a 1200x630 PNG with stable bytes across requests, the book card is byte-identical to the
+  running image. NOT checked visually (no vision model was available), so look at a long organisation name before
+  relying on the layout.
 - **JSON snapshots are read at run time, not imported** (2026-12-13, `frontend/src/data/load.ts`, `readDataJson(name, keep)`).
   A `import x from '~/data/*.json'` is bundled into one JavaScript module (`books.json` alone made a 37 MB chunk) and
   the engine keeps that module's source and parse state resident beside the parsed objects. Measured on the built

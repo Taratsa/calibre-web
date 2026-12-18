@@ -55,6 +55,8 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
   title={`${label} — Entitas${page > 1 ? ` (halaman ${page})` : ''}`}
   description={`Daftar ${label.toLowerCase()} yang disebut dalam buku-buku Pustaka Taratsa.`}
   noindex={filtered || page > 1}
+  ogImage={`https://pustaka.taratsa.id/og/entitas/${kind}.png`}
+  ogImageAlt={`${label} — Entitas di Pustaka Taratsa`}
 >
   <nav class="kind-crumbs" aria-label="Jejak halaman"><a href="/entitas/">Entitas</a> <span aria-hidden="true">›</span> <span aria-current="page">{label}</span></nav>
   <h1>{label}</h1>

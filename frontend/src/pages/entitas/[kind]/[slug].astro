@@ -51,6 +51,8 @@ const otherRelated = related.filter(([cat]) => cat !== category);
   title={`${entry.name} — ${label}${page > 1 ? ` (halaman ${page})` : ''}`}
   description={`Buku di Pustaka Taratsa yang menyebut ${entry.name}: ${number.format(entry.books.length)} buku.`}
   noindex
+  ogImage={`https://pustaka.taratsa.id/og/entitas/${kind}/${slug}.png`}
+  ogImageAlt={entry.name}
 >
   <nav class="entity-crumbs" aria-label="Jejak halaman">
     <a href="/entitas/">Entitas</a> <span aria-hidden="true">›</span>

@@ -170,16 +170,78 @@ export function bookOgTemplate(book: BookSummary, coverDataUri: string | null): 
   });
 }
 
-export async function renderBookOgImage(book: BookSummary, coverDataUri: string | null): Promise<Buffer> {
-  const svg = await satori(bookOgTemplate(book, coverDataUri) as never, {
-    width: WIDTH,
-    height: HEIGHT,
-    fonts,
+/** A card with no cover: the home page, the entity directory and one name's page. */
+export interface CardOg {
+  /** Small red label above the title, e.g. `TOKOH`. */
+  kicker: string;
+  title: string;
+  subtitle?: string;
+  /** Grey line above the address, e.g. `1.234 buku · 5.678 sebutan`. */
+  detail?: string;
+  /** Path shown under the site name, e.g. `/entitas/tokoh/sukarno/`. */
+  path?: string;
+}
+
+function cardTitleSize(title: string): number {
+  if (title.length <= 24) return 84;
+  if (title.length <= 48) return 64;
+  return 48;
+}
+
+export function cardOgTemplate(card: CardOg): SatoriElement {
+  const title = trimText(card.title, 90);
+  return element('div', {
+    style: {
+      width: '100%',
+      height: '100%',
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'space-between',
+      padding: 64,
+      backgroundColor: '#fafaf7',
+      color: '#1f1f1f',
+      fontFamily: 'Noto Sans',
+    },
+    children: [
+      text('PUSTAKA TARATSA', { color: '#b91c1c', fontSize: 28, fontWeight: 700, letterSpacing: 3 }),
+      element('div', {
+        style: { display: 'flex', flexDirection: 'column', flexGrow: 1, justifyContent: 'center' },
+        children: [
+          text(card.kicker.toUpperCase(), { color: '#6b7280', fontSize: 26, fontWeight: 700, letterSpacing: 2 }),
+          text(title, { marginTop: 16, fontSize: cardTitleSize(title), lineHeight: 1.1, fontWeight: 700 }),
+          card.subtitle
+            ? text(trimText(card.subtitle, 160), { marginTop: 28, color: '#4b5563', fontSize: 30, lineHeight: 1.3 })
+            : null,
+        ].filter((child): child is SatoriElement => child !== null),
+      }),
+      element('div', {
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          paddingTop: 24,
+          borderTopWidth: 2,
+          borderTopStyle: 'solid',
+          borderTopColor: '#e5e7eb',
+        },
+        children: [
+          card.detail ? text(card.detail, { color: '#6b7280', fontSize: 24, lineHeight: 1.2, marginBottom: 10 }) : null,
+          text(`pustaka.taratsa.id${card.path ?? ''}`, { color: '#b91c1c', fontSize: 24, fontWeight: 700 }),
+        ].filter((child): child is SatoriElement => child !== null),
+      }),
+    ],
   });
+}
+
+async function renderTemplate(template: SatoriElement): Promise<Buffer> {
+  const svg = await satori(template as never, { width: WIDTH, height: HEIGHT, fonts });
 
   // Adaptive row filtering is lossless and cuts the PNG to ~64% of the default encoder's bytes (359 KB -> 229 KB for
   // a book card) for ~60 ms once per cached render.
   return Transformer.fromSvg(svg).png({ filterType: FilterType.Adaptive });
+}
+
+export function renderBookOgImage(book: BookSummary, coverDataUri: string | null): Promise<Buffer> {
+  return renderTemplate(bookOgTemplate(book, coverDataUri));
 }
 
 export async function fetchCoverDataUri(
@@ -223,18 +285,12 @@ const CACHE_ENTRIES = 1024;
 const cache = new Map<string, Buffer>();
 let cacheBytes = 0;
 
+function hashKey(parts: unknown[]): string {
+  return createHash('sha1').update(JSON.stringify(parts)).digest('hex');
+}
+
 function cacheKey(book: BookSummary): string {
-  return createHash('sha1')
-    .update(
-      JSON.stringify([
-        book.id,
-        book.title,
-        book.authors.map((author) => author.name),
-        book.tags.slice(0, 3),
-        book.cover_url,
-      ]),
-    )
-    .digest('hex');
+  return hashKey([book.id, book.title, book.authors.map((author) => author.name), book.tags.slice(0, 3), book.cover_url]);
 }
 
 function evict() {
@@ -245,23 +301,27 @@ function evict() {
   }
 }
 
-export async function renderBookOgImageCached(
-  book: BookSummary,
-  loadCover: () => Promise<string | null>,
-): Promise<Buffer> {
-  if (CACHE_BYTES === 0) return renderBookOgImage(book, await loadCover());
-  const key = cacheKey(book);
+async function cached(key: string, render: () => Promise<Buffer>): Promise<Buffer> {
+  if (CACHE_BYTES === 0) return render();
   const hit = cache.get(key);
   if (hit) {
     cache.delete(key);
     cache.set(key, hit);
     return hit;
   }
-  const image = await renderBookOgImage(book, await loadCover());
+  const image = await render();
   if (image.length <= CACHE_BYTES) {
     cache.set(key, image);
     cacheBytes += image.length;
     evict();
   }
   return image;
+}
+
+export function renderBookOgImageCached(book: BookSummary, loadCover: () => Promise<string | null>): Promise<Buffer> {
+  return cached(cacheKey(book), async () => renderBookOgImage(book, await loadCover()));
+}
+
+export function renderCardOgImageCached(card: CardOg): Promise<Buffer> {
+  return cached(hashKey(['card', card]), () => renderTemplate(cardOgTemplate(card)));
 }
