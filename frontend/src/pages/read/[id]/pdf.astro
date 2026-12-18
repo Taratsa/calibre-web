@@ -6,6 +6,7 @@ import { publishedDate } from '~/utils/pubdate';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Cover from '~/components/Cover.astro';
+import { bookCitations, type CitationStyle } from '~/utils/citation';
 const bookId = Number(Astro.params.id);
 if (!Number.isInteger(bookId) || !/^\d+$/.test(String(Astro.params.id))) {
   return new Response(null, { status: 404 });
@@ -81,8 +82,25 @@ const entityGroups = [
   { key: 'law', label: 'Hukum', entries: textProfile?.entities?.law ?? [] },
 ].filter((group) => group.entries.length > 0);
 const authorNames = viewer.authors.map((name) => name.replace(/\|/g, ', '));
-// The download is the signed file itself, the same URL the viewer reads.
-const pdfDownloadUrl = viewer.pdf_url;
+
+// Share links and citations, built as on the book page. The citation input is the seeded book record.
+const publicBookUrl = `https://pustaka.taratsa.id/book/${bookId}/`;
+const shareLinks = [
+  { name: 'WhatsApp', href: `https://wa.me/?${new URLSearchParams({ text: `${viewer.title}\n${publicBookUrl}` })}` },
+  { name: 'Telegram', href: `https://t.me/share/url?${new URLSearchParams({ url: publicBookUrl, text: viewer.title })}` },
+  { name: 'Facebook', href: `https://www.facebook.com/sharer/sharer.php?${new URLSearchParams({ u: publicBookUrl, quote: viewer.title })}` },
+  { name: 'X', href: `https://twitter.com/intent/tweet?${new URLSearchParams({ url: publicBookUrl, text: viewer.title })}` },
+];
+const citationStyles: CitationStyle[] = ['apa', 'mla', 'chicago', 'harvard', 'bibtex', 'ris'];
+const citationLabel: Record<CitationStyle, string> = { apa: 'APA', mla: 'MLA', chicago: 'Chicago', harvard: 'Harvard', bibtex: 'BibTeX', ris: 'RIS' };
+let citationBook: Parameters<typeof bookCitations>[0] | null = null;
+try {
+  const record = JSON.parse(readFileSync(join(process.cwd(), 'src', 'data', 'books', `${bookId}.json`), 'utf8'));
+  citationBook = { id: record.id, title: record.title, authors: record.authors, publisher: record.publisher, pubdate: record.pubdate, timestamp: record.timestamp, identifiers: record.identifiers ?? [] };
+} catch {}
+const citations = citationBook
+  ? bookCitations(citationBook, publicBookUrl)
+  : Object.fromEntries(citationStyles.map((style) => [style, ''])) as Record<CitationStyle, string>;
 ---
 <!doctype html>
 <html lang="id">
@@ -112,7 +130,7 @@ const pdfDownloadUrl = viewer.pdf_url;
       .rdBar :focus-visible { outline: 2px solid var(--progressBar-color, #36c); outline-offset: -2px; }
       .rdBar input#rdPage { width: 56px; text-align: center; border-color: var(--main-color-20, #ccc); }
       .rdBar button:disabled { opacity: .4; cursor: default; }
-      .rdBar .linkText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .rdBar .linkText { white-space: nowrap; }
       .rdBar .rdTitle { display: block; }
       .rdEdge { position: fixed; top: 50%; transform: translateY(-50%); z-index: 9; width: 40px; height: 72px; border: 0; border-radius: 6px; background: rgba(0,0,0,.35); color: #fff; font-size: 22px; cursor: pointer; }
       .rdEdge:hover { background: rgba(0,0,0,.55); }
@@ -145,9 +163,14 @@ const pdfDownloadUrl = viewer.pdf_url;
       .rdWords li, .rdEntities li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
       .rdCount { color: var(--main-color-70, #666); font-variant-numeric: tabular-nums; }
       .rdEmpty { color: var(--main-color-70, #666); margin: 0; }
-      .rdOutline, .rdMaterials { list-style: none; padding: 0; margin: 0; }
-      .rdOutline li, .rdMaterials li { padding: 6px 0; }
-      .rdOutline a, .rdMaterials a, .rdLink a { color: inherit; }
+      .rdOutline { list-style: none; padding: 0; margin: 0; }
+      .rdOutline li { padding: 6px 0; }
+      .rdOutline a, .rdLink a { color: inherit; }
+      .rdShare { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+      .rdShare a { display: block; padding: 8px 10px; border: 1px solid var(--main-color-20, #ddd); border-radius: 4px; color: inherit; text-decoration: none; font-size: 13px; }
+      .rdCiteFormat { margin: 0 0 14px; }
+      .rdCiteFormat pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 0 0 6px; }
+      .rdCopy { min-height: 32px; padding: 0 10px; border: 1px solid var(--main-color-20, #ddd); border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
       #rdPanelToggle { font-size: 18px; }
       #viewerContainer { top: 44px !important; }
       /* Wiley's reader (pasted CSS): a neutral page surround, and the invisible text layer kept for selection and find. */
@@ -159,7 +182,7 @@ const pdfDownloadUrl = viewer.pdf_url;
     <link rel="resource" type="application/l10n" href="/static/locale/locale.json" />
   </head>
   <body tabindex="0">
-    <div id="outerContainer">
+    <div id="outerContainer" class="rdPanelOpen">
       <span id="viewer-alert" class="visuallyHidden" role="alert"></span>
 
       <nav class="rdBar" aria-label="Pembaca PDF">
@@ -196,11 +219,12 @@ const pdfDownloadUrl = viewer.pdf_url;
       <button id="rdEdgePrev" class="rdEdge prev" type="button" aria-label="Halaman sebelumnya">&lsaquo;</button>
       <button id="rdEdgeNext" class="rdEdge next" type="button" aria-label="Halaman berikutnya">&rsaquo;</button>
 
-      <aside id="rdPanel" class="rdPanel" hidden aria-label="Info buku">
+      <aside id="rdPanel" class="rdPanel" aria-label="Info buku">
         <div class="rdTabs" role="tablist" aria-label="Bagian panel">
           <button id="rdTabDetails" class="rdTab" type="button" role="tab" aria-selected="true" aria-controls="rdPaneDetails" data-tab="details">Rincian</button>
           <button id="rdTabOutline" class="rdTab" type="button" role="tab" aria-selected="false" aria-controls="rdPaneOutline" data-tab="outline">Daftar isi</button>
-          <button id="rdTabMaterials" class="rdTab" type="button" role="tab" aria-selected="false" aria-controls="rdPaneMaterials" data-tab="materials">Materi</button>
+          <button id="rdTabShare" class="rdTab" type="button" role="tab" aria-selected="false" aria-controls="rdPaneShare" data-tab="share">Bagikan</button>
+          <button id="rdTabCite" class="rdTab" type="button" role="tab" aria-selected="false" aria-controls="rdPaneCite" data-tab="cite">Sitasi</button>
         </div>
         <section id="rdPaneDetails" class="rdPane" role="tabpanel" aria-labelledby="rdTabDetails">
           <h2 class="rdPanelTitle">{title}</h2>
@@ -244,11 +268,22 @@ const pdfDownloadUrl = viewer.pdf_url;
           <p class="rdEmpty" id="rdOutlineEmpty">Dokumen ini tidak memiliki daftar isi.</p>
           <ul id="rdOutlineList" class="rdOutline" hidden></ul>
         </section>
-        <section id="rdPaneMaterials" class="rdPane" role="tabpanel" aria-labelledby="rdTabMaterials" hidden>
-          <ul class="rdMaterials">
-            {ocrAvailable && (<li><a href={`/read/${bookId}/ocr/pdf/`}>Teks OCR</a></li>)}
-            {viewer.download && (<li><a href={pdfDownloadUrl} download>Unduh PDF</a></li>)}
+        <section id="rdPaneShare" class="rdPane" role="tabpanel" aria-labelledby="rdTabShare" hidden>
+          <h3 class="rdSubhead">Bagikan buku</h3>
+          <ul class="rdShare">
+            {shareLinks.map((link) => (
+              <li><a href={link.href} target="_blank" rel="noopener" aria-label={`Bagikan buku melalui ${link.name}`}>{link.name}</a></li>
+            ))}
           </ul>
+        </section>
+        <section id="rdPaneCite" class="rdPane" role="tabpanel" aria-labelledby="rdTabCite" hidden>
+          {citationStyles.map((style) => (
+            <section class="rdCiteFormat">
+              <h3 class="rdSubhead">{citationLabel[style]}</h3>
+              <pre>{citations[style]}</pre>
+              <button type="button" class="rdCopy" hidden>Salin sitasi</button>
+            </section>
+          ))}
         </section>
       </aside>
       <div id="mainContainer">
@@ -1095,6 +1130,18 @@ const pdfDownloadUrl = viewer.pdf_url;
           $('rdPanelToggle').setAttribute('aria-expanded', String(open));
         };
         $('rdPanelToggle').onclick = () => setPanel(panel.hidden);
+        // The panel is open by default; a phone starts closed so the document is not covered on arrival.
+        setPanel(!window.matchMedia('(max-width: 700px)').matches);
+        // Sitasi: copy each format, as the book page does.
+        for (const button of document.querySelectorAll('.rdCopy')) {
+          button.hidden = !navigator.clipboard;
+          button.addEventListener('click', async () => {
+            const value = button.parentElement?.querySelector('pre')?.textContent;
+            if (!value) return;
+            try { await navigator.clipboard.writeText(value); button.textContent = 'Tersalin'; }
+            catch { button.textContent = 'Gagal menyalin'; }
+          });
+        }
         const tabs = [...document.querySelectorAll('.rdTab')];
         const showTab = (name) => {
           for (const tab of tabs) {
