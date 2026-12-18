@@ -906,19 +906,21 @@ const pageTitle = `Pembaca PDF | ${title}`;
 
     <script type="module" crossorigin="anonymous" src="/static/js/libs/pdf.mjs"></script>
     <script type="module" define:vars={{ pdfUrl: viewer.pdf_url, cmapUrl: "/static/cmaps/", fontUrl: "/static/standard_fonts/", wasmUrl: "/static/wasm/", iccUrl: "/static/iccs/", imageUrl: "/static/css/images/", workerUrl: "/static/js/libs/pdf.worker.mjs" }}>
-      // Same order as the Rust shell: pdf.mjs sets PDFViewerApplicationOptions, these options are set, then viewer.mjs runs.
-      const opts = window.PDFViewerApplicationOptions;
-      opts.set('disableAutoFetch', true);
-      opts.set('disableRange', false);
-      opts.set('disableStream', true);
-      opts.set('disablePreferences', true);
-      opts.set('cMapUrl', cmapUrl);
-      opts.set('standardFontDataUrl', fontUrl);
-      opts.set('imageResourcesPath', imageUrl);
-      opts.set('wasmUrl', wasmUrl);
-      opts.set('iccUrl', iccUrl);
-      opts.set('workerSrc', workerUrl);
-      opts.set('defaultUrl', pdfUrl);
+      // As the Rust shell: the options are applied on webviewerloaded, which the viewer fires before it reads them.
+      window.addEventListener('webviewerloaded', function () {
+        const opts = window.PDFViewerApplicationOptions;
+        opts.set('disableAutoFetch', true);
+        opts.set('disableRange', false);
+        opts.set('disableStream', true);
+        opts.set('disablePreferences', true);
+        opts.set('cMapUrl', cmapUrl);
+        opts.set('standardFontDataUrl', fontUrl);
+        opts.set('imageResourcesPath', imageUrl);
+        opts.set('wasmUrl', wasmUrl);
+        opts.set('iccUrl', iccUrl);
+        opts.set('workerSrc', workerUrl);
+        opts.set('defaultUrl', pdfUrl);
+      });
     </script>
     <script type="module" crossorigin="anonymous" src="/static/js/libs/viewer.mjs"></script>
     <script is:inline define:vars={{ pdfUrl: viewer.pdf_url }}>
