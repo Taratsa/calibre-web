@@ -3,6 +3,8 @@
 // from the backend's `/api/read/<id>/pdf`, which answers with the visitor's own cookie. This page is therefore private
 // per visitor: it never caches at the edge and carries noindex, like the Rust shell it replaces.
 import { publishedDate } from '~/utils/pubdate';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 const bookId = Number(Astro.params.id);
 if (!Number.isInteger(bookId) || !/^\d+$/.test(String(Astro.params.id))) {
   return new Response(null, { status: 404 });
@@ -54,6 +56,26 @@ const title = viewer.title;
 const pageTitle = `Pembaca PDF | ${title}`;
 // publishedDate applies the same placeholder rule as the book pages (Calibre's import date is not a publication date).
 const shownDate = publishedDate({ pubdate: viewer.pubdate, timestamp: viewer.timestamp });
+
+// The text profile the book page shows ("Tentang teks"): most-used words and named entities.
+// Same file and tolerance as the book page: a missing file or a tone-only profile gives empty lists.
+type TextProfile = {
+  top?: [string, number][];
+  entities?: Record<string, [string, number][] | undefined>;
+};
+let textProfile: TextProfile | null = null;
+try {
+  const profile = JSON.parse(readFileSync(join(process.cwd(), 'src', 'data', 'books', `${bookId}.json`), 'utf8'));
+  textProfile = profile.text ?? null;
+} catch {}
+const topWords = (textProfile?.top ?? []).slice(0, 12);
+const entityGroups = [
+  { key: 'person', label: 'Tokoh', entries: textProfile?.entities?.person ?? [] },
+  { key: 'organization', label: 'Organisasi', entries: textProfile?.entities?.organization ?? [] },
+  { key: 'location', label: 'Tempat', entries: textProfile?.entities?.location ?? [] },
+  { key: 'event', label: 'Peristiwa', entries: textProfile?.entities?.event ?? [] },
+  { key: 'law', label: 'Hukum', entries: textProfile?.entities?.law ?? [] },
+].filter((group) => group.entries.length > 0);
 const authorNames = viewer.authors.map((name) => name.replace(/\|/g, ', '));
 // The download is the signed file itself, the same URL the viewer reads.
 const pdfDownloadUrl = viewer.pdf_url;
@@ -106,6 +128,12 @@ const pdfDownloadUrl = viewer.pdf_url;
       .rdFacts { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0 0 14px; }
       .rdFacts dt { color: var(--main-color-70, #666); }
       .rdFacts dd { margin: 0; overflow-wrap: anywhere; }
+      .rdTextBlock { margin: 0 0 14px; }
+      .rdSubhead { font-size: 12px; font-weight: 600; letter-spacing: .02em; margin: 0 0 6px; color: var(--main-color-70, #666); }
+      .rdWords, .rdEntities { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+      .rdWords { padding-left: 1.4em; list-style: decimal; }
+      .rdWords li, .rdEntities li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+      .rdCount { color: var(--main-color-70, #666); font-variant-numeric: tabular-nums; }
       .rdEmpty { color: var(--main-color-70, #666); margin: 0; }
       .rdOutline, .rdMaterials { list-style: none; padding: 0; margin: 0; }
       .rdOutline li, .rdMaterials li { padding: 6px 0; }
@@ -172,6 +200,26 @@ const pdfDownloadUrl = viewer.pdf_url;
             {viewer.series && (<><dt>Seri</dt><dd>{viewer.series}{viewer.series_index != null ? ` #${viewer.series_index}` : ''}</dd></>)}
             {viewer.languages.length > 0 && (<><dt>Bahasa</dt><dd>{viewer.languages.join(', ')}</dd></>)}
           </dl>
+          {topWords.length > 0 && (
+            <section class="rdTextBlock" aria-labelledby="rdTopWordsHead">
+              <h3 id="rdTopWordsHead" class="rdSubhead">Kata paling sering</h3>
+              <ol class="rdWords">
+                {topWords.map(([word, count]) => (
+                  <li><span>{word}</span> <span class="rdCount">{count}</span></li>
+                ))}
+              </ol>
+            </section>
+          )}
+          {entityGroups.map((group) => (
+            <section class="rdTextBlock" aria-labelledby={`rdEnt-${group.key}`}>
+              <h3 id={`rdEnt-${group.key}`} class="rdSubhead">{group.label}</h3>
+              <ul class="rdEntities">
+                {group.entries.slice(0, 8).map(([name, count]) => (
+                  <li><span>{name}</span> <span class="rdCount">{count}</span></li>
+                ))}
+              </ul>
+            </section>
+          ))}
           <p class="rdLink"><a href={`/book/${bookId}/`}>Lihat halaman buku</a></p>
         </section>
         <section id="rdPaneOutline" class="rdPane" role="tabpanel" aria-labelledby="rdTabOutline" hidden>
