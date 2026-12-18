@@ -251,6 +251,66 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend torrent <build|relink>`: build the torrents of `/admin/torrent` from the shell.
+    if subcommand.as_deref() == Some("torrent") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        let kind = match args.next().as_deref() {
+            Some("build") => taratsa_backend::torrent_admin::Kind::Build,
+            Some("relink") => taratsa_backend::torrent_admin::Kind::Relink,
+            _ => {
+                eprintln!("usage: taratsa_backend torrent <build|relink>");
+                std::process::exit(2);
+            }
+        };
+        let dir = taratsa_backend::torrent::torrent_dir(&app_db);
+        let result = tokio::task::block_in_place(|| {
+            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+            let mut progress = |_: f64, message: &str| eprintln!("{message}");
+            let cancelled = || false;
+            match kind {
+                taratsa_backend::torrent_admin::Kind::Build => {
+                    taratsa_backend::torrent::build_library(
+                        &dir,
+                        &settings.metadata_db(),
+                        settings.book_path(),
+                        &mut progress,
+                        &cancelled,
+                    )
+                    .map(|entry| format!("{}\n{}", entry.infohash, entry.magnet))
+                }
+                taratsa_backend::torrent_admin::Kind::Relink => {
+                    let name = taratsa_backend::torrent::load_index(&dir)
+                        .into_iter()
+                        .max_by(|a, b| a.created.cmp(&b.created))
+                        .map(|entry| entry.name)
+                        .ok_or_else(|| "no library torrent has been built yet".to_owned())?;
+                    taratsa_backend::torrent::relink(
+                        &dir,
+                        &name,
+                        &settings.metadata_db(),
+                        settings.book_path(),
+                    )
+                    .map(|result| format!("{name}: {result:?}"))
+                }
+            }
+        });
+        match result {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("torrent failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend init-db`: create or upgrade `app.db` and exit (what the entrypoint ran Flask for).
     if subcommand.as_deref() == Some("init-db") {
         let app_db =

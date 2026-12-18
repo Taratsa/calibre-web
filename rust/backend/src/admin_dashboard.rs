@@ -160,7 +160,13 @@ async fn view(
         Some("csrf") => "The rebuild request was refused: the form expired. Try again.",
         _ => "",
     };
-    let mut body = dashboard_body(&users, &csrf, notice);
+    let app_db = state.app_db.clone();
+    let newest = tokio::task::spawn_blocking(move || latest_torrents(&app_db))
+        .await
+        .unwrap_or_default();
+    let torrents =
+        crate::torrent_admin::table(&newest, &crate::seeder::fetch(&state.http_client).await);
+    let mut body = dashboard_body(&users, &csrf, notice, &torrents);
     body.push_str(&auth_page::upload_panel(admin.locale, &csrf));
     let upload = auth_page::upload_control(admin.locale, &admin.settings.upload_formats);
     let shell = auth_page::layout_htmx(
@@ -280,14 +286,24 @@ struct DashboardTemplate<'a> {
     jobs: &'a [Job],
     csrf: &'a str,
     notice: &'a str,
+    torrents: &'a str,
 }
 
-fn dashboard_body(users: &[UserRow], csrf: &str, notice: &str) -> String {
+/// The newest torrent (the full list is `/admin/torrent`).
+fn latest_torrents(app_db: &std::path::Path) -> Vec<crate::torrent::Entry> {
+    crate::torrent_admin::entries(app_db)
+        .into_iter()
+        .take(1)
+        .collect()
+}
+
+fn dashboard_body(users: &[UserRow], csrf: &str, notice: &str, torrents: &str) -> String {
     DashboardTemplate {
         users,
         jobs: &JOBS,
         csrf,
         notice,
+        torrents,
     }
     .render()
     .expect("rendering dashboard into a string cannot fail")
@@ -315,7 +331,7 @@ mod tests {
                 downloads: 0,
             },
         ];
-        let html = dashboard_body(&users, "\"/><script>evil&</script>", "<notice>");
+        let html = dashboard_body(&users, "\"/><script>evil&</script>", "<notice>", "");
         assert!(!html.contains("<script>alert('x')</script>"));
         assert!(html.contains("&#60;script&#62;alert(&#39;x&#39;)&#60;/script&#62;"));
         assert!(html.contains("&#34; onmouseover=&#34;evil&#38;@example.test"));
@@ -328,7 +344,7 @@ mod tests {
 
     #[test]
     fn dashboard_job_controls_post_to_their_routes() {
-        let html = dashboard_body(&[], "token", "");
+        let html = dashboard_body(&[], "token", "", "");
         for job in &JOBS {
             assert!(html.contains(&format!("hx-post=\"{}\" hx-target=\"next .job-result\" hx-swap=\"innerHTML\" hx-confirm=\"{}?\">{}</button><output class=\"job-result\" aria-live=\"polite\"></output>", job.path, job.label, job.label)));
         }

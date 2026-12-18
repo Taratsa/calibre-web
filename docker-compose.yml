@@ -15,6 +15,11 @@ services:
       # fragmented the heap. Measured on a copy of the databases under 1,200 mixed OPDS/OAI/search requests: 67 MB RSS
       # with the default, 30 MB with 2 arenas.
       - MALLOC_ARENA_MAX=2
+      # Torrent of the library + metadata.db (AGENTS.md "Torrents"). /config and /calibre-library are different
+      # mounts, so staged entries are symlinks; TORRENT_LINK_ROOT is where the seeder sees the library.
+      - TORRENT_LINK_ROOT=/library
+      - TORRENT_TRACKERS=${TORRENT_TRACKERS:-}
+      - TRANSMISSION_URL=http://pustaka-seeder:9091/transmission/rpc
       - NETWORK_SHARE_MODE=false
       - OAUTHLIB_RELAX_TOKEN_SCOPE=1
       - ONION_LOCATION=${ONION_LOCATION:-}
@@ -111,6 +116,44 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+
+  # Closed BitTorrent tracker: serves only the info hashes the backend writes to data/torrents/tracker-whitelist.txt.
+  # Set TORRENT_TRACKERS in .env to its public announce URL (http://<host>:6969/announce, udp://<host>:6969/announce).
+  tracker:
+    build: docker/tracker
+    image: pustaka-tracker:local
+    container_name: pustaka-tracker
+    volumes:
+      - ./data/torrents:/torrents:ro
+    ports:
+      - "6969:6969/tcp"
+      - "6969:6969/udp"
+    restart: unless-stopped
+    networks:
+      - caddy_net
+
+  # Seeder: Transmission seeds the staging tree the backend builds (data/torrents/stage) and takes every .torrent
+  # dropped in data/torrents/watch. The library is mounted read-only; the RPC port is NOT published (only the backend
+  # reads its state, over caddy_net). Peer port 51413 must be reachable from outside.
+  seeder:
+    image: lscr.io/linuxserver/transmission:latest
+    container_name: pustaka-seeder
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      - PEERPORT=51413
+    volumes:
+      - ./data/torrents/seeder:/config
+      - ./data/torrents/stage:/downloads/complete
+      - ./data/torrents/watch:/watch
+      - ./library:/library:ro
+    ports:
+      - "51413:51413/tcp"
+      - "51413:51413/udp"
+    restart: unless-stopped
+    networks:
+      - caddy_net
 
   # rebuild-watcher: REMOVED
   # Frontend rebuilds are now triggered manually via ./build-frontend.sh on host.

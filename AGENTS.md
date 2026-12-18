@@ -1533,6 +1533,39 @@ Two live search systems (plus the legacy advanced-search form):
   variants return Rust `501` JSON with `no-store`; cached anonymous GET/status/document routes remain available. An
   admin OCR scan is the separate `/ocr/scan` job.
 
+### Torrents (`/admin/torrent`, `taratsa_backend torrent <build|relink>`, 2026-12-18)
+- ONE torrent, one info hash, one magnet: `metadata.db` (a `VACUUM INTO` snapshot, because the live file is in WAL
+  mode) is its first file, followed by every book file. `rust/backend/src/torrent.rs` (bencode, SHA-1 pieces,
+  staging, relink), `torrent_admin.rs` (page, queue job, `.torrent` download, admin + CSRF), `seeder.rs` (live state
+  from Transmission's RPC). The dashboard shows the newest torrent with its seeder state, peers and upload.
+- v1 multi-file torrent, 16 MiB pieces. Book paths in it are `<book id>/<file name>`, never library paths, because a
+  metadata edit renames `<author>/<title> (<id>)`. `data/torrents/stage/<name>/<id>/<file>` is a hard link to the stored
+  file when possible (survives a rename and an atomic PDF replace), else a symlink. In the container `/config` and
+  `/calibre-library` are different mounts, so they are symlinks to `TORRENT_LINK_ROOT` (`/library`, where the seeder
+  mounts the library read-only). After metadata edits run `taratsa_backend torrent relink` (or the page button): it
+  re-points renamed symlinks and counts files whose size no longer matches the torrent (those need a new build). A
+  symlink does NOT survive a PDF replace; a book changed after the build is stale until the next build.
+- Services in `docker-compose.yml`: `tracker` (opentracker, `docker/tracker`, closed: it announces only the hashes in
+  `data/torrents/tracker-whitelist.txt`, which every build rewrites; SIGHUP reload on change) and `seeder`
+  (Transmission, RPC unpublished, `data/torrents/watch` is its drop folder: it renames a file to `.added`, so the
+  backend copies the `.torrent` there each build). Ports 6969 tcp/udp (tracker) and 51413 tcp/udp (seeder) are
+  published and must be reachable; put the public announce URL(s) in `.env` as `TORRENT_TRACKERS`, comma separated,
+  or the torrent has no tracker and relies on DHT. `TORRENT_DIR` defaults to `<app.db dir>/torrents`.
+- **Hashing speed** (2026-12-18): disk read measured 1.2 GB/s (2.7 GB/s with 4 readers) but one SHA-1 core 0.76 GB/s,
+  so a serial read-then-hash loop was hash-bound (0.58 GB/s on a 1.5 GB sample). `Pieces` now fills 16 MiB pieces
+  from one sequential read and hashes them on a pool of `cores - 1` (max 6) threads over a bounded queue; a test
+  compares it with a serial reference. The full build (33,381 files, 303.8 GB, 18,106 pieces) took 299 s. First
+  real build: `docker run --user 1000:1000 --entrypoint taratsa_backend ... torrent build` with `data` and `library`
+  mounted (`TORRENT_LINK_ROOT=/library`, `TORRENT_TRACKERS` from `.env`), so the running backend need not restart.
+- Library files are only opened for reading. The torrent carries stored bytes, not the `calibredb export` copies with
+  embedded metadata that `/files` serves.
+- Verified on a 40-book sample (179 MB, copies in a temp dir): the tracker, a seeder reading the library through
+  symlinks on a `:ro` mount, and a second Transmission client downloaded all 41 files; 40/40 books byte-identical,
+  the snapshot opened (`quick_check` ok, 40 books); the tracker answered "not authorized" for an unlisted hash. Unit
+  tests: piece hashing across files, info hash and piece SHA-1 of the built torrent, relink after a rename and a
+  replace, snapshot consistency, Transmission reply parsing. NOT run: the whole library (33k files, ~302 GB), the
+  compose services themselves (`docker compose up` was not run), the admin pages in a browser, a seeder outside this host.
+
 ### Job queue and `/tasks`
 - `jobs::Queue` (`AppState::queue()`, started on first use): one worker, tasks run in order on `spawn_blocking`; a
   panic fails the task and the worker continues. `cancel()` marks a waiting task `Cancelled` (it never starts) and a

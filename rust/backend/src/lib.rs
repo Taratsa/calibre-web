@@ -92,6 +92,7 @@ pub mod retired_legacy;
 pub mod schedule_admin;
 pub mod secretbox;
 pub mod security;
+pub mod seeder;
 pub mod session;
 pub mod settings;
 pub mod shelf_admin;
@@ -106,6 +107,8 @@ pub mod tasks_admin;
 pub mod thumbnail_admin;
 pub mod thumbnail_job;
 pub mod tone_job;
+pub mod torrent;
+pub mod torrent_admin;
 pub mod totp;
 pub mod turnstile;
 pub mod twofa;
@@ -279,6 +282,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::duplicates_resolve::routes())
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
+        .merge(crate::torrent_admin::routes())
         .merge(crate::schedule_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::tasks_admin::routes())
