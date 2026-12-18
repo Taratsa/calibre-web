@@ -90,7 +90,11 @@ pub(crate) fn create_book(
     let library = settings.book_path();
     let mut conn = authors::open_library(&settings.metadata_db(), Some(title_regex(app_db)))
         .map_err(|error| error.to_string())?;
-    let tx = conn.transaction().map_err(|error| error.to_string())?;
+    // Immediate: take the write lock before the first read. A deferred transaction that reads and then writes fails at
+    // once with "database is locked" when Calibre's export commits in between, and busy_timeout does not retry that.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
 
     // Author rows first (sorted like `prepare_authors_on_upload`).
     let mut sorts = Vec::new();
@@ -417,5 +421,62 @@ mod tests {
         assert_eq!(tag_names("a; b, c ;d"), vec!["a", "b", "c", "d"]);
         assert_eq!(tag_names(" ;, ; "), Vec::<String>::new());
         assert_eq!(tag_names("solo"), vec!["solo"]);
+    }
+
+    /// The race behind "database is locked" on parallel uploads: a `calibredb export` commits to `metadata.db` (WAL)
+    /// while an upload's transaction has already read. A deferred `BEGIN` cannot upgrade to a write and fails at once,
+    /// whatever `busy_timeout` says. Taking the write lock first (`create_book`) must wait instead.
+    #[test]
+    fn an_upload_survives_a_calibre_write_that_commits_during_its_read() {
+        use std::sync::{Arc, Barrier};
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.db");
+        {
+            let setup = rusqlite::Connection::open(&path).unwrap();
+            setup.pragma_update(None, "journal_mode", "WAL").unwrap();
+            setup
+                .execute_batch("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT);")
+                .unwrap();
+        }
+        let barrier = Arc::new(Barrier::new(2));
+        let export = {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let writer = rusqlite::Connection::open(&path).unwrap();
+                writer.busy_timeout(Duration::from_secs(30)).unwrap();
+                barrier.wait();
+                // Give the upload time to take its read snapshot, then commit under it.
+                std::thread::sleep(Duration::from_millis(200));
+                writer
+                    .execute(
+                        "INSERT INTO books (title) VALUES ('calibredb metadata embed')",
+                        [],
+                    )
+                    .unwrap();
+            })
+        };
+        let mut upload = rusqlite::Connection::open(&path).unwrap();
+        upload.busy_timeout(Duration::from_secs(30)).unwrap();
+        let tx = upload
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        barrier.wait();
+        let existing: i64 = tx
+            .query_row("SELECT count(*) FROM books", [], |row| row.get(0))
+            .unwrap();
+        // The export's write is waiting on our lock now; wait for it to finish first, as the real upload does.
+        std::thread::sleep(Duration::from_millis(400));
+        tx.execute("INSERT INTO books (title) VALUES (?1)", ["upload"])
+            .unwrap();
+        tx.commit().unwrap();
+        export.join().unwrap();
+        assert_eq!(existing, 0);
+        let total: i64 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM books", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(total, 2, "both the export and the upload are stored");
     }
 }
