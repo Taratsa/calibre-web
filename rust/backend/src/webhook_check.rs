@@ -116,6 +116,7 @@ pub fn wanted_formats(value: Option<&Value>) -> BTreeSet<String> {
 struct Search {
     title: Option<String>,
     author: Option<String>,
+    publisher: Option<String>,
     formats: BTreeSet<String>,
     /// Matches to return; `None` means `LIMIT`. `exact_match` ignores it.
     limit: Option<i64>,
@@ -139,6 +140,7 @@ fn read_input(method: &str, query: &HashMap<String, String>, body: &[u8]) -> Sea
         return Search {
             title: text("title"),
             author: text("author"),
+            publisher: text("publisher"),
             formats: wanted_formats(map.get("format")),
             limit: parse_limit(map.get("limit")),
         };
@@ -149,6 +151,7 @@ fn read_input(method: &str, query: &HashMap<String, String>, body: &[u8]) -> Sea
     Search {
         title: query.get("title").cloned(),
         author: query.get("author").cloned(),
+        publisher: query.get("publisher").cloned(),
         formats,
         limit: parse_limit(
             query
@@ -204,19 +207,12 @@ fn duplicate_ids(conn: &Connection, books: &[i64]) -> rusqlite::Result<BTreeSet<
     Ok(ids)
 }
 
-fn found_books(
-    conn: &Connection,
-    search: &Search,
-    limit: i64,
-) -> rusqlite::Result<(Vec<i64>, bool)> {
-    let words = search.title.as_deref().map(title_words).unwrap_or_default();
-    let partial = search.title.is_some() && words.is_empty();
-    if search.title.is_none() && search.author.is_none() {
-        return Ok((Vec::new(), partial));
-    }
+/// The `WHERE` clause shared by the listing and the exact-title check: every title word (`LIKE`), the author (name OR
+/// sort) and the publisher (name), all ANDed. `1` when the search has no criterion that filters.
+fn where_for(search: &Search) -> (String, Vec<String>) {
     let mut filters: Vec<String> = Vec::new();
     let mut args: Vec<String> = Vec::new();
-    for word in &words {
+    for word in search.title.as_deref().map(title_words).unwrap_or_default() {
         filters.push("lower(b.title) LIKE lower(?)".to_owned());
         args.push(format!("%{word}%"));
     }
@@ -230,11 +226,33 @@ fn found_books(
         args.push(format!("%{author}%"));
         args.push(format!("%{author}%"));
     }
-    let where_clause = if filters.is_empty() {
+    if let Some(publisher) = search.publisher.as_deref() {
+        filters.push(
+            "b.id IN (SELECT l.book FROM books_publishers_link l JOIN publishers p ON p.id = l.publisher \
+             WHERE lower(p.name) LIKE lower(?))"
+                .to_owned(),
+        );
+        args.push(format!("%{publisher}%"));
+    }
+    let clause = if filters.is_empty() {
         "1".to_owned()
     } else {
         filters.join(" AND ")
     };
+    (clause, args)
+}
+
+fn found_books(
+    conn: &Connection,
+    search: &Search,
+    limit: i64,
+) -> rusqlite::Result<(Vec<i64>, bool)> {
+    let words = search.title.as_deref().map(title_words).unwrap_or_default();
+    let partial = search.title.is_some() && words.is_empty();
+    if search.title.is_none() && search.author.is_none() && search.publisher.is_none() {
+        return Ok((Vec::new(), partial));
+    }
+    let (where_clause, args) = where_for(search);
     let sql = format!("SELECT b.id FROM books b WHERE {where_clause} ORDER BY b.id LIMIT {limit}");
     let mut statement = conn.prepare(&sql)?;
     let ids = statement
@@ -243,8 +261,9 @@ fn found_books(
     Ok((ids, partial))
 }
 
-/// Whether any book has exactly the asked title (after `normalize_title`), independent of `limit`. It narrows with the
-/// same title-word filter as `found_books` but without a row cap, so an exact record past the first page is still found.
+/// Whether any book has exactly the asked title (after `normalize_title`), independent of `limit`. It uses the same
+/// filter as `found_books` (so an author or publisher narrows it too) but without a row cap, so an exact record past
+/// the first page is still found.
 fn exact_title_exists(conn: &Connection, search: &Search) -> rusqlite::Result<bool> {
     let Some(asked) = search.title.as_deref() else {
         return Ok(false);
@@ -253,18 +272,7 @@ fn exact_title_exists(conn: &Connection, search: &Search) -> rusqlite::Result<bo
     if wanted.is_empty() {
         return Ok(false);
     }
-    let words = title_words(asked);
-    let mut filters: Vec<String> = Vec::new();
-    let mut args: Vec<String> = Vec::new();
-    for word in &words {
-        filters.push("lower(b.title) LIKE lower(?)".to_owned());
-        args.push(format!("%{word}%"));
-    }
-    let where_clause = if filters.is_empty() {
-        "1".to_owned()
-    } else {
-        filters.join(" AND ")
-    };
+    let (where_clause, args) = where_for(search);
     let sql = format!("SELECT b.title FROM books b WHERE {where_clause}");
     let mut statement = conn.prepare(&sql)?;
     let mut rows = statement.query(params_from_iter(args.iter()))?;
@@ -311,10 +319,10 @@ async fn answer(state: Arc<AppState>, headers: HeaderMap, search: Search) -> Res
         return error(StatusCode::UNAUTHORIZED, "Authentication required");
     };
     let _ = access;
-    if search.title.is_none() && search.author.is_none() {
+    if search.title.is_none() && search.author.is_none() && search.publisher.is_none() {
         return error(
             StatusCode::BAD_REQUEST,
-            "At least one of 'title' or 'author' is required",
+            "At least one of 'title', 'author' or 'publisher' is required",
         );
     }
     let (app_db, metadata) = (state.app_db.clone(), settings.metadata_db());

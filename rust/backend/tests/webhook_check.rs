@@ -67,6 +67,7 @@ fn fixture() -> Fixture {
          INSERT INTO tags VALUES (1, 'Sejarah'), (2, 'Sastra');
          INSERT INTO books_tags_link (book, tag) VALUES (10, 1), (11, 1), (12, 2);
          INSERT INTO publishers VALUES (1, 'Penerbit Satu');
+         INSERT INTO books_publishers_link (book, publisher) VALUES (11, 1);
          INSERT INTO languages VALUES (1, 'ind');
          INSERT INTO books_languages_link (book, lang_code) VALUES (10, 1);
          INSERT INTO authors VALUES (1, 'abc', 'abc', ''), (2, 'Other Person', 'Person, Other', '');
@@ -276,6 +277,72 @@ async fn limit_caps_the_returned_rows_and_bad_values_fall_back_to_the_default() 
         assert_eq!(reply.status, StatusCode::OK, "{query}: {}", reply.body);
         assert_eq!(reply.body, all.body, "{query} should use the default of 10");
     }
+}
+
+/// `publisher` filters like `author` (substring of the publisher name, case-insensitive), works alone, narrows a title
+/// search, and is accepted in a POST body. Only book 11 ("Second") has a publisher in the fixture.
+#[tokio::test]
+async fn a_publisher_filters_alone_and_together_with_a_title() {
+    let f = fixture();
+    let hermes = login(&f, "hermes").await;
+    let ids = |body: &str| -> Vec<i64> {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        value["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["book_id"].as_i64().unwrap())
+            .collect()
+    };
+
+    let alone = call(
+        &f,
+        "GET",
+        "/api/webhook/check?publisher=penerbit",
+        Some(&hermes),
+        None,
+    )
+    .await;
+    assert_eq!(alone.status, StatusCode::OK, "{}", alone.body);
+    assert_eq!(ids(&alone.body), vec![11]);
+
+    // Same title word, different publisher: the title alone finds book 11, the wrong publisher removes it.
+    let right = call(
+        &f,
+        "GET",
+        "/api/webhook/check?title=Second&publisher=Satu",
+        Some(&hermes),
+        None,
+    )
+    .await;
+    assert_eq!(ids(&right.body), vec![11]);
+    let wrong = call(
+        &f,
+        "GET",
+        "/api/webhook/check?title=Second&publisher=Nobody",
+        Some(&hermes),
+        None,
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::OK, "{}", wrong.body);
+    assert!(ids(&wrong.body).is_empty());
+    let wrong: serde_json::Value = serde_json::from_str(&wrong.body).unwrap();
+    assert_eq!(wrong["found"], false);
+    assert_eq!(
+        wrong["exact_match"], false,
+        "an exact title under another publisher is not an exact match for this publisher"
+    );
+
+    let posted = call(
+        &f,
+        "POST",
+        "/api/webhook/check",
+        Some(&hermes),
+        Some(r#"{"publisher":"Penerbit Satu"}"#.into()),
+    )
+    .await;
+    assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+    assert_eq!(ids(&posted.body), vec![11]);
 }
 
 /// An exact title is reported even when `limit` cuts its row from the returned list: `exact_match` comes from a query
