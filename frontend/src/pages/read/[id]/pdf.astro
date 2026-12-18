@@ -1155,10 +1155,14 @@ const pdfDownloadUrl = viewer.pdf_url;
           loadBar.parentElement.hidden = value >= 100;
         };
         // The viewer keeps the download percentage on its loading bar; it emits no window event for it, so poll that value.
+        // pdf.js stops its loading bar short of 100 once the document is open, so the strip is hidden on that signal instead.
         const watchProgress = setInterval(() => {
-          const percent = app()?.loadingBar?.percent ?? 0;
-          showProgress(percent);
-          if (percent >= 100 || app()?.pdfDocument) clearInterval(watchProgress);
+          if (app()?.pdfDocument) {
+            clearInterval(watchProgress);
+            showProgress(100);
+            return;
+          }
+          showProgress(app()?.loadingBar?.percent ?? 0);
         }, 150);
         window.addEventListener('documentloaded', () => { clearInterval(watchProgress); showProgress(100); });
         // pagesinit can fire before this listener exists; read the state the viewer already has.
