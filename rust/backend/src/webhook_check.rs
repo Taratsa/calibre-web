@@ -261,28 +261,29 @@ fn found_books(
     Ok((ids, partial))
 }
 
-/// Whether any book has exactly the asked title (after `normalize_title`), independent of `limit`. It uses the same
-/// filter as `found_books` (so an author or publisher narrows it too) but without a row cap, so an exact record past
-/// the first page is still found.
-fn exact_title_exists(conn: &Connection, search: &Search) -> rusqlite::Result<bool> {
+/// Matching title rows are always included, even when their IDs fall beyond the capped fuzzy listing. This is the
+/// duplicate guard's source of truth; a result cap must not hide an existing exact title.
+fn exact_title_ids(conn: &Connection, search: &Search) -> rusqlite::Result<Vec<i64>> {
     let Some(asked) = search.title.as_deref() else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let wanted = normalize_title(asked);
     if wanted.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let (where_clause, args) = where_for(search);
-    let sql = format!("SELECT b.title FROM books b WHERE {where_clause}");
+    let sql = format!("SELECT b.id, b.title FROM books b WHERE {where_clause} ORDER BY b.id");
     let mut statement = conn.prepare(&sql)?;
     let mut rows = statement.query(params_from_iter(args.iter()))?;
+    let mut ids = Vec::new();
     while let Some(row) = rows.next()? {
-        let title: String = row.get(0)?;
+        let id: i64 = row.get(0)?;
+        let title: String = row.get(1)?;
         if normalize_title(&title) == wanted {
-            return Ok(true);
+            ids.push(id);
         }
     }
-    Ok(false)
+    Ok(ids)
 }
 
 fn names_for(conn: &Connection, sql: &str, id: i64) -> rusqlite::Result<Vec<String>> {
@@ -329,8 +330,14 @@ async fn answer(state: Arc<AppState>, headers: HeaderMap, search: Search) -> Res
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<Value> {
         let conn = settings::open_read_only(&metadata)?;
         let limit = search.limit.unwrap_or(LIMIT);
-        let (ids, partial) = found_books(&conn, &search, limit)?;
-        let exact_match = exact_title_exists(&conn, &search)?;
+        let (listed_ids, partial) = found_books(&conn, &search, limit)?;
+        let exact_ids = exact_title_ids(&conn, &search)?;
+        let exact_set: BTreeSet<i64> = exact_ids.iter().copied().collect();
+        let exact_match = !exact_ids.is_empty();
+        // Exact titles are the duplicate guard; prepend all of them regardless of their book ID, then append this
+        // request's capped fuzzy results without duplicates.
+        let mut ids = exact_ids;
+        ids.extend(listed_ids.into_iter().filter(|id| !exact_set.contains(id)));
         let duplicates = duplicate_ids(&conn, &ids)?;
         let wanted = search.formats.clone();
         let mut results = Vec::new();

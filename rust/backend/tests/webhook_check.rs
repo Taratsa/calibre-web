@@ -365,6 +365,46 @@ async fn exact_match_is_not_hidden_by_a_small_limit() {
     assert_eq!(body["exact_match"], true);
 }
 
+/// The exact title must be returned even when more than `MAX_LIMIT` earlier-ID fuzzy matches fill the capped listing.
+/// This models book 35829, "1 Mei": a duplicate guard must see it in `results`, not only in a separate boolean.
+#[tokio::test]
+async fn exact_title_is_returned_ahead_of_capped_fuzzy_matches() {
+    let f = fixture();
+    let connection = Connection::open(&f.metadata).unwrap();
+    for id in 13..113 {
+        connection
+            .execute(
+                "INSERT INTO books (id, title, author_sort, last_modified, path, timestamp) VALUES (?1, ?2, '', '', '', '')",
+                (id, format!("1 Mei unrelated {id}")),
+            )
+            .unwrap();
+    }
+    connection
+        .execute(
+            "INSERT INTO books (id, title, author_sort, last_modified, path, timestamp) VALUES (35829, '1 Mei', '', '', '', '')",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let hermes = login(&f, "hermes").await;
+    let reply = call(
+        &f,
+        "GET",
+        "/api/webhook/check?title=1%20Mei&limit=100",
+        Some(&hermes),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 101, "100 fuzzy rows plus one exact title");
+    assert_eq!(results[0]["book_id"], 35829, "exact title is prepended");
+    assert_eq!(results[0]["exact_match"], true);
+    assert_eq!(body["exact_match"], true);
+}
+
 #[tokio::test]
 async fn a_title_search_answers_flasks_document() {
     let f = fixture();
