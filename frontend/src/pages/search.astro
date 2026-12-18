@@ -16,8 +16,9 @@ import {
 import { FulltextUnavailable, fulltextConfigured, searchFulltext, type FulltextHit } from '~/utils/fulltext';
 import { highlight, where } from '~/utils/fulltext-snippet';
 import { authorPath } from '~/utils/author-url';
-import { bookPath } from '~/utils/book-url';
-import Cover from '~/components/Cover.astro';
+ import { bookPath } from '~/utils/book-url';
+ import { publishedDate } from '~/utils/pubdate';
+ import Cover from '~/components/Cover.astro';
 
 // Old Calibre-Web links, bots and OpenSearch descriptions send ?query=; this page reads ?q=.
 if (Astro.url.searchParams.has('query') && !Astro.url.searchParams.has('q')) {
@@ -223,8 +224,8 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
     )}
 
     {shown.length > 0 && (
-      <div id="search-results" class="search-results">
-        <BookGrid books={shown} />
+       <div id="search-results" class="search-results">
+        <BookGrid books={shown} showPublished />
       </div>
     )}
 
@@ -256,6 +257,12 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
                 )}
                 <p class="search-passage__snippet" set:html={highlight(hit.snippet)} />
                 <p class="search-passage__meta">
+                  {publishedDate(book) && (
+                    <>
+                      <span>Terbit <time datetime={publishedDate(book)!.iso}>{publishedDate(book)!.label}</time></span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
                   <span>{where(hit.progress)}</span>
                   <span aria-hidden="true">·</span>
                   <a href={`/read/${book.id}/ocr/${hit.format}/`}>Baca teks ({hit.format.toUpperCase()})</a>

@@ -1,92 +1,132 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
+import EntityKindNav from '~/components/EntityKindNav.astro';
 import { getEntityIndex, getEntityNames } from '~/data';
-import { ENTITY_KIND_LABELS, ENTITY_KIND_ORDER, kindCategory } from '~/utils/entities';
+import { ENTITY_KIND_HINTS, ENTITY_KIND_LABELS, ENTITY_KIND_ORDER, filterNames, kindCategory } from '~/utils/entities';
 
 // Directory of every entity the library has a page for: six sections, the most mentioned names first, each linking to
-// its own page (/entitas/<jenis>/<slug>/) and to the full list of that kind (/entitas/<jenis>/).
+// its own page (/entitas/<jenis>/<slug>/) and to the full list of that kind (/entitas/<jenis>/). A `?q=` narrows every
+// section to the names containing those words.
 const index = getEntityIndex();
 const number = new Intl.NumberFormat('id-ID');
 const PREVIEW = 20;
+const q = (Astro.url.searchParams.get('q') ?? '').trim().slice(0, 100);
 const sections = ENTITY_KIND_ORDER.map((kind) => {
   const all = getEntityNames(kindCategory(kind) ?? kind);
+  const found = filterNames(all, q);
+  const rows = found.slice(0, PREVIEW);
   return {
     kind,
     label: ENTITY_KIND_LABELS[kind] ?? kind,
+    hint: ENTITY_KIND_HINTS[kind],
     total: all.length,
-    rows: all.slice(0, PREVIEW),
+    found: found.length,
     // The twenty most mentioned years, shown in chronological order rather than by mentions.
-    years:
-      kind === 'tahun'
-        ? [...all.slice(0, PREVIEW)].sort((a, b) => Number(a.name) - Number(b.name))
-        : null,
+    rows: kind === 'tahun' && !q ? [...rows].sort((a, b) => Number(a.name) - Number(b.name)) : rows,
   };
 }).filter((section) => section.total > 0);
+const visible = q ? sections.filter((section) => section.found > 0) : sections;
+const totalFound = sections.reduce((sum, section) => sum + section.found, 0);
 const sourced = index.books;
 ---
 
 <BaseLayout
-  title="Entitas"
+  title={q ? `Cari entitas: ${q}` : 'Entitas'}
   description="Tokoh, organisasi, tempat, peristiwa dan hukum yang disebut dalam buku-buku Pustaka Taratsa."
+  noindex={Boolean(q)}
 >
   <h1>Entitas</h1>
   <p class="entitas-note">
     Nama yang dikenali model dalam seluruh teks {number.format(sourced)} buku yang sudah diproses. Klik nama untuk
     melihat buku-buku yang menyebutnya. <strong>Sebutan</strong> adalah jumlah kemunculan di seluruh teks buku-buku itu.
+    Pengenalan nama dari teks hasil OCR tidak sempurna.
+    <a href="/data/metodologi/#entitas">Cara kerjanya</a>.
   </p>
+
+  <form class="entitas-search" action="/entitas/" method="get" role="search">
+    <label for="entitas-q">Cari nama</label>
+    <div class="entitas-search__row">
+      <input id="entitas-q" type="search" name="q" value={q} placeholder="Misalnya: Hatta, Batavia, Proklamasi" autocomplete="off" spellcheck="false" maxlength="100" />
+      <button type="submit">Cari</button>
+      {q && <a class="entitas-search__reset" href="/entitas/">Hapus</a>}
+    </div>
+  </form>
+
+  <EntityKindNav q={q} />
 
   {sections.length === 0 ? (
     <p>Belum ada data entitas.</p>
+  ) : q && totalFound === 0 ? (
+    <div class="entitas-empty" role="status">
+      <p>Tidak ada nama yang memuat "<strong>{q}</strong>".</p>
+      <p>Periksa ejaan atau coba satu kata saja. Ejaan lama seperti "Soekarno" dan "Sukarno" tercatat sebagai nama terpisah.</p>
+      <p><a href={`/search/text/?q=${encodeURIComponent(q)}`}>Cari "{q}" di dalam teks buku</a></p>
+    </div>
   ) : (
-    sections.map((section) => {
-      const rows = section.years ?? section.rows;
-      return (
+    <>
+      {q && (
+        <p class="entitas-status" role="status">
+          {number.format(totalFound)} nama memuat "<strong>{q}</strong>" di {number.format(visible.length)} jenis.
+        </p>
+      )}
+      {visible.map((section) => (
         <section class="entitas-section" aria-labelledby={`entitas-${section.kind}`}>
           <div class="entitas-head">
             <h2 id={`entitas-${section.kind}`}>{section.label}</h2>
-            <a href={`/entitas/${section.kind}/`}>Semua {number.format(section.total)} →</a>
+            <a href={`/entitas/${section.kind}/${q ? `?q=${encodeURIComponent(q)}` : ''}`}>
+              {q ? `Semua ${number.format(section.found)} hasil` : `Semua ${number.format(section.total)}`} →
+            </a>
           </div>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{section.kind === 'tahun' ? 'Tahun' : 'Nama'}</th>
-                <th scope="col" class="num">Sebutan</th>
-                <th scope="col" class="num">Buku</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
+          {!q && <p class="entitas-hint">{section.hint}</p>}
+          <div class="entitas-table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <th scope="row"><a href={`/entitas/${section.kind}/${row.slug}/`}>{row.name}</a></th>
-                  <td class="num">{number.format(row.mentions)}</td>
-                  <td class="num">{number.format(row.books)}</td>
+                  <th scope="col">{section.kind === 'tahun' ? 'Tahun' : 'Nama'}</th>
+                  <th scope="col" class="num">Sebutan</th>
+                  <th scope="col" class="num">Buku</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {section.rows.map((row) => (
+                  <tr>
+                    <th scope="row"><a href={`/entitas/${section.kind}/${row.slug}/`}>{row.name}</a></th>
+                    <td class="num">{number.format(row.mentions)}</td>
+                    <td class="num">{number.format(row.books)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
-      );
-    })
+      ))}
+    </>
   )}
 </BaseLayout>
 
 <style>
-  .entitas-note { max-width: 46rem; margin: 0 0 1.5rem; color: var(--muted-strong); font-size: 0.9rem; }
+  .entitas-note { max-width: 46rem; margin: 0 0 1.25rem; color: var(--muted-strong); font-size: 0.9rem; }
+  .entitas-search { margin: 0 0 1rem; max-width: 36rem; }
+  .entitas-search label { display: block; margin-bottom: 0.3rem; font-size: 0.85rem; font-weight: 600; }
+  .entitas-search__row { display: flex; gap: 0.5rem; align-items: center; }
+  .entitas-search input { flex: 1; min-width: 0; min-height: 44px; padding: 0.55rem 0.8rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--fg); font: inherit; font-size: 1rem; }
+  .entitas-search input:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .entitas-search button { min-height: 44px; padding: 0.5rem 1.2rem; border: 0; border-radius: 4px; background: var(--fg); color: var(--inverse-fg); font: inherit; font-size: 0.9rem; cursor: pointer; }
+  .entitas-search button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .entitas-search__reset { display: inline-flex; align-items: center; min-height: 44px; padding: 0 0.4rem; color: var(--muted-strong); font-size: 0.85rem; }
+  .entitas-status { margin: 0 0 1rem; color: var(--muted-strong); font-size: 0.9rem; }
+  .entitas-empty { max-width: 46rem; color: var(--muted-strong); font-size: 0.9rem; }
   .entitas-section { margin-bottom: 2rem; }
-  .entitas-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 1rem;
-    margin-bottom: 0.5rem;
-    padding-bottom: 0.4rem;
-    border-bottom: 1px solid var(--border-subtle);
-  }
+  .entitas-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 0.25rem; padding-bottom: 0.4rem; border-bottom: 1px solid var(--border-subtle); }
   .entitas-head h2 { margin: 0; font-size: 1.05rem; }
-  .entitas-head a { font-size: 0.85rem; color: var(--muted-strong); }
+  .entitas-head a { display: inline-flex; align-items: center; min-height: 32px; font-size: 0.85rem; color: var(--muted-strong); }
+  .entitas-hint { margin: 0 0 0.5rem; font-size: 0.8rem; color: var(--muted); }
+  .entitas-table-wrap { overflow-x: auto; }
   .entitas-section table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
   .entitas-section th,
   .entitas-section td { padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--border-subtle); text-align: left; }
+  .entitas-section tbody th { font-weight: 400; overflow-wrap: anywhere; }
+  .entitas-section tbody th a { display: inline-flex; align-items: center; min-height: 32px; }
   .entitas-section thead th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-soft); }
   .entitas-section .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 </style>

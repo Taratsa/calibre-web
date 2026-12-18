@@ -1,8 +1,9 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import EntityPager from '~/components/EntityPager.astro';
 import { getAllBooks, getEntityPage, getEntityRelated } from '~/data';
-import { kindCategory, entityHref } from '~/utils/entities';
+import { ENTITY_KIND_LABELS, entityHref, kindCategory, kindPath, textSearchHref } from '~/utils/entities';
 import { reliablePubdate } from '~/utils/pubdate';
 
 // One name's page under /entitas/<kind>/<slug>/: exactly the books whose text the model found the name in,
@@ -10,7 +11,7 @@ import { reliablePubdate } from '~/utils/pubdate';
 const { kind, slug } = Astro.params;
 const category = kind ? kindCategory(kind) : null;
 const entry = category && slug ? getEntityPage(category, slug) : null;
-if (!category || !entry) return new Response(null, { status: 404 });
+if (!kind || !category || !entry) return new Response(null, { status: 404 });
 
 const PER_PAGE = 48;
 const pageParam = Number(Astro.url.searchParams.get('page') ?? '1');
@@ -34,76 +35,110 @@ for (const [id] of entry.books) {
   datedCount++;
 }
 const decades = [...decadeCounts].sort(([a], [b]) => a - b);
+const decadeMax = Math.max(1, ...decadeCounts.values());
 
-const label = { tokoh: 'Tokoh', organisasi: 'Organisasi', tempat: 'Tempat', peristiwa: 'Peristiwa', hukum: 'Hukum dan peraturan', tahun: 'Tahun' }[kind ?? ''] ?? 'Entitas';
-const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/${slug}/` : `/entitas/${kind}/${slug}/?page=${n}`);
+const label = ENTITY_KIND_LABELS[kind] ?? 'Entitas';
+const base = `/entitas/${kind}/${slug}/`;
+const hrefFor = (n: number) => (n === 1 ? base : `${base}?page=${n}`);
+const perBook = entry.books.length > 0 ? entry.mentions / entry.books.length : 0;
+const firstShown = (page - 1) * PER_PAGE + 1;
+const lastShown = Math.min(page * PER_PAGE, entry.books.length);
+const sameKindRelated = related.filter(([cat]) => cat === category);
+const otherRelated = related.filter(([cat]) => cat !== category);
 ---
 
 <BaseLayout
-  title={`${entry.name} — ${label}`}
+  title={`${entry.name} — ${label}${page > 1 ? ` (halaman ${page})` : ''}`}
   description={`Buku di Pustaka Taratsa yang menyebut ${entry.name}: ${number.format(entry.books.length)} buku.`}
   noindex
 >
-  <p class="entity-kicker"><a href="/#home-entitas">{label}</a></p>
+  <nav class="entity-crumbs" aria-label="Jejak halaman">
+    <a href="/entitas/">Entitas</a> <span aria-hidden="true">›</span>
+    <a href={`/entitas/${kind}/`}>{label}</a> <span aria-hidden="true">›</span>
+    <span aria-current="page">{entry.name}</span>
+  </nav>
   <h1 class="entity-name">{entry.name}</h1>
+
+  <dl class="entity-stats">
+    <div><dt>Buku</dt><dd>{number.format(entry.books.length)}</dd></div>
+    <div><dt>Sebutan</dt><dd>{number.format(entry.mentions)}</dd></div>
+    <div><dt>Rata-rata per buku</dt><dd>{number.format(Math.round(perBook))}</dd></div>
+  </dl>
   <p class="entity-note">
-    Model mengenali nama ini di <strong>{number.format(entry.books.length)} buku</strong>, dengan
-    {number.format(entry.mentions)} sebutan di seluruh teksnya. Hanya buku yang sudah diproses yang tercantum, dan
-    hasil OCR yang kurang baik dapat membuat nama terlewat atau keliru.
+    Model mengenali nama ini di seluruh teks buku yang sudah diproses. Hasil OCR yang kurang baik dapat membuat nama
+    terlewat atau keliru, dan ejaan lama tercatat sebagai nama terpisah.
+    <a href="/data/metodologi/#entitas">Cara kerjanya</a>.
   </p>
+  <p class="entity-actions"><a href={textSearchHref(entry.name)}>Cari "{entry.name}" di dalam teks buku →</a></p>
 
   {related.length > 0 && (
     <section class="entity-context" aria-labelledby="related-names">
       <h2 id="related-names">Berkaitan dengan</h2>
       <p class="entity-note">Nama yang ditemukan dalam buku yang sama; bukan bukti hubungan langsung antartokoh atau peristiwa.</p>
-      <ul>{related.map(([cat, relatedSlug, name, shared]) => (
-        <li><a href={entityHref(cat, relatedSlug)!}>{name}</a> · {number.format(shared)} buku bersama</li>
-      ))}</ul>
+      <ul class="entity-related">
+        {[...sameKindRelated, ...otherRelated].map(([cat, relatedSlug, name, shared]) => (
+          <li>
+            <a href={entityHref(cat, relatedSlug)!}>{name}</a>
+            <span class="entity-related__meta">{ENTITY_KIND_LABELS[kindPath(cat)] ?? ''} · {number.format(shared)} buku bersama</span>
+          </li>
+        ))}
+      </ul>
     </section>
   )}
   {datedCount > 0 && (
     <section class="entity-context" aria-labelledby="entity-decades">
       <h2 id="entity-decades">Menurut dekade terbit</h2>
       <p class="entity-note">Hanya buku bertanggal andal: {number.format(datedCount)} dari {number.format(entry.books.length)} buku. <a href="/data/metodologi/#tanggal">Cara memilih tanggal</a>.</p>
-      <table>
-        <thead><tr><th scope="col">Dekade</th><th scope="col">Buku</th></tr></thead>
-        <tbody>{decades.map(([decade, count]) => <tr><th scope="row">{decade === 1800 ? 'Sebelum 1900' : `${decade}–${decade + 9}`}</th><td>{number.format(count)}</td></tr>)}</tbody>
-      </table>
+      <ul class="entity-decades">
+        {decades.map(([decade, count]) => (
+          <li>
+            <span class="entity-decades__label">{decade === 1800 ? 'Sebelum 1900' : `${decade}–${decade + 9}`}</span>
+            <span class="entity-decades__bar" aria-hidden="true"><span style={`width:${(count / decadeMax) * 100}%`}></span></span>
+            <span class="entity-decades__count">{number.format(count)} buku</span>
+          </li>
+        ))}
+      </ul>
     </section>
   )}
 
+  <h2 class="entity-books-title" id="entity-books">Buku yang menyebut {entry.name}</h2>
+  {books.length > 0 && (
+    <p class="entity-note" role="status">Menampilkan {number.format(firstShown)}–{number.format(lastShown)} dari {number.format(entry.books.length)} buku, yang paling sering menyebutnya lebih dulu.</p>
+  )}
   {books.length === 0 ? (
     <p>Buku untuk nama ini tidak ada di katalog saat ini.</p>
   ) : (
-    <BookGrid books={books} level={2} />
+    <BookGrid books={books} level={3} />
   )}
 
-  {totalPages > 1 && (
-    <nav class="entity-pager" aria-label="Halaman">
-      {page > 1 ? <a href={hrefFor(page - 1)} rel="prev">← Sebelumnya</a> : <span aria-disabled="true">← Sebelumnya</span>}
-      <span>Halaman {page} dari {totalPages}</span>
-      {page < totalPages ? <a href={hrefFor(page + 1)} rel="next">Berikutnya →</a> : <span aria-disabled="true">Berikutnya →</span>}
-    </nav>
-  )}
+  <EntityPager page={page} totalPages={totalPages} href={hrefFor} label="Halaman buku" />
 </BaseLayout>
 
 <style>
-  .entity-context { margin-bottom: 2rem; }
-  .entity-context table { width: 100%; border-collapse: collapse; }
-  .entity-context th, .entity-context td { padding: 0.5rem; text-align: left; border-bottom: 1px solid var(--border-subtle); }
-  .entity-context td { font-variant-numeric: tabular-nums; }
-  .entity-kicker { margin: 0; font-size: 0.85rem; }
-  .entity-kicker a { color: var(--muted-strong); }
-  .entity-name { margin: 0.25rem 0 0.5rem; }
+  .entity-crumbs { margin: 0; font-size: 0.85rem; color: var(--muted-strong); }
+  .entity-crumbs a { display: inline-flex; align-items: center; min-height: 28px; color: var(--muted-strong); }
+  .entity-actions { margin: 0 0 1.5rem; }
+  .entity-actions a { display: inline-flex; align-items: center; min-height: 40px; color: var(--fg); font-size: 0.9rem; }
+  .entity-name { margin: 0.25rem 0 0.75rem; overflow-wrap: anywhere; }
   .entity-note { max-width: 46rem; margin: 0 0 1.25rem; color: var(--muted-strong); font-size: 0.9rem; }
-  .entity-pager {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    margin-top: 1.5rem;
-    font-size: 0.9rem;
+  .entity-stats { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0 0 1rem; }
+  .entity-stats div { min-width: 0; }
+  .entity-stats dt { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-soft); }
+  .entity-stats dd { margin: 0; font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .entity-context { margin-bottom: 2rem; }
+  .entity-context h2,
+  .entity-books-title { margin: 0 0 0.4rem; font-size: 1.05rem; }
+  .entity-related { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+  .entity-related li { display: flex; flex-direction: column; gap: 0.1rem; min-width: 10rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border-subtle); border-radius: 4px; }
+  .entity-related a { display: inline-flex; align-items: center; min-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+  .entity-related__meta { font-size: 0.75rem; color: var(--muted); }
+  .entity-decades { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; max-width: 40rem; }
+  .entity-decades li { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr) 6rem; align-items: center; gap: 0.75rem; font-size: 0.85rem; }
+  .entity-decades__bar { display: block; height: 0.7rem; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+  .entity-decades__bar span { display: block; height: 100%; background: var(--fg); opacity: 0.6; }
+  .entity-decades__count { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted-strong); }
+  @media (max-width: 479px) {
+    .entity-decades li { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem; gap: 0.5rem; }
+    .entity-related li { min-width: 0; flex: 1 1 100%; }
   }
-  .entity-pager span[aria-disabled='true'] { color: var(--muted-soft); }
 </style>

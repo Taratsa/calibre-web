@@ -1,0 +1,83 @@
+---
+import { getEntityNames } from "~/data";
+import { ENTITY_KIND_LABELS, ENTITY_KIND_ORDER, kindCategory } from "~/utils/entities";
+
+export interface Props {
+  /** The kind being viewed (`tokoh`), or none on the directory page. */
+  active?: string;
+  /** Carry a search across kinds. */
+  q?: string;
+}
+
+const { active, q = "" } = Astro.props;
+const number = new Intl.NumberFormat("id-ID");
+const suffix = q ? `?q=${encodeURIComponent(q)}` : "";
+const kinds = ENTITY_KIND_ORDER.map((kind) => ({
+  kind,
+  label: ENTITY_KIND_LABELS[kind],
+  total: getEntityNames(kindCategory(kind) ?? kind).length,
+})).filter((entry) => entry.total > 0);
+---
+
+<nav class="kind-nav" aria-label="Jenis entitas">
+  <ul>
+    <li>
+      <a href={`/entitas/${suffix}`} aria-current={active ? undefined : "page"}>
+        Semua
+      </a>
+    </li>
+    {kinds.map((entry) => (
+      <li>
+        <a
+          href={`/entitas/${entry.kind}/${suffix}`}
+          aria-current={active === entry.kind ? "page" : undefined}
+        >
+          {entry.label} <span class="kind-nav__count">{number.format(entry.total)}</span>
+        </a>
+      </li>
+    ))}
+  </ul>
+</nav>
+
+<style>
+  .kind-nav {
+    margin: 0 0 1.25rem;
+  }
+  .kind-nav ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .kind-nav a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 36px;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--fg);
+    font-size: 0.85rem;
+    text-decoration: none;
+  }
+  .kind-nav a:hover {
+    background: var(--surface-3);
+  }
+  .kind-nav a:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .kind-nav a[aria-current="page"] {
+    background: var(--inverse-bg);
+    border-color: var(--inverse-bg);
+    color: var(--inverse-fg);
+  }
+  .kind-nav__count {
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.75;
+  }
+</style>

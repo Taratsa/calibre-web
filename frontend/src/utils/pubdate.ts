@@ -18,3 +18,31 @@ export function reliablePubdate(book: PubdateSource): string | null {
   if (Number.isNaN(imported)) return pubdate;
   return imported - published <= PLACEHOLDER_WINDOW_DAYS * DAY_MS ? null : pubdate;
 }
+
+export interface PublishedDate {
+  iso: string;
+  label: string;
+}
+
+const publishedFormatter = new Intl.DateTimeFormat('id-ID', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
+/** Format a date string for display; null for an empty or unparseable value. */
+export function formatDateLabel(value: string | null | undefined): PublishedDate | null {
+  if (!value) return null;
+  const iso = value.slice(0, 10);
+  if (/^\d{4}$/.test(iso)) return { iso, label: iso };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const time = Date.parse(`${iso}T00:00:00Z`);
+  if (Number.isNaN(time)) return null;
+  return { iso, label: publishedFormatter.format(new Date(time)) };
+}
+
+/** A reliable publication date, ready for display on a search result or card. */
+export function publishedDate(book: PubdateSource): PublishedDate | null {
+  return formatDateLabel(reliablePubdate(book));
+}

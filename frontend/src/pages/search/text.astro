@@ -10,7 +10,8 @@ import { videos } from '~/data/videos';
 import { formatTimestamp } from '~/data/video-transcripts';
 import { authorPath } from '~/utils/author-url';
 import { bookPath } from '~/utils/book-url';
-import { highlight, where } from '~/utils/fulltext-snippet';
+ import { highlight, where } from '~/utils/fulltext-snippet';
+ import { formatDateLabel, publishedDate } from '~/utils/pubdate';
 import {
   FulltextUnavailable,
   MAX_PAGES,
@@ -198,7 +199,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
         {results.length > 0 ? (
           <ol class="ft-results" id="ft-results">
             {results.map(({ hit, book }) => (
-              <li class="ft-result">
+               <li class="ft-result">
                 <a class="ft-result__cover" href={`${bookPath(book)}/`} tabindex="-1" aria-hidden="true">
                   <Cover image={book.cover_url.replace(/\?.*$/, '')} alt="" width={72} height={108} loading="lazy" />
                 </a>
@@ -213,6 +214,12 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
                   )}
                   <p class="ft-result__snippet" set:html={highlight(hit.snippet)} />
                   <p class="ft-result__meta">
+                    {publishedDate(book) && (
+                      <>
+                        <span>Terbit <time datetime={publishedDate(book)!.iso}>{publishedDate(book)!.label}</time></span>
+                        <span aria-hidden="true">·</span>
+                      </>
+                    )}
                     <span>{where(hit.progress)}</span>
                     <span aria-hidden="true">·</span>
                     <a href={`/read/${book.id}/ocr/${hit.format}/`}>Baca teks ({hit.format.toUpperCase()})</a>
@@ -259,6 +266,12 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
                   <h3 class="ft-result__title"><a href={`/video/${encodeURIComponent(video.id)}/`}>{video.providerTitle}</a></h3>
                   <p class="ft-result__snippet" set:html={highlight(hit.snippet)} />
                   <p class="ft-result__meta">
+                    {formatDateLabel(video.date) && (
+                      <>
+                        <span>Tayang <time datetime={formatDateLabel(video.date)!.iso}>{formatDateLabel(video.date)!.label}</time></span>
+                        <span aria-hidden="true">·</span>
+                      </>
+                    )}
                     {hit.kind === 'title'
                       ? <span>Judul video cocok</span>
                       : <><span>Subtitel · <a href={watchAt(video, hit.timestamp)} target="_blank" rel="noopener noreferrer">{formatTimestamp(hit.timestamp)}</a></span></>}

@@ -1,84 +1,144 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
+import EntityKindNav from '~/components/EntityKindNav.astro';
+import EntityPager from '~/components/EntityPager.astro';
 import { getEntityNames } from '~/data';
-import { ENTITY_KIND_LABELS, kindCategory } from '~/utils/entities';
+import {
+  ENTITY_KIND_HINTS,
+  ENTITY_KIND_LABELS,
+  NAME_SORT_LABELS,
+  filterNames,
+  kindCategory,
+  resolveSort,
+  sortNames,
+  sortsFor,
+} from '~/utils/entities';
 
-// Full, paginated list of one kind: every name with a page under /entitas/<jenis>/<slug>/, most mentioned first.
-// Years are listed chronologically; the other kinds by mentions (the order the seed ranks them in).
+// Full, paginated list of one kind: every name with a page under /entitas/<jenis>/<slug>/. `?q=` narrows it to names
+// containing those words, `?urut=` orders it (mentions, books, name; years default to chronological), `?page=` pages it.
 const { kind } = Astro.params;
 const category = kind ? kindCategory(kind) : null;
 if (!kind || !category || !ENTITY_KIND_LABELS[kind]) return new Response(null, { status: 404 });
 
 const all = getEntityNames(category);
 if (all.length === 0) return new Response(null, { status: 404 });
-const rows = kind === 'tahun' ? [...all].sort((a, b) => Number(a.name) - Number(b.name)) : all;
 const label = ENTITY_KIND_LABELS[kind];
+const params = Astro.url.searchParams;
+const q = (params.get('q') ?? '').trim().slice(0, 100);
+const sort = resolveSort(kind, params.get('urut'));
+const defaultSort = sortsFor(kind)[0];
+const found = filterNames(all, q);
+const rows = sortNames(found, sort);
 
 const PER_PAGE = 100;
 const totalPages = Math.max(1, Math.ceil(rows.length / PER_PAGE));
-const requested = Number(Astro.url.searchParams.get('page') ?? '1');
+const requested = Number(params.get('page') ?? '1');
 const page = Number.isInteger(requested) && requested >= 1 && requested <= totalPages ? requested : 1;
 const slice = rows.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 const number = new Intl.NumberFormat('id-ID');
-const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/` : `/entitas/${kind}/?page=${n}`);
+const filtered = Boolean(q) || sort !== defaultSort;
+
+// Keep the search and the order in every link; the default order and the first page stay out of the URL.
+const hrefFor = (n: number) => {
+  const next = new URLSearchParams();
+  if (q) next.set('q', q);
+  if (sort !== defaultSort) next.set('urut', sort);
+  if (n > 1) next.set('page', String(n));
+  const query = next.toString();
+  return `/entitas/${kind}/${query ? `?${query}` : ''}`;
+};
+const firstShown = rows.length === 0 ? 0 : (page - 1) * PER_PAGE + 1;
+const lastShown = Math.min(page * PER_PAGE, rows.length);
 ---
 
 <BaseLayout
-  title={`${label} — Entitas`}
+  title={`${label} — Entitas${page > 1 ? ` (halaman ${page})` : ''}`}
   description={`Daftar ${label.toLowerCase()} yang disebut dalam buku-buku Pustaka Taratsa.`}
+  noindex={filtered || page > 1}
 >
-  <p class="kind-kicker"><a href="/entitas/">Entitas</a> › {label}</p>
+  <nav class="kind-crumbs" aria-label="Jejak halaman"><a href="/entitas/">Entitas</a> <span aria-hidden="true">›</span> <span aria-current="page">{label}</span></nav>
   <h1>{label}</h1>
   <p class="kind-note">
-    {number.format(rows.length)} nama, masing-masing menautkan ke buku-buku yang menyebutnya. Jumlah sebutan adalah
-    kemunculan di seluruh teks buku yang sudah diproses.
+    {ENTITY_KIND_HINTS[kind]} {number.format(all.length)} nama, masing-masing menautkan ke buku-buku yang menyebutnya.
+    Sebutan adalah kemunculan di seluruh teks buku yang sudah diproses.
   </p>
 
-  <table class="kind-table">
-    <thead>
-      <tr>
-        <th scope="col">{kind === 'tahun' ? 'Tahun' : 'Nama'}</th>
-        <th scope="col" class="num">Sebutan</th>
-        <th scope="col" class="num">Buku</th>
-      </tr>
-    </thead>
-    <tbody>
-      {slice.map((row) => (
-        <tr>
-          <th scope="row"><a href={`/entitas/${kind}/${row.slug}/`}>{row.name}</a></th>
-          <td class="num">{number.format(row.mentions)}</td>
-          <td class="num">{number.format(row.books)}</td>
-        </tr>
-      ))}
-    </tbody>
-  </table>
+  <EntityKindNav active={kind} q={q} />
 
-  {totalPages > 1 && (
-    <nav class="kind-pager" aria-label="Halaman">
-      {page > 1 ? <a href={hrefFor(page - 1)} rel="prev">← Sebelumnya</a> : <span aria-disabled="true">← Sebelumnya</span>}
-      <span>Halaman {page} dari {totalPages}</span>
-      {page < totalPages ? <a href={hrefFor(page + 1)} rel="next">Berikutnya →</a> : <span aria-disabled="true">Berikutnya →</span>}
-    </nav>
+  <form class="kind-tools" action={`/entitas/${kind}/`} method="get" role="search">
+    <div class="kind-tools__field">
+      <label for="kind-q">Cari di {label.toLowerCase()}</label>
+      <input id="kind-q" type="search" name="q" value={q} autocomplete="off" spellcheck="false" maxlength="100" />
+    </div>
+    <div class="kind-tools__field">
+      <label for="kind-sort">Urutkan</label>
+      <select id="kind-sort" name="urut">
+        {sortsFor(kind).map((option) => <option value={option} selected={option === sort}>{NAME_SORT_LABELS[option]}</option>)}
+      </select>
+    </div>
+    <button type="submit">Terapkan</button>
+    {filtered && <a class="kind-tools__reset" href={`/entitas/${kind}/`}>Atur ulang</a>}
+  </form>
+
+  <p class="kind-status" id="kind-status" role="status">
+    {rows.length === 0
+      ? <>Tidak ada nama yang memuat "<strong>{q}</strong>".</>
+      : <>Menampilkan {number.format(firstShown)}–{number.format(lastShown)} dari {number.format(rows.length)}{q ? <> nama yang memuat "<strong>{q}</strong>"</> : ' nama'}.</>}
+  </p>
+
+  {rows.length === 0 ? (
+    <p class="kind-empty">
+      Periksa ejaan atau coba satu kata saja. <a href={`/search/text/?q=${encodeURIComponent(q)}`}>Cari "{q}" di dalam teks buku</a>.
+    </p>
+  ) : (
+    <div class="kind-table-wrap">
+      <table class="kind-table">
+        <thead>
+          <tr>
+            <th scope="col">{kind === 'tahun' ? 'Tahun' : 'Nama'}</th>
+            <th scope="col" class="num">Sebutan</th>
+            <th scope="col" class="num">Buku</th>
+          </tr>
+        </thead>
+        <tbody>
+          {slice.map((row) => (
+            <tr>
+              <th scope="row"><a href={`/entitas/${kind}/${row.slug}/`}>{row.name}</a></th>
+              <td class="num">{number.format(row.mentions)}</td>
+              <td class="num">{number.format(row.books)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )}
+
+  <EntityPager page={page} totalPages={totalPages} href={hrefFor} label={`Halaman ${label.toLowerCase()}`} />
 </BaseLayout>
 
 <style>
-  .kind-kicker { margin: 0; font-size: 0.85rem; color: var(--muted-strong); }
-  .kind-kicker a { color: var(--muted-strong); }
+  .kind-crumbs { margin: 0; font-size: 0.85rem; color: var(--muted-strong); }
+  .kind-crumbs a { display: inline-flex; align-items: center; min-height: 28px; color: var(--muted-strong); }
   .kind-note { max-width: 46rem; margin: 0.5rem 0 1.25rem; font-size: 0.9rem; color: var(--muted-strong); }
+  .kind-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; margin: 0 0 1rem; }
+  .kind-tools__field { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+  .kind-tools__field:first-child { flex: 1 1 14rem; max-width: 26rem; }
+  .kind-tools label { font-size: 0.8rem; font-weight: 600; }
+  .kind-tools input,
+  .kind-tools select { min-height: 44px; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--fg); font: inherit; font-size: 0.95rem; }
+  .kind-tools input:focus,
+  .kind-tools select:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .kind-tools button { min-height: 44px; padding: 0.5rem 1.2rem; border: 0; border-radius: 4px; background: var(--fg); color: var(--inverse-fg); font: inherit; font-size: 0.9rem; cursor: pointer; }
+  .kind-tools button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .kind-tools__reset { display: inline-flex; align-items: center; min-height: 44px; padding: 0 0.4rem; font-size: 0.85rem; color: var(--muted-strong); }
+  .kind-status { margin: 0 0 0.75rem; font-size: 0.85rem; color: var(--muted-strong); }
+  .kind-empty { max-width: 46rem; font-size: 0.9rem; color: var(--muted-strong); }
+  .kind-table-wrap { overflow-x: auto; }
   .kind-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
   .kind-table th,
   .kind-table td { padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--border-subtle); text-align: left; }
+  .kind-table tbody th { font-weight: 400; overflow-wrap: anywhere; }
+  .kind-table tbody th a { display: inline-flex; align-items: center; min-height: 32px; }
   .kind-table thead th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-soft); }
   .kind-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .kind-pager {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    margin-top: 1.5rem;
-    font-size: 0.9rem;
-  }
-  .kind-pager span[aria-disabled='true'] { color: var(--muted-soft); }
 </style>
