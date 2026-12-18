@@ -276,7 +276,9 @@ pub fn apply(
     let now = chrono::Utc::now()
         .format("%Y-%m-%d %H:%M:%S%.6f+00:00")
         .to_string();
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     let fail = |e: rusqlite::Error| e.to_string();
     match plan.mode {
         Mode::Rename | Mode::CaseOnly => {

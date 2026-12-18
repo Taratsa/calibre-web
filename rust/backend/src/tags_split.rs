@@ -52,7 +52,9 @@ pub fn parts(name: &str) -> Vec<String> {
 /// Run the split on `conn`. With `apply` false the transaction is rolled back and nothing is written.
 pub fn split(conn: &mut Connection, apply: bool) -> Result<Report, String> {
     let fail = |error: rusqlite::Error| error.to_string();
-    let tx = conn.transaction().map_err(fail)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(fail)?;
     let mut report = Report::default();
 
     let old: Vec<(i64, String)> = {

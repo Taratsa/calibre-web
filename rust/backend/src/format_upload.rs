@@ -383,7 +383,9 @@ fn add_formats(
         }
         let mut conn = authors::open_library(&metadata_db, Some(bookedit::title_regex(app_db)))
             .map_err(|error| error.to_string())?;
-        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
         let (title, path): (String, String) = tx
             .query_row(
                 "SELECT title, path FROM books WHERE id = ?1",

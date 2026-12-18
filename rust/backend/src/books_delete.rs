@@ -157,7 +157,9 @@ pub fn delete_books(
                 continue;
             }
         }
-        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM books WHERE id = ?1", [id])
             .map_err(|error| format!("#{id}: {error}"))?;
         let _ = tx.execute("DELETE FROM metadata_dirtied WHERE book = ?1", [id]);

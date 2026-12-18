@@ -181,7 +181,7 @@ pub fn mark_all_dirty(metadata_db: &std::path::Path) -> rusqlite::Result<usize> 
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(Duration::from_secs(30))?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let added = tx.execute(
         "INSERT OR IGNORE INTO metadata_dirtied (book) SELECT id FROM books ORDER BY id",
         [],

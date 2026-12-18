@@ -236,7 +236,7 @@ pub fn merge_books(cx: &Context, target: i64, sources: &[i64]) -> Result<Merged,
             continue;
         }
         let write = (|| -> rusqlite::Result<()> {
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for (format, size, name) in &additions {
                 tx.execute(
                     "INSERT INTO data (book, format, uncompressed_size, name) VALUES (?1, ?2, ?3, ?4)",

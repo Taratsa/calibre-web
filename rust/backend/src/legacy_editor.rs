@@ -913,7 +913,9 @@ async fn delete_format(
     let outcome = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut conn =
             authors::open_library(&settings.metadata_db(), None).map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         let rows: Vec<(String, String)> = tx
             .prepare("SELECT format, name FROM data WHERE book = ?1")
             .and_then(|mut s| {

@@ -647,7 +647,7 @@ pub fn save_field(
     value: &str,
 ) -> Result<Saved, SaveError> {
     let mut moves = Moves::default();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let outcome = apply_field(&tx, env, book_id, field, value, &mut moves);
     finish_save(tx, moves, book_id, outcome)
 }
@@ -863,7 +863,7 @@ pub fn save_full(
     edit: &FullEdit,
 ) -> Result<Saved, SaveError> {
     let mut moves = Moves::default();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let outcome = apply_full(&tx, env, book_id, edit, &mut moves);
     finish_save(tx, moves, book_id, outcome)
 }

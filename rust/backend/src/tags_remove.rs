@@ -95,7 +95,7 @@ pub fn preview(conn: &Connection, books: &[i64], names: &[String]) -> rusqlite::
 
 /// Remove the named categories from `books` in ONE transaction.
 pub fn remove(conn: &mut Connection, books: &[i64], names: &[String]) -> rusqlite::Result<Removed> {
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let tags = existing(&tx, names)?;
     let mut removed = Removed {
         found: tags.iter().map(|(_, name)| name.clone()).collect(),

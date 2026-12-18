@@ -1587,7 +1587,7 @@ fn replace_library_pdf(
     let update = (|| -> rusqlite::Result<()> {
         let mut conn =
             crate::authors::open_library(metadata_db, Some(crate::bookedit::title_regex(app_db)))?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.execute(
             "UPDATE data SET uncompressed_size = ?2 WHERE book = ?1 AND upper(format) = 'PDF'",
             rusqlite::params![book, size],
