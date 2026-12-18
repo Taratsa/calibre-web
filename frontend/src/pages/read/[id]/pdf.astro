@@ -129,8 +129,8 @@ const pageTitle = `Pembaca PDF | ${title}`;
         opts.set('defaultUrl', pdfUrl);
       });
     </script>
-    <script type="module" src="/static/js/libs/pdf.mjs"></script>
-    <script type="module" src="/static/js/libs/viewer.mjs"></script>
+    <script type="module" crossorigin="anonymous" src="/static/js/libs/pdf.mjs"></script>
+    <script type="module" crossorigin="anonymous" src="/static/js/libs/viewer.mjs"></script>
     <script is:inline define:vars={{ pdfUrl: viewer.pdf_url }}>
       // The controls drive pdf.js through its public viewer API; the built-in toolbar stays hidden but in the DOM.
       const app = () => window.PDFViewerApplication;
