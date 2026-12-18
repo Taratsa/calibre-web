@@ -1,0 +1,165 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { getAllBooks } from '~/data';
+import { bookPath } from '~/utils/book-url';
+import { jsonLdText } from '~/utils/jsonld';
+
+// Sample of recent books with a real cover; the wall shows only these, so the page stays small.
+const WALL_SIZE = 120;
+const tiles = getAllBooks()
+  .filter((b) => b.has_cover)
+  .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
+  .slice(0, WALL_SIZE)
+  .map((b) => ({
+    id: b.id,
+    t: b.title,
+    a: b.authors.map((x) => x.name).join(', '),
+    y: b.pubdate ? b.pubdate.slice(0, 4) : '',
+    p: b.publisher?.name ?? '',
+    tags: b.tags.slice(0, 4),
+    f: b.formats,
+    u: bookPath(b),
+    c: b.cover_url.replace(/\?.*$/, ''),
+  }));
+---
+
+<BaseLayout
+  bare
+  title="Jelajah"
+  description="Jelajahi sampul buku koleksi Pustaka Taratsa di satu dinding. Geser, zoom, dan buka sampul untuk melihat detail buku. Tanpa akses kamera."
+>
+  <div class="jelajah">
+    <h1 class="sr-only">Jelajah sampul koleksi</h1>
+    <p class="jelajah__hint" id="jelajah-hint">Seret untuk menjelajah. Gulir atau cubit untuk memperbesar. Klik sampul untuk membukanya.</p>
+    <div class="jelajah__wall" id="jelajah-wall" aria-describedby="jelajah-hint">
+      <canvas id="jelajah-canvas" aria-hidden="true"></canvas>
+      <ul class="jelajah__list" aria-label="Sampul buku">
+        {tiles.map((t) => (
+          <li><a href={t.u}>{t.t}</a></li>
+        ))}
+      </ul>
+    </div>
+    <div class="jelajah__card" id="jelajah-card" hidden>
+      <button type="button" class="jelajah__close" id="jelajah-close" aria-label="Tutup">×</button>
+      <div class="jelajah__card-body" id="jelajah-card-body"></div>
+    </div>
+  </div>
+  <script id="jelajah-data" type="application/json" set:html={jsonLdText(tiles)} />
+  <script>
+    import '../scripts/jelajah';
+  </script>
+</BaseLayout>
+
+<style>
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .jelajah {
+    position: relative;
+    margin: 0 calc(50% - 50vw);
+    height: calc(100vh - 140px);
+    min-height: 460px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    overflow: hidden;
+    background: #fff;
+  }
+  .jelajah__hint {
+    position: absolute;
+    z-index: 2;
+    left: 16px;
+    top: 12px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.9);
+    padding: 4px 8px;
+    border-radius: 4px;
+    pointer-events: none;
+  }
+  .jelajah__wall {
+    position: absolute;
+    inset: 0;
+  }
+  .jelajah__wall canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .jelajah__wall canvas { cursor: default; }
+  }
+  .jelajah__wall canvas.dragging {
+    cursor: grabbing;
+  }
+  /* Keyboard and screen-reader path: the same books as links, visually hidden. */
+  .jelajah__list {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .jelajah__list a:focus-visible {
+    position: static;
+    width: auto;
+    height: auto;
+    clip: auto;
+  }
+  .jelajah__card {
+    position: absolute;
+    z-index: 3;
+    right: 16px;
+    top: 16px;
+    width: min(340px, calc(100% - 32px));
+    max-height: calc(100% - 32px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    background: #fff;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    padding: 16px 18px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  }
+  .jelajah__card[hidden] {
+    display: none;
+  }
+  .jelajah__close {
+    position: absolute;
+    right: 8px;
+    top: 6px;
+    background: none;
+    border: 0;
+    font-size: 22px;
+    line-height: 1;
+    padding: 4px 8px;
+    cursor: pointer;
+    color: var(--ink, #161514);
+  }
+  .jelajah__close:focus-visible {
+    outline: 2px solid currentColor;
+  }
+  .jelajah__card h2 {
+    margin: 0 28px 6px 0;
+    font-size: 20px;
+  }
+  .jelajah__card p {
+    margin: 0 0 6px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .jelajah__card a {
+    font-size: 14px;
+  }
+</style>

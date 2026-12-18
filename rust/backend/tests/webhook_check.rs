@@ -235,36 +235,67 @@ async fn the_check_needs_a_signed_in_account_and_a_title_or_author() {
     assert!(neither.body.contains("At least one of"));
 }
 
-/// The Flask route never read `limit`: a bot that sends one gets every match. The Rust route must do the same, so the
-/// body is compared byte for byte with and without it, for a valid, zero, non-numeric and repeated value.
+/// `limit` caps the returned rows. A zero, negative or non-numeric value falls back to the default (10), and the
+/// request is never refused for it.
 #[tokio::test]
-async fn a_limit_parameter_is_ignored_like_flask_ignores_it() {
+async fn limit_caps_the_returned_rows_and_bad_values_fall_back_to_the_default() {
     let f = fixture();
     let hermes = login(&f, "hermes").await;
-    let plain = call(
+    let all = call(
         &f,
         "GET",
-        "/api/webhook/check?title=Solo",
+        "/api/webhook/check?author=abc",
         Some(&hermes),
         None,
     )
     .await;
-    assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+    assert_eq!(all.status, StatusCode::OK, "{}", all.body);
+    let total = serde_json::from_str::<serde_json::Value>(&all.body).unwrap()["count"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(total, 2, "the fixture has two books by author abc");
+
+    let one = call(
+        &f,
+        "GET",
+        "/api/webhook/check?author=abc&limit=1",
+        Some(&hermes),
+        None,
+    )
+    .await;
+    let body: serde_json::Value = serde_json::from_str(&one.body).unwrap();
+    assert_eq!(body["count"], 1);
+    assert_eq!(body["results"].as_array().unwrap().len(), 1);
+
     for query in [
-        "/api/webhook/check?title=Solo&limit=1",
-        "/api/webhook/check?limit=0&title=Solo",
-        "/api/webhook/check?title=Solo&limit=abc",
-        "/api/webhook/check?title=Solo&limit=1&limit=500",
+        "/api/webhook/check?limit=0&author=abc",
+        "/api/webhook/check?author=abc&limit=abc",
+        "/api/webhook/check?author=abc&limit=-3",
     ] {
-        let with_limit = call(&f, "GET", query, Some(&hermes), None).await;
-        assert_eq!(
-            with_limit.status,
-            StatusCode::OK,
-            "{query}: {}",
-            with_limit.body
-        );
-        assert_eq!(with_limit.body, plain.body, "{query} changed the answer");
+        let reply = call(&f, "GET", query, Some(&hermes), None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{query}: {}", reply.body);
+        assert_eq!(reply.body, all.body, "{query} should use the default of 10");
     }
+}
+
+/// An exact title is reported even when `limit` cuts its row from the returned list: `exact_match` comes from a query
+/// over every match, not from the page. Book 10 is titled "Solo <b>", so asking for that title is exact.
+#[tokio::test]
+async fn exact_match_is_not_hidden_by_a_small_limit() {
+    let f = fixture();
+    let hermes = login(&f, "hermes").await;
+    let reply = call(
+        &f,
+        "GET",
+        "/api/webhook/check?title=Solo%20%3Cb%3E&limit=1",
+        Some(&hermes),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(body["results"].as_array().unwrap().len(), 1);
+    assert_eq!(body["exact_match"], true);
 }
 
 #[tokio::test]

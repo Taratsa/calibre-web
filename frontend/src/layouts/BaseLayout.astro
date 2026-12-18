@@ -13,9 +13,11 @@ export interface Props {
   ogType?: 'website' | 'book' | 'profile' | 'article';
   /** og:locale; defaults to the site language. */
   locale?: string;
+  /** Full-width page without the sidebar and top bar (the page brings its own chrome). */
+  bare?: boolean;
 }
 
-const { title, description, ogImage, ogImageAlt, canonical, noindex = false, ogType, locale = 'id_ID' } = Astro.props;
+const { title, description, ogImage, ogImageAlt, canonical, noindex = false, ogType, locale = 'id_ID', bare = false } = Astro.props;
 const siteUrl = 'https://pustaka.taratsa.id';
 function cleanPath(pathname: string): string {
   if (pathname === '/' || pathname === '/index.html') return '/';
@@ -233,10 +235,11 @@ const moreNav: NavLink[] = [
     </script>
     <!-- END Formbricks Surveys -->
   </head>
-  <body>
+  <body class:list={[bare && 'bare']}>
     <a href="#main" class="skip-link">Lewati ke konten utama</a>
     <input type="checkbox" id="nav-open" class="nav-check" aria-label="Buka menu navigasi" />
     <div class="app">
+      {!bare && (
       <header class="topbar">
         <a href="/" class="brand" aria-label="Beranda Pustaka Taratsa">
           <img class="logo-light" src="/logo-taratsa.webp" alt="" width="28" height="28" fetchpriority="high" loading="eager" style="height:28px;width:auto;" />
@@ -247,7 +250,9 @@ const moreNav: NavLink[] = [
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </label>
       </header>
+      )}
 
+      {!bare && (
       <aside class="sidebar" id="sidebar" aria-label="Navigasi">
         <a href="/" class="brand" aria-label="Beranda Pustaka Taratsa">
           <img class="logo-light" src="/logo-taratsa.webp" alt="" width="28" height="28" loading="eager" style="height:28px;width:auto;" />
@@ -326,7 +331,8 @@ const moreNav: NavLink[] = [
           </button>
         </div>
       </aside>
-      <label for="nav-open" class="scrim" aria-hidden="true"></label>
+      )}
+      {!bare && <label for="nav-open" class="scrim" aria-hidden="true"></label>}
 
       <div class="content">
         <main class="container" id="main" tabindex="-1">
@@ -342,7 +348,7 @@ const moreNav: NavLink[] = [
             mengenai hak atas karya, hubungi kami di <a href="mailto:redaksi@taratsa.id">redaksi@taratsa.id</a>
           </p>
           <p><a href="/aksesibilitas/" class="footer-link">Pernyataan aksesibilitas</a> · <a href="/kebijakan-preservasi/" class="footer-link">Kebijakan preservasi</a></p>
-          <p><a href="/opds" class="footer-link">OPDS</a> · <a href="/rss.xml" class="footer-link">RSS</a> · <a href="/torrent/" class="footer-link">Torrent</a></p>
+          <p><a href="/opds" class="footer-link">OPDS</a> · <a href="/rss.xml" class="footer-link">RSS</a> · <a href="/torrent/" class="footer-link">Torrent</a> · <a href="/jelajah/" class="footer-link">Jelajah</a></p>
         </footer>
       </div>
     </div>

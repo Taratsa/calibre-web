@@ -318,6 +318,7 @@ img { max-width: 100%; height: auto; display: block; }
   display: flex;
   flex-direction: column;
 }
+.bare .content { margin-left: 0; }
 main.container {
   width: 100%;
   max-width: var(--content-max);

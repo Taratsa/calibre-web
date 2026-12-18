@@ -24,6 +24,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 
 const LIMIT: i64 = 10;
+/// Upper bound for a caller's `limit`, so one request cannot ask for the whole library.
+const MAX_LIMIT: i64 = 100;
 
 /// `api.py`'s `STOPWORDS`, verbatim.
 static STOPWORDS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
@@ -115,6 +117,18 @@ struct Search {
     title: Option<String>,
     author: Option<String>,
     formats: BTreeSet<String>,
+    /// Matches to return; `None` means `LIMIT`. `exact_match` ignores it.
+    limit: Option<i64>,
+}
+
+/// A positive integer `limit`; anything else (zero, negative, non-numeric) falls back to the default.
+fn parse_limit(value: Option<&Value>) -> Option<i64> {
+    let number = match value? {
+        Value::Number(number) => number.as_i64()?,
+        Value::String(text) => text.trim().parse::<i64>().ok()?,
+        _ => return None,
+    };
+    (number > 0).then_some(number.min(MAX_LIMIT))
 }
 
 fn read_input(method: &str, query: &HashMap<String, String>, body: &[u8]) -> Search {
@@ -126,6 +140,7 @@ fn read_input(method: &str, query: &HashMap<String, String>, body: &[u8]) -> Sea
             title: text("title"),
             author: text("author"),
             formats: wanted_formats(map.get("format")),
+            limit: parse_limit(map.get("limit")),
         };
     }
     let formats = query.get("format").map_or_else(BTreeSet::new, |value| {
@@ -135,6 +150,12 @@ fn read_input(method: &str, query: &HashMap<String, String>, body: &[u8]) -> Sea
         title: query.get("title").cloned(),
         author: query.get("author").cloned(),
         formats,
+        limit: parse_limit(
+            query
+                .get("limit")
+                .map(|v| Value::String(v.clone()))
+                .as_ref(),
+        ),
     }
 }
 
@@ -183,7 +204,11 @@ fn duplicate_ids(conn: &Connection, books: &[i64]) -> rusqlite::Result<BTreeSet<
     Ok(ids)
 }
 
-fn found_books(conn: &Connection, search: &Search) -> rusqlite::Result<(Vec<i64>, bool)> {
+fn found_books(
+    conn: &Connection,
+    search: &Search,
+    limit: i64,
+) -> rusqlite::Result<(Vec<i64>, bool)> {
     let words = search.title.as_deref().map(title_words).unwrap_or_default();
     let partial = search.title.is_some() && words.is_empty();
     if search.title.is_none() && search.author.is_none() {
@@ -210,12 +235,46 @@ fn found_books(conn: &Connection, search: &Search) -> rusqlite::Result<(Vec<i64>
     } else {
         filters.join(" AND ")
     };
-    let sql = format!("SELECT b.id FROM books b WHERE {where_clause} ORDER BY b.id LIMIT {LIMIT}");
+    let sql = format!("SELECT b.id FROM books b WHERE {where_clause} ORDER BY b.id LIMIT {limit}");
     let mut statement = conn.prepare(&sql)?;
     let ids = statement
         .query_map(params_from_iter(args.iter()), |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<i64>>>()?;
     Ok((ids, partial))
+}
+
+/// Whether any book has exactly the asked title (after `normalize_title`), independent of `limit`. It narrows with the
+/// same title-word filter as `found_books` but without a row cap, so an exact record past the first page is still found.
+fn exact_title_exists(conn: &Connection, search: &Search) -> rusqlite::Result<bool> {
+    let Some(asked) = search.title.as_deref() else {
+        return Ok(false);
+    };
+    let wanted = normalize_title(asked);
+    if wanted.is_empty() {
+        return Ok(false);
+    }
+    let words = title_words(asked);
+    let mut filters: Vec<String> = Vec::new();
+    let mut args: Vec<String> = Vec::new();
+    for word in &words {
+        filters.push("lower(b.title) LIKE lower(?)".to_owned());
+        args.push(format!("%{word}%"));
+    }
+    let where_clause = if filters.is_empty() {
+        "1".to_owned()
+    } else {
+        filters.join(" AND ")
+    };
+    let sql = format!("SELECT b.title FROM books b WHERE {where_clause}");
+    let mut statement = conn.prepare(&sql)?;
+    let mut rows = statement.query(params_from_iter(args.iter()))?;
+    while let Some(row) = rows.next()? {
+        let title: String = row.get(0)?;
+        if normalize_title(&title) == wanted {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn names_for(conn: &Connection, sql: &str, id: i64) -> rusqlite::Result<Vec<String>> {
@@ -261,11 +320,12 @@ async fn answer(state: Arc<AppState>, headers: HeaderMap, search: Search) -> Res
     let (app_db, metadata) = (state.app_db.clone(), settings.metadata_db());
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<Value> {
         let conn = settings::open_read_only(&metadata)?;
-        let (ids, partial) = found_books(&conn, &search)?;
+        let limit = search.limit.unwrap_or(LIMIT);
+        let (ids, partial) = found_books(&conn, &search, limit)?;
+        let exact_match = exact_title_exists(&conn, &search)?;
         let duplicates = duplicate_ids(&conn, &ids)?;
         let wanted = search.formats.clone();
         let mut results = Vec::new();
-        let mut exact_match = false;
         let mut any_duplicate = false;
         for id in &ids {
             let (title, timestamp): (String, Option<String>) = conn.query_row(
@@ -277,7 +337,6 @@ async fn answer(state: Arc<AppState>, headers: HeaderMap, search: Search) -> Res
                 .title
                 .as_deref()
                 .is_some_and(|asked| normalize_title(asked) == normalize_title(&title));
-            exact_match |= exact;
             let duplicate = duplicates.contains(id);
             any_duplicate |= duplicate;
             let formats: Vec<String> = names_for(&conn, "SELECT format FROM data WHERE book = ?1 ORDER BY format", *id)?
