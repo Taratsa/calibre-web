@@ -1,8 +1,9 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
-import { getAllBooks, getEntityPage } from '~/data';
-import { kindCategory } from '~/utils/entities';
+import { getAllBooks, getEntityPage, getEntityRelated } from '~/data';
+import { kindCategory, entityHref } from '~/utils/entities';
+import { reliablePubdate } from '~/utils/pubdate';
 
 // One name's page under /entitas/<kind>/<slug>/: exactly the books whose text the model found the name in,
 // most mentioned first. Server-rendered from entity-pages.json, so a name added by the next extraction needs no code.
@@ -20,7 +21,19 @@ const slice = entry.books.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 const byId = new Map(getAllBooks().map((book) => [book.id, book]));
 const books = slice.map(([id]) => byId.get(id)).filter((book) => book !== undefined);
 const number = new Intl.NumberFormat('id-ID');
-const hits = new Map(entry.books);
+const related = getEntityRelated(category, slug!);
+const decadeCounts = new Map<number, number>();
+let datedCount = 0;
+for (const [id] of entry.books) {
+  const book = byId.get(id);
+  const date = book ? reliablePubdate(book) : null;
+  const year = date ? Number(date.slice(0, 4)) : 0;
+  if (year < 1800 || year > 2029) continue;
+  const decade = year < 1900 ? 1800 : Math.floor(year / 10) * 10;
+  decadeCounts.set(decade, (decadeCounts.get(decade) ?? 0) + 1);
+  datedCount++;
+}
+const decades = [...decadeCounts].sort(([a], [b]) => a - b);
 
 const label = { tokoh: 'Tokoh', organisasi: 'Organisasi', tempat: 'Tempat', peristiwa: 'Peristiwa', hukum: 'Hukum dan peraturan', tahun: 'Tahun' }[kind ?? ''] ?? 'Entitas';
 const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/${slug}/` : `/entitas/${kind}/${slug}/?page=${n}`);
@@ -39,6 +52,26 @@ const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/${slug}/` : `/entita
     hasil OCR yang kurang baik dapat membuat nama terlewat atau keliru.
   </p>
 
+  {related.length > 0 && (
+    <section class="entity-context" aria-labelledby="related-names">
+      <h2 id="related-names">Berkaitan dengan</h2>
+      <p class="entity-note">Nama yang ditemukan dalam buku yang sama; bukan bukti hubungan langsung antartokoh atau peristiwa.</p>
+      <ul>{related.map(([cat, relatedSlug, name, shared]) => (
+        <li><a href={entityHref(cat, relatedSlug)!}>{name}</a> · {number.format(shared)} buku bersama</li>
+      ))}</ul>
+    </section>
+  )}
+  {datedCount > 0 && (
+    <section class="entity-context" aria-labelledby="entity-decades">
+      <h2 id="entity-decades">Menurut dekade terbit</h2>
+      <p class="entity-note">Hanya buku bertanggal andal: {number.format(datedCount)} dari {number.format(entry.books.length)} buku. <a href="/data/metodologi/#tanggal">Cara memilih tanggal</a>.</p>
+      <table>
+        <thead><tr><th scope="col">Dekade</th><th scope="col">Buku</th></tr></thead>
+        <tbody>{decades.map(([decade, count]) => <tr><th scope="row">{decade === 1800 ? 'Sebelum 1900' : `${decade}–${decade + 9}`}</th><td>{number.format(count)}</td></tr>)}</tbody>
+      </table>
+    </section>
+  )}
+
   {books.length === 0 ? (
     <p>Buku untuk nama ini tidak ada di katalog saat ini.</p>
   ) : (
@@ -55,6 +88,10 @@ const hrefFor = (n: number) => (n === 1 ? `/entitas/${kind}/${slug}/` : `/entita
 </BaseLayout>
 
 <style>
+  .entity-context { margin-bottom: 2rem; }
+  .entity-context table { width: 100%; border-collapse: collapse; }
+  .entity-context th, .entity-context td { padding: 0.5rem; text-align: left; border-bottom: 1px solid var(--border-subtle); }
+  .entity-context td { font-variant-numeric: tabular-nums; }
   .entity-kicker { margin: 0; font-size: 0.85rem; }
   .entity-kicker a { color: var(--muted-strong); }
   .entity-name { margin: 0.25rem 0 0.5rem; }

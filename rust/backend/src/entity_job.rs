@@ -97,6 +97,21 @@ impl Store {
             && self.sources.get(&key).and_then(Value::as_str) == Some(fingerprint)
     }
 
+    fn priority(
+        &self,
+        book_id: i64,
+        previous: &std::collections::HashSet<i64>,
+        fingerprint: Option<&str>,
+    ) -> u8 {
+        if !previous.contains(&book_id) {
+            0
+        } else if fingerprint.is_some_and(|value| self.fresh(book_id, value)) {
+            2
+        } else {
+            1
+        }
+    }
+
     fn insert(&mut self, book_id: i64, counts: &Counts, fingerprint: String) {
         let key = book_id.to_string();
         self.books.insert(key.clone(), counts_json(counts));
@@ -456,16 +471,25 @@ impl EntityExtraction {
             }
             entities::configure(&self.model_root.to_string_lossy());
         }
+        let store_path = analysis_directory(&self.cache_directory)?.join(STORE_FILE);
+        let mut store = Store::load(store_path.clone())?;
         if self.entries.is_none() {
-            self.entries = Some(load_entries(
-                &self.metadata_db,
-                self.book_ids.as_deref(),
-                false,
-            )?);
+            let previous = crate::analysis_job::result_ids(&store_path, "books");
+            let mut entries = load_entries(&self.metadata_db, self.book_ids.as_deref(), false)?;
+            crate::analysis_job::prioritize(&mut entries, |entry| {
+                let fingerprint = previous
+                    .contains(&entry.id)
+                    .then(|| {
+                        cached_markup(&self.book_path, &self.cache_directory, entry)
+                            .map(|markup| source_fingerprint(&markup))
+                    })
+                    .flatten();
+                let priority = store.priority(entry.id, &previous, fingerprint.as_deref());
+                (priority, entry.id)
+            });
+            self.entries = Some(entries);
         }
         let total = self.entries.as_ref().map_or(0, Vec::len);
-        let store_path = analysis_directory(&self.cache_directory)?.join(STORE_FILE);
-        let mut store = Store::load(store_path)?;
         let skip_stored = self.book_ids.is_none();
         while self.next < total {
             if ctx.cancelled() {
@@ -685,6 +709,37 @@ pub async fn book_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_results_precede_stale_and_current_entities() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(STORE_FILE);
+        let mut store = Store::load(path.clone()).unwrap();
+        for id in [60, 50, 30, 20] {
+            store.insert(
+                id,
+                &counts(),
+                if [60, 30].contains(&id) {
+                    "same"
+                } else {
+                    "old"
+                }
+                .into(),
+            );
+        }
+        store.checkpoint().unwrap();
+        let previous = crate::analysis_job::result_ids(&path, "books");
+        let mut ids = [10, 20, 30, 40, 50, 60];
+        crate::analysis_job::prioritize(&mut ids, |id| {
+            (store.priority(*id, &previous, Some("same")), *id)
+        });
+        assert_eq!(ids, [40, 10, 50, 20, 60, 30]);
+        fs::write(&path, r#"{"version":0,"books":{"60":{}}}"#).unwrap();
+        let previous = crate::analysis_job::result_ids(&path, "books");
+        let store = Store::load(path).unwrap();
+        assert_eq!(store.priority(60, &previous, Some("same")), 1);
+        assert_eq!(store.priority(10, &previous, Some("same")), 0);
+    }
 
     fn counts() -> Counts {
         Counts {

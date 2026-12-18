@@ -23,6 +23,7 @@ use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use chrono::{Datelike, NaiveDate};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
 use std::collections::HashMap;
@@ -30,6 +31,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use taratsa_text::ANALYSIS_VERSION;
+use taratsa_text::constants::{TREND_YEAR_MAX, TREND_YEAR_MIN};
 use taratsa_text::corpus::{BatchDocument, Builder};
 use taratsa_text::data;
 use taratsa_text::tone::timestamp_now;
@@ -54,13 +56,80 @@ pub(crate) struct Entry {
     pub name: String,
     pub authors: Vec<(i64, String)>,
     pub languages: Vec<String>,
+    /// Reliable publication year, `None` when Calibre's placeholder or missing date makes it untrustworthy.
+    pub year: Option<i32>,
+}
+
+/// `reliablePubdate()` from the frontend: Calibre writes the import date when a book has no real publication date.
+fn reliable_year(pubdate: Option<&str>, timestamp: Option<&str>) -> Option<i32> {
+    let day = pubdate?.get(..10)?;
+    if day == "0101-01-01" {
+        return None;
+    }
+    let published = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    let imported = timestamp
+        .and_then(|value| value.get(..10))
+        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok());
+    if let Some(imported) = imported
+        && (imported - published).num_days() <= 31
+    {
+        return None;
+    }
+    Some(published.year())
+}
+
+/// Result presence is independent of version: old results belong after never-processed books.
+pub(crate) fn result_ids(path: &Path, field: &str) -> std::collections::HashSet<i64> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .map(|value| {
+            value
+                .get(field)
+                .and_then(serde_json::Value::as_object)
+                .map(|books| books.keys().filter_map(|key| key.parse().ok()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
+/// Corpus tier per book: absent 0, another version 1, current `ANALYSIS_VERSION` 2. Every tier is still aggregated.
+fn corpus_priorities(path: &Path) -> HashMap<i64, u8> {
+    let Some(value) = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return HashMap::new();
+    };
+    let Some(books) = value.get("books").and_then(serde_json::Value::as_object) else {
+        return HashMap::new();
+    };
+    let priority = if value.get("version").and_then(serde_json::Value::as_u64)
+        == Some(u64::from(ANALYSIS_VERSION))
+    {
+        2
+    } else {
+        1
+    };
+    books
+        .keys()
+        .filter_map(|key| key.parse().ok().map(|id| (id, priority)))
+        .collect()
+}
+
+/// Evaluate disk-backed priorities once per entry, never inside the comparison loop.
+pub(crate) fn prioritize<T>(items: &mut [T], mut key: impl FnMut(&T) -> (u8, i64)) {
+    items.sort_by_cached_key(|item| {
+        let (priority, id) = key(item);
+        (priority, std::cmp::Reverse(id))
+    });
 }
 
 fn sql_error(error: rusqlite::Error) -> String {
     error.to_string()
 }
 
-/// The books with a PDF or EPUB, one entry per book, in id order (`rebuild_corpus` / `score_library`).
+/// The books with a PDF or EPUB, one entry per book, newest first (`rebuild_corpus` / `score_library`).
 ///
 /// `book_ids` restricts the pass (the per-book tone button); `with_authors` adds the author list the corpus needs. The
 /// author and language links are read without an `ORDER BY`, exactly as the Python queries were, so a book's author
@@ -80,9 +149,9 @@ pub(crate) fn load_entries(
         .map_err(sql_error)?;
     let mut rows = connection
         .prepare(
-            "SELECT books.id, books.path, data.format, data.name FROM books \
-             JOIN data ON data.book = books.id WHERE data.format IN ('PDF', 'EPUB') \
-             ORDER BY books.id, data.format",
+            "SELECT books.id, books.path, data.format, data.name, books.pubdate, books.timestamp \
+             FROM books JOIN data ON data.book = books.id WHERE data.format IN ('PDF', 'EPUB') \
+             ORDER BY books.id DESC, data.format",
         )
         .map_err(sql_error)?;
     let rows = rows
@@ -92,6 +161,8 @@ pub(crate) fn load_entries(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })
         .map_err(sql_error)?
@@ -139,7 +210,7 @@ pub(crate) fn load_entries(
 
     let mut entries: Vec<Entry> = Vec::new();
     let mut last = None;
-    for (id, path, format, name) in rows {
+    for (id, path, format, name, pubdate, timestamp) in rows {
         if last == Some(id) || book_ids.is_some_and(|wanted| !wanted.contains(&id)) {
             continue;
         }
@@ -151,6 +222,7 @@ pub(crate) fn load_entries(
             name,
             authors: authors.remove(&id).unwrap_or_default(),
             languages: languages.remove(&id).unwrap_or_default(),
+            year: reliable_year(pubdate.as_deref(), timestamp.as_deref()),
         });
     }
     Ok(entries)
@@ -223,9 +295,16 @@ pub(crate) fn build_corpus(
     );
     let mut batch: Vec<BatchDocument> = Vec::new();
     let mut batch_characters = 0usize;
-    for (index, entry) in entries.iter().enumerate() {
+    // This is ordering, not incremental aggregation: every cached input still contributes.
+    let previous = corpus_priorities(&analysis_directory(cache_directory)?.join("book_text.json"));
+    let mut ordered: Vec<&Entry> = entries.iter().collect();
+    prioritize(&mut ordered, |entry| {
+        (previous.get(&entry.id).copied().unwrap_or(0), entry.id)
+    });
+    let total = entries.len().max(1) as f64;
+    for (index, entry) in ordered.iter().enumerate() {
         if let Some(ctx) = ctx {
-            ctx.progress(index as f64 / entries.len().max(1) as f64);
+            ctx.progress(0.5 * index as f64 / total);
         }
         let Some(markup) = cached_markup(book_path, cache_directory, entry) else {
             continue;
@@ -237,6 +316,7 @@ pub(crate) fn build_corpus(
             book_id: Some(entry.id),
             authors: entry.authors.clone(),
             languages: entry.languages.clone(),
+            year: entry.year,
         });
         if batch.len() >= BATCH_DOCUMENTS || batch_characters >= BATCH_CHARACTERS {
             builder.add_many(&batch);
@@ -246,6 +326,46 @@ pub(crate) fn build_corpus(
     }
     if !batch.is_empty() {
         builder.add_many(&batch);
+    }
+    builder.prepare_trends();
+    if let Some(ctx) = ctx {
+        ctx.progress(0.5);
+    }
+    let dated: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .year
+                .is_some_and(|year| (TREND_YEAR_MIN..=TREND_YEAR_MAX).contains(&year))
+        })
+        .collect();
+    batch.clear();
+    batch_characters = 0;
+    let dated_total = dated.len().max(1) as f64;
+    for (index, entry) in dated.iter().enumerate() {
+        if let Some(ctx) = ctx {
+            ctx.progress(0.5 + 0.5 * index as f64 / dated_total);
+        }
+        let Some(markup) = cached_markup(book_path, cache_directory, entry) else {
+            continue;
+        };
+        batch_characters += markup.chars().count();
+        batch.push(BatchDocument {
+            markup,
+            book_format: entry.format.clone(),
+            book_id: Some(entry.id),
+            authors: entry.authors.clone(),
+            languages: entry.languages.clone(),
+            year: entry.year,
+        });
+        if batch.len() >= BATCH_DOCUMENTS || batch_characters >= BATCH_CHARACTERS {
+            builder.add_trends(&batch);
+            batch.clear();
+            batch_characters = 0;
+        }
+    }
+    if !batch.is_empty() {
+        builder.add_trends(&batch);
     }
     let built_at = timestamp_now();
     let directory = analysis_directory(cache_directory)?;
@@ -398,7 +518,8 @@ pub async fn run_handler(State(state): State<Arc<AppState>>, request: Request) -
     )
 }
 
-/// The whole rebuild without a queue: read the library, build, write the three files. Returns the documents used.
+/// The whole rebuild without a queue (the `text-analysis` shell subcommand): read the library, build, write the three
+/// files. Returns the documents used.
 pub fn rebuild(
     metadata_db: &Path,
     book_path: &Path,
@@ -446,6 +567,57 @@ mod tests {
     }
 
     #[test]
+    fn corpus_inputs_without_a_profile_go_first_without_being_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("book_text.json");
+        fs::write(&path, r#"{"version":14,"books":{"60":{},"30":{}}}"#).unwrap();
+        let previous = corpus_priorities(&path);
+        let mut ids = [10, 20, 30, 40, 50, 60];
+        prioritize(&mut ids, |id| (previous.get(id).copied().unwrap_or(0), *id));
+        assert_eq!(ids, [50, 40, 20, 10, 60, 30]);
+        assert_eq!(ids.len(), 6, "every input still contributes");
+        fs::write(&path, r#"{"version":13,"books":{"60":{},"30":{}}}"#).unwrap();
+        let previous = corpus_priorities(&path);
+        assert_eq!(previous.get(&60), Some(&1));
+        let mut ids = [10, 20, 30, 40, 50, 60];
+        prioritize(&mut ids, |id| (previous.get(id).copied().unwrap_or(0), *id));
+        assert_eq!(ids, [50, 40, 20, 10, 60, 30]);
+    }
+
+    #[test]
+    fn reliable_years_reject_placeholders_import_dates_and_future_pubdates() {
+        assert_eq!(reliable_year(None, Some("2026-01-01 00:00:00+00:00")), None);
+        assert_eq!(
+            reliable_year(Some("0101-01-01 00:00:00+00:00"), Some("2026-01-01")),
+            None
+        );
+        assert_eq!(reliable_year(Some("tahun 1950"), None), None);
+        assert_eq!(reliable_year(Some("1950-02-30"), None), None);
+        assert_eq!(
+            reliable_year(
+                Some("1950-08-17 00:00:00+00:00"),
+                Some("2026-12-18 00:00:00+00:00")
+            ),
+            Some(1950)
+        );
+        assert_eq!(reliable_year(Some("1950-08-17"), None), Some(1950));
+        assert_eq!(
+            reliable_year(Some("1950-08-17"), Some("not a date")),
+            Some(1950)
+        );
+        // Exactly 31 days after publication is Calibre's import placeholder; 32 days is a real date.
+        assert_eq!(reliable_year(Some("2025-01-01"), Some("2025-02-01")), None);
+        assert_eq!(
+            reliable_year(Some("2025-01-01"), Some("2025-02-02")),
+            Some(2025)
+        );
+        // A future publication date is also a placeholder (timestamp - pubdate is negative).
+        assert_eq!(reliable_year(Some("2027-01-01"), Some("2026-01-01")), None);
+        assert_eq!(reliable_year(Some("1799-12-31"), None), Some(1799));
+        assert_eq!(reliable_year(Some("2030-01-01"), None), Some(2030));
+    }
+
+    #[test]
     fn stored_file_layout_matches_python() {
         let mut result = Map::new();
         result.set("books", 2u64);
@@ -457,11 +629,11 @@ mod tests {
         );
         assert_eq!(
             text,
-            "{\"version\":13,\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{\"books\":2}}"
+            "{\"version\":14,\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{\"books\":2}}"
         );
         assert_eq!(
             stored("version", "t", "result", Value::Null),
-            "{\"version\":13,\"built_at\":\"t\",\"result\":null}"
+            "{\"version\":14,\"built_at\":\"t\",\"result\":null}"
         );
     }
 }

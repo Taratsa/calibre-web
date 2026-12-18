@@ -64,6 +64,10 @@ interface OcrStats {
   };
 }
 interface Corpus {
+  word_trends?: {
+    candidates: number;
+    buckets: { key: string; books: number; tokens: number; over: [string, number, number, number][]; under: [string, number, number, number][] }[];
+  };
   books: number;
   approximate_ngrams: boolean;
   basic: { tokens: number; unique_tokens: number; sentences: number; paragraphs: number; characters: number };
@@ -170,6 +174,33 @@ const lexicals: [string, string][] = [
       </ul>
     </div>
   </details>
+
+  {corpus.word_trends && corpus.word_trends.buckets.length > 0 && (
+    <details class="ta-panel">
+      <summary><h3>Kata menurut dekade terbit</h3></summary>
+      <div class="ta-body">
+        <ul>
+          <li>Hanya buku dengan tahun terbit andal 1800–2029; buku tanpa tanggal dikeluarkan.</li>
+          <li>Kandidat: hingga 2.000 kata isi (bukan stopword), panjang minimal empat huruf, menurut frekuensi dokumen; muncul pada sedikitnya lima buku.</li>
+          <li>Setiap dekade memuat sedikitnya 20 buku; daftar lebih sering mensyaratkan minimal 20 token pada lima buku dalam dekade.</li>
+          <li>Rasio membandingkan porsi kata pada dekade dengan porsinya pada seluruh buku bertanggal.</li>
+          <li>Kesalahan OCR dan ketimpangan koleksi dapat mengubah peringkat; ini bukan bukti kapan kata mulai digunakan. <a href="/data/metodologi/#tren">Metode dan batasan</a>.</li>
+        </ul>
+        {corpus.word_trends.buckets.map(bucket => (
+          <details class="ta-panel">
+            <summary>{bucket.key === 'pre1900' ? 'Sebelum 1900' : `${bucket.key}–${Number(bucket.key) + 9}`} · {n(bucket.books)} buku · {n(bucket.tokens)} kata</summary>
+            <div class="trend-lists">
+              {([{ label: 'Lebih sering', words: bucket.over }, { label: 'Lebih jarang', words: bucket.under }]).map(group => (
+                <div><h4>{group.label}</h4>
+                  {group.words.length ? <ol>{group.words.map(([word, tokens, books, ratio]) => <li><strong>{word}</strong> · {n(tokens)} kata · {n(books)} buku · ×{ratio.toFixed(2)}</li>)}</ol> : <p>Tidak ada kata yang memenuhi syarat.</p>}
+                </div>
+              ))}
+            </div>
+          </details>
+        ))}
+      </div>
+    </details>
+  )}
 
   <details class="ta-panel">
     <summary><h3>Keragaman leksikal</h3></summary>
@@ -412,6 +443,12 @@ const lexicals: [string, string][] = [
     </details>
   )}
 </section>
+
+<style>
+  .trend-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; padding: 1rem; }
+  .trend-lists li { overflow-wrap: anywhere; margin-bottom: 0.5rem; }
+  @media (max-width: 640px) { .trend-lists { grid-template-columns: 1fr; } }
+</style>
 
 <style is:global>
   @import '../styles/analysis.css';

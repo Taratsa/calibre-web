@@ -1,6 +1,15 @@
 import type { BookSummary, BookDetail, Author, AuthorText, EntityIndex, EntityPage, SeriesEntry, Publisher, Category, Language, RatingBucket } from './types';
 import { kindPath } from '~/utils/entities';
 import { readDataJson } from './load';
+import type { CollectionAnalytics, EntityRelated } from './types';
+
+export function getCollectionAnalytics(): CollectionAnalytics {
+  return readDataJson<CollectionAnalytics>('collection-analytics');
+}
+
+export function getEntityRelated(category: string, slug: string): EntityRelated[] {
+  return readDataJson<Record<string, EntityRelated[]>>('entity-related')[`${category}/${slug}`] ?? [];
+}
 
 const booksIndex = readDataJson<BookSummary[]>('books');
 const authorsIndex = readDataJson<Author[]>('authors');

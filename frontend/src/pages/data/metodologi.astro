@@ -1,0 +1,234 @@
+---
+import BaseLayout from "~/layouts/BaseLayout.astro";
+const sections = [
+  ["cakupan", "Cakupan"],
+  ["teks", "Ekstraksi teks"],
+  ["korpus", "Ukuran korpus"],
+  ["nada", "Nada kalimat dan emosi"],
+  ["sentimen", "Sentimen kata"],
+  ["entitas", "Entitas"],
+  ["ejaan", "Ejaan"],
+  ["tren", "Tren kata"],
+  ["tanggal", "Tanggal terbit"],
+];
+---
+
+<BaseLayout
+  title="Metodologi analisis koleksi"
+  description="Cara membaca statistik teks, nada, entitas, ejaan, dan tren kata Pustaka Taratsa, beserta batasan model dan cakupan datanya."
+>
+  <article class="methods">
+    <header>
+      <p>
+        <a href="/data/">← Data koleksi</a>
+      </p>
+      <h1>Metodologi analisis koleksi</h1>
+      <p>
+        Angka membantu menjelajahi koleksi, bukan menggantikan pembacaan buku. Hasil otomatis adalah
+        petunjuk yang perlu diperiksa terhadap teks sumber.
+      </p>
+    </header>
+    <nav aria-label="Bagian metodologi">
+      <ul>
+        {sections.map(([id, label]) => (
+          <li>
+            <a href={`/data/metodologi/#${id}`}>{label}</a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+    <section aria-labelledby="cakupan">
+      <h2 id="cakupan">Cakupan</h2>
+      <p>
+        Koleksi berisi sekitar 27 ribu buku dan terus berubah. Analisis menggunakan teks OCR atau
+        EPUB yang tersimpan dalam cache, bukan seluruh buku secara otomatis. Jumlah terkini dan
+        kelengkapan masing-masing analisis ada di <a href="/data/">halaman Data</a>. Buku tanpa
+        teks, bahasa yang belum ditandai, dan tahun terbit yang tidak andal menimbulkan celah yang
+        berbeda.
+      </p>
+      <p>
+        Tabel kelompok hanya menghitung buku berprofil teks yang masih ada dalam katalog. Jumlah
+        buku dan jumlah kata harus dibaca bersama: buku yang panjang dapat mendominasi hitungan
+        token. Perbedaan PDF dan EPUB juga mencerminkan ketersediaan serta kualitas ekstraksi, bukan
+        semata-mata isi atau periode budaya.
+      </p>
+    </section>
+    <section aria-labelledby="teks">
+      <h2 id="teks">Ekstraksi teks</h2>
+      <p>
+        EPUB digunakan bila buku memilikinya; jika tidak, analisis memakai teks PDF yang telah
+        diekstrak atau dikenali dengan OCR. Salah baca huruf, pemenggalan baris, nomor halaman,
+        tabel, dan ejaan lama dapat menghasilkan kata semu atau menghilangkan kata nyata. Hasilnya
+        tidak setara dengan transkripsi yang diperiksa manusia.
+      </p>
+      <p>
+        Kata dihitung sebagai token menurut pemisahan otomatis; satu token tidak selalu satu kata
+        secara linguistik. Kalimat dan paragraf juga dipisahkan dengan heuristik tanda baca dan
+        struktur teks. Singkatan, dialog, dan tata letak OCR dapat membuat batasnya keliru.
+      </p>
+    </section>
+    <section aria-labelledby="korpus">
+      <h2 id="korpus">Ukuran korpus</h2>
+      <p>
+        Hitungan dasar mencakup seluruh token, termasuk kata umum. Daftar kata isi menyingkirkan
+        stopword. N-gram adalah pasangan atau rangkaian tiga token yang berdekatan, bukan istilah
+        yang sudah diverifikasi. Peringkat korpus dipengaruhi buku panjang, pengulangan, dan mutu
+        OCR.
+      </p>
+      <p>
+        Hapax adalah bentuk token yang muncul hanya sekali. Nilainya dapat naik karena nama, ejaan
+        yang bervariasi, atau kesalahan OCR; ia bukan ukuran mutu sastra. MTLD mengukur keragaman
+        leksikal berdasarkan perubahan rasio tipe terhadap token. Median per buku mengurangi
+        dominasi buku panjang, tetapi MTLD tetap dipengaruhi bahasa, panjang, genre, dan kebersihan
+        teks. Jangan memakainya sebagai peringkat kualitas penulis.
+      </p>
+    </section>
+    <section aria-labelledby="nada">
+      <h2 id="nada">Nada kalimat dan emosi</h2>
+      <p>
+        Model nada membaca sampel hingga 60 kalimat per buku, bukan seluruh isi. Skor rata-rata
+        dikalibrasi terhadap koleksi sehingga nol mewakili buku median; skor negatif atau positif
+        adalah arah relatif, bukan penilaian moral atau mutu buku. Kalibrasi dapat berubah ketika
+        koleksi berubah.
+      </p>
+      <p>
+        Pada uji manusia NusaX berupa kalimat ulasan, macro-F1 model adalah 81,8% untuk bahasa
+        Indonesia dan 82,6% untuk bahasa Inggris. Hasil ini memberi petunjuk arah pada domain
+        tersebut, bukan akurasi untuk buku, OCR, sastra lama, atau bahasa lain. Macro-F1
+        merata-ratakan ukuran pengenalan tiap kelas, bukan persentase buku yang dibaca dengan benar.
+      </p>
+      <p>
+        Porsi positif mengikuti ringkasan kalimat contoh dari pengklasifikasi; jangan membacanya
+        sebagai porsi seluruh halaman yang positif. Label emosi berasal dari model dengan kumpulan
+        kategori berbeda untuk Indonesia dan Inggris. Porsi rata-rata emosi adalah keluaran model
+        pada sampel, bukan pengukuran perasaan pembaca atau masyarakat.
+      </p>
+      <p>
+        Denyut per dekade memakai median skor nada dan median porsi positif per buku. Jumlah buku
+        dengan nada ditampilkan sebagai n; porsi positif dapat tidak tersedia. Grafik alur berasal
+        dari median sentimen kata pada 16 bagian relatif buku, bukan dari urutan kalimat model.
+        Nilai kosong tidak disambungkan. Ringkasan ini hanya deskriptif untuk subset yang
+        bertanggal.
+      </p>
+    </section>
+    <section aria-labelledby="sentimen">
+      <h2 id="sentimen">Sentimen kata</h2>
+      <p>
+        Metode leksikon mencocokkan kata dengan daftar valensi positif dan negatif. Skornya adalah
+        (positif − negatif) / jumlah kecocokan berbobot. Hanya buku berlabel bahasa Indonesia atau
+        Melayu dengan sedikitnya 50 kecocokan yang dinilai. Rerata per dekade memberi bobot sama
+        pada setiap buku yang memiliki skor.
+      </p>
+      <p>
+        Pada uji NusaX, macro-F1 leksikon adalah 57,6% untuk bahasa Indonesia dan 14,1% untuk bahasa
+        Inggris. Karena keterbatasan ini, angka dibaca sebagai valensi kata yang kasar, bukan
+        sentimen keseluruhan buku. Negasi, ironi, kutipan, dan konteks sejarah dapat membalik makna
+        tanpa terwakili dalam hitungan. Emosi leksikon menghitung kata berasosiasi emosi dan berbeda
+        dari emosi model kalimat.
+      </p>
+    </section>
+    <section aria-labelledby="entitas">
+      <h2 id="entitas">Entitas</h2>
+      <p>
+        Model mengenali nama tokoh, organisasi, tempat, peristiwa, hukum dan peraturan, serta tahun.
+        Gazetteer membantu penamaan, koreksi ejaan, dan pengenalan nama yang terlewat sebagai bahan
+        referensi, bukan data pelatihan. Nama berbeda dihitung tanpa membedakan huruf besar-kecil
+        dan spasi tepi; ini belum menjamin dua nama adalah orang yang sama atau satu nama hanya
+        merujuk satu orang.
+      </p>
+      <p>
+        Peristiwa, hukum, dan tahun adalah kategori paling kasar dan belum tervalidasi. OCR dapat
+        mengubah nama dan angka; hasil positif maupun ketiadaan nama bukan bukti pasti. Jumlah
+        sebutan berbeda dari jumlah buku, dan buku yang sudah diproses dapat tidak menghasilkan
+        nama.
+      </p>
+      <p>
+        “Berkaitan dengan” berarti nama ditemukan bersama pada sedikitnya dua buku dan memiliki
+        halaman nama, bukan hubungan historis langsung. Distribusi dekade menggunakan semua buku
+        pada halaman nama, bukan hanya halaman pagination yang sedang terlihat. Ringkasan upaya
+        pemrosesan memakai upaya terakhir per buku; kegagalan pemrosesan bukan ketiadaan entitas.
+      </p>
+    </section>
+    <section aria-labelledby="ejaan">
+      <h2 id="ejaan">Ejaan</h2>
+      <p>
+        Detektor heuristik dari DOIL membedakan ejaan Van Ophuijsen, Soewandi, dan modern melalui
+        pola ejaan. Pada karya uji DOIL, kecocokan tepatnya 98,0%; hasil itu bukan jaminan ketepatan
+        pada koleksi ini.
+      </p>
+      <p>
+        Deteksi hanya diterapkan pada buku yang secara eksplisit berlabel bahasa Indonesia (
+        <code>ind</code>) atau Melayu (<code>msa</code>) dan mempunyai sedikitnya 300 token. Buku
+        berbahasa belum diketahui tidak diasumsikan Indonesia. OCR, kutipan, cetak ulang, dan
+        campuran ejaan dapat menyesatkan. Label ejaan tidak menentukan tahun penulisan maupun
+        penerbitan; cakupan yang ditampilkan bukan seluruh katalog.
+      </p>
+    </section>
+    <section aria-labelledby="tren">
+      <h2 id="tren">Tren kata menurut dekade</h2>
+      <p>
+        Kandidat adalah hingga 2.000 kata isi non-stopword, panjang minimal empat huruf, dengan
+        frekuensi dokumen tertinggi dan muncul dalam sedikitnya lima buku. Hanya buku berprofil teks
+        bertahun terbit andal 1800–2029 yang dibandingkan. Tahun sebelum 1900 digabung; sesudahnya
+        dikelompokkan per dekade. Kelompok memerlukan sedikitnya 20 buku bertanggal.
+      </p>
+      <p>
+        Rasio = (token kata pada dekade / semua token pada dekade) ÷ (token kata pada semua buku
+        bertanggal / semua token pada buku bertanggal). Rasio ×2 berarti porsi kata dua kali porsi
+        dasarnya, bukan dua kali jumlah buku. Daftar “Lebih sering” mensyaratkan sedikitnya 20 token
+        pada lima buku dalam dekade. Daftar “Lebih jarang” juga dapat memuat kata tanpa kemunculan
+        pada dekade itu (×0).
+      </p>
+      <p>
+        Daftar menampilkan paling banyak sepuluh kata per arah. Pemilihan kandidat membatasi
+        kosakata yang bisa terlihat. Angka bukan bukti bahwa kata baru lahir, hilang, atau menjadi
+        penting secara budaya: perbedaan genre, OCR, panjang buku, cetak ulang, serta buku tanpa
+        tanggal yang dikeluarkan dapat mengubah hasil.
+      </p>
+    </section>
+    <section aria-labelledby="tanggal">
+      <h2 id="tanggal">Tanggal terbit andal</h2>
+      <p>
+        Calibre dapat mengisi tanggal terbit kosong dengan tanggal impor. Tanggal{" "}
+        <code>0101-01-01</code> dianggap tidak tersedia. Jika selisih tanggal impor dikurangi
+        tanggal terbit paling banyak 31 hari, tanggal terbit dianggap isian otomatis: ini mencakup
+        31 hari sebelum impor dan semua tanggal terbit sesudah tanggal impor.
+      </p>
+      <p>
+        Tanggal yang lolos aturan ini disebut “andal” untuk keperluan pengelompokan, bukan berarti
+        sudah diverifikasi bibliografis. Tanpa tanggal impor, tanggal terbit yang valid tetap dapat
+        dipakai. Grafik dekade dibatasi 1800–2029 dan memakai tahun terbit, bukan tahun peristiwa
+        yang dibahas atau tahun penulisan asli. Tahun dicetak sebagai tahun, tanpa pemisah ribuan.
+      </p>
+    </section>
+    <p>
+      <a href="/data/">Kembali ke data dan angka cakupan terkini →</a>
+    </p>
+  </article>
+</BaseLayout>
+<style>
+  .methods {
+    max-width: 48rem;
+    margin-inline: auto;
+  }
+  header {
+    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 1rem;
+  }
+  section {
+    margin-top: 2.5rem;
+  }
+  h2 {
+    scroll-margin-top: 2rem;
+  }
+  p {
+    line-height: 1.75;
+  }
+  nav ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+    padding: 0;
+    list-style: none;
+  }
+</style>

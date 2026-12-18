@@ -30,6 +30,7 @@ const STATIC_PATHS = [
   '/aksesibilitas/',
   '/author/',
   '/data/',
+  '/data/metodologi/',
   '/entitas/',
   '/entitas/hukum/',
   '/entitas/organisasi/',

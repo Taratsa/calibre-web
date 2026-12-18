@@ -299,6 +299,12 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
         <section class="book-text" id="text-panel" aria-labelledby="text-heading">
           <h2 class="shelves-heading" id="text-heading">Tentang teks</h2>
           {textFacts && <p class="book-text__facts">{textFacts}</p>}
+          {text.spelling && (
+            <p class="book-text__note">
+              <a href="/data/metodologi/#ejaan">Ejaan terdeteksi (heuristik)</a>:
+              {{ van_ophuijsen: 'Ejaan Van Ophuijsen', soewandi: 'Ejaan Soewandi', modern: 'Ejaan modern' }[text.spelling]}
+            </p>
+          )}
           {measure && (
             <details class="book-text__measure">
               <summary>Nada &amp; emosi <span class="book-text__hint">eksperimental</span></summary>

@@ -10,6 +10,7 @@ use regex::Regex;
 use rustc_hash::FxHashSet;
 
 use crate::constants::{MTLD_MIN_TOKENS, MTLD_THRESHOLD};
+use crate::orthography::{self, Spelling};
 
 /// A terminator that is followed by whitespace ends a sentence, unless the next character starts a new one.
 static SENTENCE_END: LazyLock<Regex> =
@@ -39,6 +40,8 @@ pub struct Tokenized {
     pub sentences: Vec<Vec<String>>,
     pub paragraphs: u64,
     pub characters: u64,
+    /// Detected old spelling, `None` when the document is too short to decide.
+    pub spelling: Option<Spelling>,
 }
 
 /// Reader HTML to text blocks: the splitter lives in `text_html` so the full-text index cuts documents the same way.
@@ -104,13 +107,26 @@ pub fn tokenize(markup: &str) -> Tokenized {
     let mut sentences = Vec::new();
     let mut paragraphs = 0;
     let mut characters = 0;
+    let mut token_count = 0usize;
+    let mut dj_tj = 0usize;
+    let mut oe = 0usize;
     for block in html_to_blocks(markup) {
         let mut block_has_words = false;
         characters += block.chars().count() as u64;
         for sentence in split_sentences(&block) {
             let tokens: Vec<String> = TOKEN
                 .find_iter(&sentence)
-                .map(|found| fold(found.as_str()))
+                .map(|found| {
+                    let raw = found.as_str();
+                    token_count += 1;
+                    if raw.contains("dj") || raw.contains("tj") {
+                        dj_tj += 1;
+                    }
+                    if raw.contains("oe") {
+                        oe += 1;
+                    }
+                    fold(raw)
+                })
                 .collect();
             if !tokens.is_empty() {
                 sentences.push(tokens);
@@ -123,6 +139,7 @@ pub fn tokenize(markup: &str) -> Tokenized {
         sentences,
         paragraphs,
         characters,
+        spelling: orthography::from_counts(token_count, dj_tj, oe),
     }
 }
 
@@ -218,5 +235,17 @@ mod tests {
     fn python_round_half_to_even_is_kept() {
         assert_eq!(crate::corpus::round2(0.125), 0.12);
         assert_eq!(crate::corpus::round2(0.375), 0.38);
+    }
+
+    #[test]
+    fn tokenize_detects_spelling_only_from_enough_raw_tokens() {
+        let short = tokenize("<p>djalan tjerita oentoek</p>");
+        assert_eq!(short.spelling, None);
+        let modern = tokenize(&format!("<p>{}</p>", "kata ".repeat(300)));
+        assert_eq!(modern.spelling, Some(Spelling::Modern));
+        let van = tokenize(&format!("<p>{} djalan tjerita</p>", "kata ".repeat(300)));
+        assert_eq!(van.spelling, Some(Spelling::VanOphuijsen));
+        let soewandi = tokenize(&format!("<p>{} oentoek</p>", "kata ".repeat(400)));
+        assert_eq!(soewandi.spelling, Some(Spelling::Soewandi));
     }
 }

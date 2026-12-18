@@ -29,7 +29,8 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { seedClippings } from './seed-clippings.mjs';
-import { buildEntityIndex, storeIsUsable } from './entity-index.mjs';
+import { buildEntityIndex, buildEntityRelated, storeIsUsable } from './entity-index.mjs';
+import { buildCollectionAnalytics } from './collection-analytics.mjs';
 import { slugBase } from './slug.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -280,15 +281,16 @@ function openReadOnly(path) {
 
 // Text profiles written next to the corpus statistics by `build_corpus` in rust/backend/src/analysis_job.rs:
 // book_text.json ({books: {id: {words, longer_than, top, distinct, phrases, similar, sentiment}}}) and
-// author_text.json ({authors: {id: {books, cloud}}}). A file of another ANALYSIS_VERSION describes a different
-// definition, so it is ignored.
-async function loadAnalysis(file, key, what) {
+// author_text.json ({authors: {id: {books, cloud}}}). Read the supported version window from the writer's constants:
+// v13 remains usable without v14's optional book fields (e.g. spelling); incompatible older and future files are ignored.
+export async function loadAnalysis(file, key, what, directory = join(OCR_CACHE_DIR, '..', 'analysis')) {
   const none = new Map();
   const source = readFileSync(join(ROOT, '..', 'rust', 'taratsa_text', 'src', 'constants.rs'), 'utf8');
   const version = Number(source.match(/pub const ANALYSIS_VERSION: u32 = (\d+);/)?.[1]);
+  const minimum = Number(source.match(/pub const MIN_SUPPORTED_ANALYSIS_VERSION: u32 = (\d+);/)?.[1]);
   let payload;
   try {
-    payload = JSON.parse(await readFile(join(OCR_CACHE_DIR, '..', 'analysis', file), 'utf8'));
+    payload = JSON.parse(await readFile(join(directory, file), 'utf8'));
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.warn(`[seed] ${file} not found; ${what}`);
@@ -296,8 +298,8 @@ async function loadAnalysis(file, key, what) {
     }
     throw error;
   }
-  if (payload.version !== version) {
-    console.warn(`[seed] ${file} is version ${payload.version}, expected ${version}; ${what}`);
+  if (!Number.isInteger(payload.version) || !(payload.version >= minimum && payload.version <= version)) {
+    console.warn(`[seed] ${file} is version ${payload.version}, expected ${minimum}..${version}; ${what}`);
     return none;
   }
   return new Map(Object.entries(payload[key]).map(([id, profile]) => [Number(id), profile]));
@@ -326,6 +328,28 @@ async function loadSentenceTone() {
     return none;
   }
   return new Map(Object.entries(payload.books).map(([id, tone]) => [Number(id), tone]));
+}
+
+async function loadEntityAttempts() {
+  let text;
+  try {
+    text = await readFile(join(OCR_CACHE_DIR, '..', 'analysis', 'entity_attempts.jsonl'), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const attempts = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let attempt;
+    try {
+      attempt = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (attempt && typeof attempt === 'object' && Number.isFinite(attempt.book)) attempts.push(attempt);
+  }
+  return attempts;
 }
 
 // Entity mentions are built independently of the corpus and may cover only part of the library.
@@ -603,11 +627,21 @@ async function main() {
       });
       await writeJson('entity-index.json', entityIndex);
       await writeJson('entity-pages.json', entityPages);
+      const related = buildEntityRelated(entities, entityPages);
+      await writeJson('entity-related.json', related);
+      console.log(`[seed] wrote related entities for ${Object.keys(related).length} name pages`);
       console.log(
         `[seed] wrote entity ranking from ${entities.size} books (${Object.keys(entityPages).length} name pages)`,
       );
     } else {
-      console.warn('[seed] no matching entity store; kept the existing entity-index.json and entity-pages.json');
+      console.warn('[seed] no matching entity store; kept the existing entity-index.json, entity-pages.json and entity-related.json');
+    }
+    if (bookText.size || sentenceTone.size || entities.size) {
+      const analytics = buildCollectionAnalytics({ books: index, bookText, sentenceTone, entities, entityStore, attempts: await loadEntityAttempts() });
+      await writeJson('collection-analytics.json', analytics);
+      console.log(`[seed] wrote collection analytics for ${index.length} books`);
+    } else {
+      console.warn('[seed] no matching analysis stores; kept the existing collection-analytics.json');
     }
     const readyOcr = await loadReadyOcr(db);
     if (readyOcr) {
@@ -738,7 +772,9 @@ async function main() {
   await seedClippings(process.env.CLIPPINGS_DIR || '/config/clippings');
 }
 
-main().catch(err => {
-  console.error('[seed] failed:', err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch(err => {
+    console.error('[seed] failed:', err);
+    process.exit(1);
+  });
+}

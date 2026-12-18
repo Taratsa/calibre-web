@@ -23,6 +23,18 @@ use std::sync::Arc;
 use taratsa_text::tone::{Scorer, stored_book_ids};
 use taratsa_text::{classifier, data, emotions};
 
+fn tone_priority(
+    id: i64,
+    previous: &std::collections::HashSet<i64>,
+    current: &std::collections::HashSet<i64>,
+) -> u8 {
+    if current.contains(&id) {
+        2
+    } else {
+        u8::from(previous.contains(&id))
+    }
+}
+
 /// The directories of the three models below the model root.
 struct Models {
     sentiment: PathBuf,
@@ -123,15 +135,17 @@ impl SentenceTone {
         classifier::configure(&models.sentiment.to_string_lossy());
         emotions::configure("id", &models.emotion_id.to_string_lossy());
         emotions::configure("en", &models.emotion_en.to_string_lossy());
+        let store = analysis_directory(&self.cache_directory)?.join("sentiment_sentences.json");
         if self.entries.is_none() {
-            self.entries = Some(load_entries(
-                &self.metadata_db,
-                self.book_ids.as_deref(),
-                false,
-            )?);
+            let previous = crate::analysis_job::result_ids(&store, "books");
+            let current = stored_book_ids(&store);
+            let mut entries = load_entries(&self.metadata_db, self.book_ids.as_deref(), false)?;
+            crate::analysis_job::prioritize(&mut entries, |entry| {
+                (tone_priority(entry.id, &previous, &current), entry.id)
+            });
+            self.entries = Some(entries);
         }
         let total = self.entries.as_ref().map_or(0, Vec::len);
-        let store = analysis_directory(&self.cache_directory)?.join("sentiment_sentences.json");
         // A fresh scorer per stretch: it merges into whatever the file holds when it writes, so a record another task
         // stored while this one was paused is never overwritten by a stale copy.
         // A library pass skips books the store already holds at this version: they are not scored again. The
@@ -292,6 +306,33 @@ mod tests {
     use super::*;
     use crate::jobs::{Queue, Stat};
     use std::time::Duration;
+
+    #[test]
+    fn missing_results_precede_stale_and_current_tone() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tone.json");
+        std::fs::write(
+            &path,
+            json!({
+                "version": taratsa_text::constants::SENTENCE_TONE_VERSION,
+                "books": {"60": {"mean": 0.2}, "30": {"mean": 0.1}, "50": {}, "20": {}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let previous = crate::analysis_job::result_ids(&path, "books");
+        let current = stored_book_ids(&path);
+        let mut ids = [10, 20, 30, 40, 50, 60];
+        crate::analysis_job::prioritize(&mut ids, |id| {
+            (tone_priority(*id, &previous, &current), *id)
+        });
+        assert_eq!(ids, [40, 10, 50, 20, 60, 30]);
+        std::fs::write(&path, r#"{"version":0,"books":{"60":{"mean":0.2}}}"#).unwrap();
+        let previous = crate::analysis_job::result_ids(&path, "books");
+        let current = stored_book_ids(&path);
+        assert_eq!(tone_priority(60, &previous, &current), 1);
+        assert_eq!(tone_priority(10, &previous, &current), 0);
+    }
 
     /// Without the model files the task fails with Python's message instead of scoring anything.
     #[tokio::test]

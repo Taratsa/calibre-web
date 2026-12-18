@@ -148,6 +148,37 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend text-analysis`: the admin "Compute Text Analysis Now" job (`analysis_job::rebuild`) from the
+    // shell. It rebuilds the three corpus files from the cached OCR/EPUB text.
+    if subcommand.as_deref() == Some("text-analysis") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        let cache_directory = PathBuf::from(
+            std::env::var("OCR_CACHE_DIR").unwrap_or_else(|_| "/config/ocr-cache/results".into()),
+        );
+        let outcome = tokio::task::block_in_place(|| {
+            taratsa_backend::analysis_job::rebuild(
+                &settings.metadata_db(),
+                settings.book_path(),
+                &cache_directory,
+            )
+        });
+        match outcome {
+            Ok(documents) => println!("Text analysis complete: corpus of {documents} books"),
+            Err(error) => {
+                eprintln!("Text analysis failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend fixity [all|new] [limit]`: the admin "Verify now" pass from the shell (cron, or before a backup).
     // Exit status 1 when any file is corrupt, changed or lost since its baseline, so a scheduler can alert on it.
     if subcommand.as_deref() == Some("fixity") {

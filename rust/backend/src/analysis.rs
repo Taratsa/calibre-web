@@ -1,13 +1,10 @@
 //! `GET /api/analysis/corpus`: the stored corpus statistics of all analysed books, public and read-only.
 //!
-//! Flask (`analysis_corpus_api` / `load_corpus`) reads `<OCR cache dir>/../analysis/corpus.json`, a
-//! `{version, built_at, result}` object the corpus build writes, and never computes anything. It answers
-//! `200 {built_at, corpus: result}` (`Cache-Control: public, max-age=300`) when the file parses, its `version` equals
-//! `ANALYSIS_VERSION` and `result` is truthy, and `202 {"state":"pending"}` (`Cache-Control: no-store`) otherwise. This
-//! module does the same; any read, parse, version or result problem is the pending answer.
-//!
-//! The version is `ANALYSIS_VERSION` in `rust/taratsa_text/src/constants.rs` (13); bump it there, otherwise this route keeps
-//! answering pending for a corpus Flask would serve, or the reverse.
+//! Reads `<OCR cache dir>/../analysis/corpus.json`, a `{version, built_at, result}` snapshot, without recomputing it.
+//! Compatible snapshots return `200 {built_at, corpus: result}` (`Cache-Control: public, max-age=300`);
+//! read, parse, unsupported version or empty result problems return `202 {"state":"pending"}` (`Cache-Control: no-store`).
+//! The supported version window lives in `rust/taratsa_text/src/constants.rs`. Optional fields added in v14 need not
+//! exist in v13 snapshots, which remain available while newer analyses are built.
 
 use crate::AppState;
 use axum::Router;
@@ -21,6 +18,9 @@ use std::sync::Arc;
 
 /// `taratsa_text::ANALYSIS_VERSION`, the single definition (bump it in `rust/taratsa_text/src/constants.rs`).
 const ANALYSIS_VERSION: u64 = taratsa_text::ANALYSIS_VERSION as u64;
+/// `taratsa_text::MIN_SUPPORTED_ANALYSIS_VERSION`, the oldest compatible snapshot.
+const MIN_SUPPORTED_ANALYSIS_VERSION: u64 =
+    taratsa_text::constants::MIN_SUPPORTED_ANALYSIS_VERSION as u64;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/analysis/corpus", get(corpus))
@@ -38,7 +38,7 @@ async fn corpus(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-/// The 200 response for the stored corpus, or `None` when none was built for this version.
+/// The 200 response for a compatible stored corpus, or `None` when none is available.
 fn load(path: &Path) -> Option<Response> {
     let bytes = std::fs::read(path).ok()?;
     let Value::Object(mut payload) = serde_json::from_slice::<Value>(&bytes).ok()? else {
@@ -59,16 +59,18 @@ fn load(path: &Path) -> Option<Response> {
     ))
 }
 
-/// Python's `payload.get("version") != ANALYSIS_VERSION`: `12` and `12.0` match, a boolean or string does not.
+/// Accept integral JSON numbers in the supported window, including `13.0`, but not strings or booleans.
 fn version_matches(value: &Value) -> bool {
     match value {
         Value::Number(number) => number.as_u64().map_or_else(
             || {
-                number
-                    .as_f64()
-                    .is_some_and(|f| f == ANALYSIS_VERSION as f64)
+                number.as_f64().is_some_and(|f| {
+                    f.fract() == 0.0
+                        && (MIN_SUPPORTED_ANALYSIS_VERSION as f64..=ANALYSIS_VERSION as f64)
+                            .contains(&f)
+                })
             },
-            |n| n == ANALYSIS_VERSION,
+            |n| (MIN_SUPPORTED_ANALYSIS_VERSION..=ANALYSIS_VERSION).contains(&n),
         ),
         _ => false,
     }
@@ -174,6 +176,11 @@ mod tests {
         assert_pending(Some("[]")).await;
         assert_pending(Some("{}")).await;
         assert_pending(Some(&format!(
+            "{{\"version\":{},\"result\":{{\"documents\":3}}}}",
+            MIN_SUPPORTED_ANALYSIS_VERSION - 1
+        )))
+        .await;
+        assert_pending(Some(&format!(
             "{{\"version\":{},\"result\":{{\"a\":1}}}}",
             current + 1
         )))
@@ -189,27 +196,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serves_the_current_corpus_without_its_version() {
-        let dir = tempfile::tempdir().unwrap();
-        write_corpus(
-            dir.path(),
-            &format!(
-                "{{\"version\":{ANALYSIS_VERSION},\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{{\"documents\":3,\"words\":[\"kata\"]}}}}"
-            ),
-        );
-        let (status, cache, body) = get_corpus(dir.path()).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(cache, "public, max-age=300");
-        assert_eq!(
-            body,
-            "{\"built_at\":\"2026-12-01T00:00:00+00:00\",\"corpus\":{\"documents\":3,\"words\":[\"kata\"]}}\n"
-        );
+    async fn serves_legacy_and_current_corpora_without_optional_fields() {
+        for version in [13, ANALYSIS_VERSION] {
+            let dir = tempfile::tempdir().unwrap();
+            write_corpus(
+                dir.path(),
+                &format!(
+                    "{{\"version\":{version},\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{{\"documents\":3,\"words\":[\"kata\"]}}}}"
+                ),
+            );
+            let (status, cache, body) = get_corpus(dir.path()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(cache, "public, max-age=300");
+            assert_eq!(
+                body,
+                "{\"built_at\":\"2026-12-01T00:00:00+00:00\",\"corpus\":{\"documents\":3,\"words\":[\"kata\"]}}\n"
+            );
+        }
     }
 
     #[test]
     fn version_and_truthiness_follow_python() {
         assert!(version_matches(&json!(ANALYSIS_VERSION)));
         assert!(version_matches(&json!(ANALYSIS_VERSION as f64)));
+        assert!(version_matches(&json!(13)));
+        assert!(version_matches(&json!(13.0)));
+        assert!(!version_matches(&json!(12)));
+        assert!(!version_matches(&json!(
+            (MIN_SUPPORTED_ANALYSIS_VERSION - 1) as f64
+        )));
+        assert!(!version_matches(&json!((ANALYSIS_VERSION + 1) as f64)));
+        assert!(!version_matches(&json!(13.5)));
         assert!(!version_matches(&json!(true)));
         assert!(!version_matches(&json!("12")));
         assert!(truthy(&json!({"a": 0})));

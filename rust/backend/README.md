@@ -144,6 +144,14 @@ needed to preserve 2500 px on the long edge or the original size if smaller. Thi
 Use **Make a copy only** for review. **Compress and replace PDF** permanently replaces the original after checksum,
 page-count and savings checks (at least 1 MiB and 5%).
 
+`GET /api/analysis/corpus` serves a stored corpus snapshot whose integral version is within
+`MIN_SUPPORTED_ANALYSIS_VERSION` (13)..`ANALYSIS_VERSION` (14), including optional `word_trends`
+(publication-decade word over/under-representation; only reliable dates 1800..2029) and `ocr` plus `entities`
+summaries; older compatible snapshots need not carry the v14 optional fields. `202 {"state":"pending"}` when the
+version is unsupported or the file is missing. The admin button
+"Compute Text Analysis Now" and `taratsa_backend text-analysis` both rebuild it from the OCR cache. `/data` reads it
+server-side.
+
 Measured against live Flask (2026-11-27), Rust on a copy of `app.db` with the real OCR cache read-only: 1,200 random
 book/format pairs, 1,186 answered by Rust and identical to Flask in status, every header except `Date` and body; the 14
 Rust did not answer are Flask's (`available:false` for 11 PDFs not yet OCR'd, 404 for 3 books whose PDF is not a PDF).

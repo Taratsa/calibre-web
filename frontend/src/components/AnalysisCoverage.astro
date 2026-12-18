@@ -1,0 +1,73 @@
+---
+import type { CollectionAnalytics } from "~/data/types";
+interface Props {
+  analytics: CollectionAnalytics;
+}
+const { analytics } = Astro.props;
+const { coverage } = analytics;
+const n = new Intl.NumberFormat("id-ID");
+const percent = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 1 });
+const rows = [
+  ["Profil teks", coverage.text],
+  ["Entitas", coverage.entities],
+  ["Nada kalimat (model)", coverage.sentenceTone],
+  ["Sentimen kata (leksikon)", coverage.sentiment],
+  ["Tahun terbit andal", coverage.reliableDate],
+  ["Bahasa diketahui", coverage.languageKnown],
+] as const;
+---
+
+<section class="coverage" aria-labelledby="analysis-coverage">
+  <h2 id="analysis-coverage">Kelengkapan analisis</h2>
+  <p>
+    Setiap analisis memakai bagian koleksi yang berbeda. Angka menunjukkan buku yang tercakup, bukan
+    ukuran ketepatan hasil. Baca <a href="/data/metodologi/">metode dan batasannya</a>.
+  </p>
+  <dl>
+    {rows.map(([label, count]) => (
+      <div>
+        <dt>{label}</dt>
+        <dd>
+          {n.format(count)} dari {n.format(coverage.total)} buku ·{" "}
+          {coverage.total ? percent.format(count / coverage.total) : "—"}
+        </dd>
+      </div>
+    ))}
+  </dl>
+  <p class="note">
+    Snapshot {analytics.generated_at.slice(0, 10)} · {n.format(analytics.total_books)} buku dalam
+    katalog.
+  </p>
+</section>
+<style>
+  .coverage {
+    margin-bottom: 2.5rem;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  dl > div {
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    padding: 1rem;
+    background: var(--surface);
+  }
+  dt {
+    font-weight: 600;
+  }
+  dd {
+    margin: 0.5rem 0 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .note {
+    font-size: 0.85rem;
+    color: var(--muted-strong);
+  }
+  @media (max-width: 640px) {
+    dl {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

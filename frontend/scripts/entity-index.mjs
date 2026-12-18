@@ -115,6 +115,57 @@ export function buildEntityIndex(
   return { index, pages };
 }
 
+export const RELATED_TOP_PER_CATEGORY = 200;
+export const RELATED_MIN_BOOKS = 2;
+
+/** Keep bounded co-occurrence edges pointing to the most widely covered names. */
+export function buildEntityRelated(entities, pages, { topPerCategory = RELATED_TOP_PER_CATEGORY, minBooks = RELATED_MIN_BOOKS, limit = 8 } = {}) {
+  const lookup = new Map();
+  const candidates = new Set();
+  const metadata = new Map();
+  for (const [key, page] of Object.entries(pages)) {
+    const slash = key.indexOf('/');
+    const category = key.slice(0, slash);
+    metadata.set(key, { category, slug: key.slice(slash + 1), ...page });
+    lookup.set(`${category}/${page.name.trim().toLowerCase()}`, key);
+  }
+  for (const category of CATEGORIES) {
+    const ranked = [...metadata].filter(([, page]) => page.category === category).sort((a, b) => b[1].books.length - a[1].books.length || b[1].mentions - a[1].mentions || a[1].name.localeCompare(b[1].name, 'id'));
+    for (const [key] of ranked.slice(0, topPerCategory)) candidates.add(key);
+  }
+  const edges = new Map();
+  for (const record of entities.values()) {
+    const present = new Set();
+    for (const category of CATEGORIES) {
+      for (const [name] of record[category] ?? []) {
+        const key = lookup.get(`${category}/${name.trim().toLowerCase()}`);
+        if (key) present.add(key);
+      }
+    }
+    for (const target of present) {
+      if (!candidates.has(target)) continue;
+      for (const source of present) {
+        if (source === target) continue;
+        let neighbors = edges.get(source);
+        if (!neighbors) {
+          neighbors = new Map();
+          edges.set(source, neighbors);
+        }
+        neighbors.set(target, (neighbors.get(target) ?? 0) + 1);
+      }
+    }
+  }
+  const related = {};
+  for (const source of [...edges.keys()].sort()) {
+    const rows = [...edges.get(source)].filter(([, count]) => count >= minBooks).map(([target, count]) => {
+      const page = metadata.get(target);
+      return [page.category, page.slug, page.name, count];
+    }).sort((a, b) => b[3] - a[3] || CATEGORIES.indexOf(a[0]) - CATEGORIES.indexOf(b[0]) || a[2].localeCompare(b[2], 'id')).slice(0, limit);
+    if (rows.length) related[source] = rows;
+  }
+  return related;
+}
+
 /**
  * The spelling to show for one merged name: the variant with the most mentions across the processed books, then a
  * capitalised one (the model emits both "Revolusi Indonesia" and "revolusi Indonesia"; the lowercase form must not

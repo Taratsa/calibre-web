@@ -259,6 +259,79 @@ pub fn scan_rows(metadata_db: &Path, book_ids: &[i64]) -> Result<Vec<ScanRow>, S
         .collect())
 }
 
+/// Cache names are compared, not their contents: the exact current key is a ready result, and any other `<id>-*.json`
+/// (an older version or a changed source) is a stale result for that book.
+fn prioritize_scan(rows: &mut [ScanRow], config: &Config) {
+    use crate::ocr_status::{CacheKey, cache_file_name, mtime_ns};
+    let mut names: Vec<String> = Vec::with_capacity(rows.len());
+    let mut fresh = std::collections::HashSet::new();
+    for row in rows.iter() {
+        let file = config.library.join(&row.path).join(format!(
+            "{}.{}",
+            row.name,
+            row.format.to_ascii_lowercase()
+        ));
+        let Some(meta) = std::fs::metadata(file)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+        else {
+            continue;
+        };
+        let Some(name) = mtime_ns(&meta).map(|mtime| {
+            cache_file_name(&CacheKey {
+                book_id: row.book,
+                format: &row.format,
+                name: &row.name,
+                size: meta.len(),
+                mtime_ns: mtime,
+            })
+        }) else {
+            continue;
+        };
+        if std::fs::metadata(config.cache_dir.join(&name)).is_ok() {
+            fresh.insert((row.book, row.format.clone()));
+        }
+        names.push(name);
+    }
+    let current: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+    let wanted: std::collections::HashSet<i64> = rows.iter().map(|row| row.book).collect();
+    let mut previous = std::collections::HashSet::new();
+    if let Ok(files) = std::fs::read_dir(&config.cache_dir) {
+        for file in files.flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if !name.ends_with(".json") || current.contains(name.as_ref()) {
+                continue;
+            }
+            let Some(id) = name.split_once('-').and_then(|(id, _)| id.parse().ok()) else {
+                continue;
+            };
+            if !wanted.contains(&id) {
+                continue;
+            }
+            // Read only the few stale candidates to learn their format; current files are settled by name above.
+            let Ok(bytes) = std::fs::read(file.path()) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                continue;
+            };
+            let Some(format) = value["request"]["format"].as_str() else {
+                continue;
+            };
+            previous.insert((id, format.to_ascii_uppercase()));
+        }
+    }
+    crate::analysis_job::prioritize(rows, |row| {
+        let priority = if fresh.contains(&(row.book, row.format.clone())) {
+            2
+        } else {
+            u8::from(previous.contains(&(row.book, row.format.clone())))
+        };
+        (priority, row.book)
+    });
+}
+
 /// How many newly processed files, and how many skipped or failed ones, the task message names before "+N more".
 const NEW_LISTED: usize = 10;
 const PROBLEMS_LISTED: usize = 5;
@@ -491,7 +564,8 @@ pub fn run_scan(
     progress: &mut dyn FnMut(f64),
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<String, String> {
-    let rows = scan_rows(metadata_db, book_ids)?;
+    let mut rows = scan_rows(metadata_db, book_ids)?;
+    prioritize_scan(&mut rows, config);
     let total = rows.len();
     if total == 0 {
         return Ok("No PDF or EPUB files require OCR".to_owned());
@@ -688,6 +762,81 @@ pub fn scheduled_scan(state: &AppState, settings: &crate::settings::Settings) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_results_precede_stale_and_current_ocr() {
+        use crate::ocr_status::{CacheKey, cache_file_name, mtime_ns};
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config {
+            library: directory.path().join("library"),
+            cache_dir: directory.path().join("cache"),
+            index_fulltext: false,
+        };
+        std::fs::create_dir_all(&config.library).unwrap();
+        std::fs::create_dir_all(&config.cache_dir).unwrap();
+        let mut rows: Vec<_> = [10, 20, 30, 40, 50, 60]
+            .into_iter()
+            .map(|book| ScanRow {
+                book,
+                format: "PDF".into(),
+                name: book.to_string(),
+                path: String::new(),
+            })
+            .collect();
+        rows.push(ScanRow {
+            book: 20,
+            format: "EPUB".into(),
+            name: "20".into(),
+            path: String::new(),
+        });
+        for row in &rows {
+            let path = config.library.join(format!("{}.pdf", row.name));
+            std::fs::write(&path, b"fixture").unwrap();
+            if [10, 40].contains(&row.book) {
+                continue;
+            }
+            let meta = std::fs::metadata(path).unwrap();
+            let key = CacheKey {
+                book_id: row.book,
+                format: "PDF",
+                name: &row.name,
+                size: meta.len(),
+                mtime_ns: mtime_ns(&meta).unwrap(),
+            };
+            let name = if [20, 50].contains(&row.book) {
+                format!("{}-old.json", row.book)
+            } else {
+                cache_file_name(&key)
+            };
+            std::fs::write(
+                config.cache_dir.join(name),
+                serde_json::json!({
+                    "request": {"book_id": row.book, "format": "PDF"},
+                    "result": {"status": "ready", "markdown_html": "text", "page_count": 1,
+                        "pages_routed_to_ocr": 1, "processing_time_ms": 1}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        prioritize_scan(&mut rows, &config);
+        let order: Vec<_> = rows
+            .iter()
+            .map(|row| (row.book, row.format.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (40, "PDF"),
+                (20, "EPUB"),
+                (10, "PDF"),
+                (50, "PDF"),
+                (20, "PDF"),
+                (60, "PDF"),
+                (30, "PDF")
+            ]
+        );
+    }
 
     fn extracted(book: i64, format: &str, name: &str, pages: i64, ocr_pages: i64) -> Extracted {
         Extracted {

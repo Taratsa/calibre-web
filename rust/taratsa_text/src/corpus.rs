@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::constants::*;
+use crate::orthography::Spelling;
 use crate::sentiment;
 use crate::text::{Tokenized, lower_tokens, mtld, tokenize};
 use crate::value::{Map, Value, list};
@@ -19,6 +20,39 @@ pub struct BatchDocument {
     pub book_id: Option<i64>,
     pub authors: Vec<(i64, String)>,
     pub languages: Vec<String>,
+    pub year: Option<i32>,
+}
+
+/// Publication-decade buckets for word trends, ascending: pre-1900 then 1900..2020 in ten-year steps.
+const TREND_BUCKET_COUNT: usize = 14;
+const TREND_KEYS: [&str; TREND_BUCKET_COUNT] = [
+    "pre1900", "1900", "1910", "1920", "1930", "1940", "1950", "1960", "1970", "1980", "1990",
+    "2000", "2010", "2020",
+];
+
+fn trend_bucket(year: i32) -> Option<usize> {
+    if !(TREND_YEAR_MIN..=TREND_YEAR_MAX).contains(&year) {
+        return None;
+    }
+    if year < 1900 {
+        Some(0)
+    } else {
+        Some(1 + ((year - 1900) / 10) as usize)
+    }
+}
+
+struct TrendBucket {
+    books: u64,
+    tokens: u64,
+    candidate_tokens: Vec<u64>,
+    candidate_books: Vec<u32>,
+}
+
+struct Trends {
+    candidates: Vec<u32>,
+    lookup: FxHashMap<Box<str>, usize>,
+    buckets: Vec<TrendBucket>,
+    overall_candidate_tokens: Vec<u64>,
 }
 
 struct Word {
@@ -111,6 +145,10 @@ struct BookCounts {
     candidates: Vec<(u32, u32)>,
     phrases: Vec<(Gram, u32)>,
     authors: Vec<i64>,
+    /// Reliable publication year, when known.
+    year: Option<i32>,
+    /// Old-spelling key, only for explicitly Indonesian/Malay books.
+    spelling: Option<&'static str>,
     /// (positive, negative) weighted hits, None when the book is not in a scored language or has too few hits.
     sentiment: Option<SentimentScore>,
 }
@@ -365,6 +403,10 @@ pub(crate) fn round2(value: f64) -> f64 {
     format!("{value:.2}").parse().unwrap_or(value)
 }
 
+fn round3(value: f64) -> f64 {
+    format!("{value:.3}").parse().unwrap_or(value)
+}
+
 pub static AUTHOR_PLACEHOLDERS: LazyLock<FxHashSet<&'static str>> = LazyLock::new(|| {
     [
         "tidak diketahui",
@@ -403,6 +445,7 @@ pub struct Builder {
     author_names: FxHashMap<i64, String>,
     books: Vec<(i64, BookCounts)>,
     book_index: FxHashMap<i64, usize>,
+    trends: Option<Trends>,
     sentiment: SentimentSets,
     /// Tokenizing workers. Kept below the core count so the gevent web loop (one core) keeps being served.
     pool: rayon::ThreadPool,
@@ -446,6 +489,7 @@ impl Builder {
             author_names: FxHashMap::default(),
             books: Vec::new(),
             book_index: FxHashMap::default(),
+            trends: None,
             sentiment: SentimentSets::new(sentiment, language),
             pool: rayon::ThreadPoolBuilder::new()
                 .num_threads(
@@ -569,7 +613,27 @@ impl Builder {
         authors: &[(i64, String)],
         languages: &[String],
     ) -> bool {
-        self.add_tokenized(tokenize(markup), book_format, book_id, authors, languages)
+        self.add_with_year(markup, book_format, book_id, authors, languages, None)
+    }
+
+    /// Add one document with a reliable publication year; False when it holds no words.
+    pub fn add_with_year(
+        &mut self,
+        markup: &str,
+        book_format: &str,
+        book_id: Option<i64>,
+        authors: &[(i64, String)],
+        languages: &[String],
+        year: Option<i32>,
+    ) -> bool {
+        self.add_tokenized(
+            tokenize(markup),
+            book_format,
+            book_id,
+            authors,
+            languages,
+            year,
+        )
     }
 
     /// Add a batch. Tokenizing is pure, so it runs on the pool; the counting stays serial and in input order, because
@@ -589,6 +653,7 @@ impl Builder {
                     d.book_id,
                     &d.authors,
                     &d.languages,
+                    d.year,
                 )
             })
             .collect()
@@ -601,7 +666,12 @@ impl Builder {
         book_id: Option<i64>,
         authors: &[(i64, String)],
         languages: &[String],
+        year: Option<i32>,
     ) -> bool {
+        let spelling = document
+            .spelling
+            .filter(|_| languages.iter().any(|code| code == "ind" || code == "msa"))
+            .map(Spelling::key);
         let mut sentences: Vec<Vec<u32>> = Vec::with_capacity(document.sentences.len());
         let mut flat: Vec<u32> = Vec::new();
         for sentence in &document.sentences {
@@ -722,6 +792,8 @@ impl Builder {
                 candidates,
                 phrases,
                 authors: authors.iter().map(|(id, _)| *id).collect(),
+                year,
+                spelling,
                 sentiment: (positive + negative >= SENTIMENT_MIN_HITS).then(|| SentimentScore {
                     positive,
                     negative,
@@ -849,6 +921,174 @@ impl Builder {
             .collect()
     }
 
+    /// Select the trend candidate vocabulary and record each dated profile's decade totals. Call after the normal
+    /// add pass; [`Builder::add_trends`] then counts the candidates on a second pass over the dated documents.
+    pub fn prepare_trends(&mut self) {
+        let mut candidates: Vec<u32> = (0..self.vocab.len() as u32)
+            .filter(|&id| {
+                let word = &self.vocab[id as usize];
+                !word.is_stop
+                    && word.chars >= TREND_MIN_CHARS
+                    && self.document_frequency[id as usize] >= TREND_MIN_DOCUMENTS
+            })
+            .collect();
+        candidates.sort_by(|&a, &b| {
+            self.document_frequency[b as usize]
+                .cmp(&self.document_frequency[a as usize])
+                .then_with(|| self.word(a).cmp(self.word(b)))
+        });
+        candidates.truncate(TREND_CANDIDATES);
+        let count = candidates.len();
+        let lookup = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (Box::<str>::from(self.word(id)), index))
+            .collect();
+        let mut buckets: Vec<TrendBucket> = (0..TREND_BUCKET_COUNT)
+            .map(|_| TrendBucket {
+                books: 0,
+                tokens: 0,
+                candidate_tokens: vec![0; count],
+                candidate_books: vec![0; count],
+            })
+            .collect();
+        for (_, book) in &self.books {
+            let Some(index) = book.year.and_then(trend_bucket) else {
+                continue;
+            };
+            buckets[index].books += 1;
+            buckets[index].tokens += book.words;
+        }
+        self.trends = Some(Trends {
+            candidates,
+            lookup,
+            buckets,
+            overall_candidate_tokens: vec![0; count],
+        });
+    }
+
+    /// Count trend candidates for the dated profiled documents of a second pass. Normal corpus statistics are not
+    /// changed; only documents with a book id, a reliable year in range and a decade bucket are counted.
+    pub fn add_trends(&mut self, documents: &[BatchDocument]) {
+        if self.trends.is_none() {
+            return;
+        }
+        let eligible: Vec<(&BatchDocument, usize)> = documents
+            .iter()
+            .filter_map(|document| {
+                document.book_id?;
+                Some((document, document.year.and_then(trend_bucket)?))
+            })
+            .collect();
+        if eligible.is_empty() {
+            return;
+        }
+        let tokenized: Vec<Tokenized> = self.pool.install(|| {
+            eligible
+                .par_iter()
+                .map(|(document, _)| tokenize(&document.markup))
+                .collect()
+        });
+        let Some(trends) = self.trends.as_mut() else {
+            return;
+        };
+        let mut counts = vec![0u32; trends.candidates.len()];
+        let mut touched: Vec<usize> = Vec::new();
+        for ((_, bucket_index), tokenized) in eligible.into_iter().zip(tokenized) {
+            touched.clear();
+            for sentence in &tokenized.sentences {
+                for token in sentence {
+                    if let Some(&index) = trends.lookup.get(token.as_str()) {
+                        if counts[index] == 0 {
+                            touched.push(index);
+                        }
+                        counts[index] += 1;
+                    }
+                }
+            }
+            for &index in &touched {
+                let count = u64::from(counts[index]);
+                trends.buckets[bucket_index].candidate_tokens[index] += count;
+                trends.buckets[bucket_index].candidate_books[index] += 1;
+                trends.overall_candidate_tokens[index] += count;
+                counts[index] = 0;
+            }
+        }
+    }
+
+    /// The `word_trends` corpus result, `None` until [`Builder::prepare_trends`] has run.
+    pub fn trends_result(&self) -> Option<Value> {
+        let trends = self.trends.as_ref()?;
+        let overall_tokens: u64 = trends.buckets.iter().map(|bucket| bucket.tokens).sum();
+        let overall_share = |index: usize| -> f64 {
+            if overall_tokens == 0 {
+                0.0
+            } else {
+                trends.overall_candidate_tokens[index] as f64 / overall_tokens as f64
+            }
+        };
+        let mut buckets: Vec<Value> = Vec::new();
+        for (bucket_index, bucket) in trends.buckets.iter().enumerate() {
+            if bucket.books < TREND_MIN_BOOKS {
+                continue;
+            }
+            let bucket_tokens = bucket.tokens as f64;
+            let mut rows: Vec<(&str, u64, u32, f64, u64)> =
+                Vec::with_capacity(trends.candidates.len());
+            for (index, &word_id) in trends.candidates.iter().enumerate() {
+                let tokens = bucket.candidate_tokens[index];
+                let books = bucket.candidate_books[index];
+                let overall = trends.overall_candidate_tokens[index];
+                let base = overall_share(index);
+                let ratio = if base > 0.0 && bucket_tokens > 0.0 {
+                    round3((tokens as f64 / bucket_tokens) / base)
+                } else {
+                    0.0
+                };
+                rows.push((self.word(word_id), tokens, books, ratio, overall));
+            }
+            let mut over: Vec<&(&str, u64, u32, f64, u64)> = rows
+                .iter()
+                .filter(|row| {
+                    row.1 >= TREND_OVER_MIN_TOKENS && row.2 >= TREND_OVER_MIN_BOOKS && row.3 > 1.0
+                })
+                .collect();
+            over.sort_by(|a, b| {
+                b.3.partial_cmp(&a.3)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.0.cmp(b.0))
+            });
+            over.truncate(TREND_LIST);
+            let mut under: Vec<&(&str, u64, u32, f64, u64)> =
+                rows.iter().filter(|row| row.3 < 1.0).collect();
+            under.sort_by(|a, b| {
+                a.3.partial_cmp(&b.3)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| b.4.cmp(&a.4))
+                    .then_with(|| a.0.cmp(b.0))
+            });
+            under.truncate(TREND_LIST);
+            let rows_json = |items: &[&(&str, u64, u32, f64, u64)]| -> Vec<Value> {
+                items
+                    .iter()
+                    .map(|row| list([row.0.into(), row.1.into(), row.2.into(), row.3.into()]))
+                    .collect()
+            };
+            let mut entry = Map::new();
+            entry.set("key", TREND_KEYS[bucket_index]);
+            entry.set("books", bucket.books);
+            entry.set("tokens", bucket.tokens);
+            entry.set("over", rows_json(&over));
+            entry.set("under", rows_json(&under));
+            buckets.push(entry.into());
+        }
+        let mut result = Map::new();
+        result.set("candidates", trends.candidates.len());
+        result.set("buckets", buckets);
+        Some(result.into())
+    }
+
     /// Per-book profiles keyed by book id (the keys are written as decimal text, as `json.dumps` writes int keys).
     pub fn book_text(&self, similar: FxHashMap<i64, Vec<(i64, f64)>>) -> Map {
         let documents = self.lengths.len();
@@ -879,6 +1119,9 @@ impl Builder {
             distinct.truncate(BOOK_WORDS);
 
             let mut profile = Map::new();
+            if let Some(spelling) = book.spelling {
+                profile.set("spelling", spelling);
+            }
             profile.set("words", book.words);
             let lower = sorted_lengths.partition_point(|&length| length < book.words);
             profile.set("longer_than", 100 * lower as u64 / documents as u64);
@@ -1147,6 +1390,9 @@ impl Builder {
             })
             .collect();
         result.set("frequency", frequency_rows);
+        if let Some(trends) = self.trends_result() {
+            result.set("word_trends", trends);
+        }
         Some(result)
     }
 }
@@ -1192,6 +1438,7 @@ mod tests {
                 book_id: Some(index as i64 + 1),
                 authors: vec![(7, "Penulis".to_string())],
                 languages: vec!["ind".to_string()],
+                year: None,
             })
             .collect()
     }
@@ -1233,6 +1480,197 @@ mod tests {
         assert_eq!(serial.books.len(), batched.books.len());
         assert_eq!(serial.document_count(), 4);
         assert_eq!(batched.document_count(), 4);
+    }
+
+    fn profile_entry<'a>(profiles: &'a Map, book_id: i64, key: &str) -> Option<&'a Value> {
+        let profile = match &profiles
+            .0
+            .iter()
+            .find(|(id, _)| *id == book_id.to_string())?
+            .1
+        {
+            Value::Map(profile) => profile,
+            _ => return None,
+        };
+        profile
+            .0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    #[test]
+    fn spelling_is_profile_only_for_explicit_indonesian_or_malay() {
+        let old = format!("<p>{} djalan tjerita oentoek</p>", "kata ".repeat(300));
+        let modern = format!("<p>{}</p>", "kata ".repeat(300));
+        let short = "<p>djalan tjerita</p>";
+        let mut builder = builder();
+        let ind = vec!["ind".to_string()];
+        let msa = vec!["msa".to_string()];
+        let eng = vec!["eng".to_string()];
+        let none: Vec<String> = Vec::new();
+        assert!(builder.add(&old, "EPUB", Some(1), &[], &ind));
+        assert!(builder.add(&old, "EPUB", Some(2), &[], &msa));
+        assert!(builder.add(&old, "EPUB", Some(3), &[], &eng));
+        assert!(builder.add(&old, "EPUB", Some(4), &[], &none));
+        assert!(builder.add(short, "EPUB", Some(5), &[], &ind));
+        assert!(builder.add(&modern, "EPUB", Some(6), &[], &ind));
+        let profiles = builder.book_text(FxHashMap::default());
+        assert_eq!(
+            profile_entry(&profiles, 1, "spelling"),
+            Some(&Value::Str("van_ophuijsen".into()))
+        );
+        assert_eq!(
+            profile_entry(&profiles, 2, "spelling"),
+            Some(&Value::Str("van_ophuijsen".into()))
+        );
+        assert_eq!(profile_entry(&profiles, 3, "spelling"), None);
+        assert_eq!(profile_entry(&profiles, 4, "spelling"), None);
+        assert_eq!(profile_entry(&profiles, 5, "spelling"), None);
+        assert_eq!(
+            profile_entry(&profiles, 6, "spelling"),
+            Some(&Value::Str("modern".into()))
+        );
+    }
+
+    fn trend_documents() -> Vec<BatchDocument> {
+        let mut documents: Vec<BatchDocument> = Vec::new();
+        let mut add_group = |start: i64, count: i64, year: Option<i32>, words: &str| {
+            for offset in 0..count {
+                documents.push(BatchDocument {
+                    markup: format!("<p>{words}</p>"),
+                    book_format: "PDF".to_string(),
+                    book_id: Some(start + offset),
+                    authors: Vec::new(),
+                    languages: vec!["ind".to_string()],
+                    year,
+                });
+            }
+        };
+        add_group(
+            1,
+            20,
+            Some(1950),
+            "modern dan yang kata kata kata kata kata kata kata kata",
+        );
+        add_group(
+            21,
+            20,
+            Some(1960),
+            "lama sering sering kata kata kata kata kata kata kata kata",
+        );
+        add_group(
+            41,
+            19,
+            Some(1980),
+            "dan yang dan kata kata kata kata kata kata kata kata",
+        );
+        add_group(60, 1, None, "dan yang");
+        documents
+    }
+
+    #[test]
+    fn trends_rank_over_and_under_words_per_eligible_decade() {
+        let documents = trend_documents();
+        let mut batched = builder();
+        batched.add_many(&documents);
+        let plain = batched.result().unwrap();
+        assert!(plain.0.iter().all(|(key, _)| key != "word_trends"));
+
+        batched.prepare_trends();
+        let before = batched.result().unwrap();
+        batched.add_trends(&documents);
+        let after = batched.result().unwrap();
+        let without_trends = |map: &Map| {
+            let mut copy = map.clone();
+            copy.0.retain(|(key, _)| key != "word_trends");
+            Value::Map(copy).dumps()
+        };
+        assert_eq!(without_trends(&before), without_trends(&after));
+
+        let trends = after
+            .0
+            .iter()
+            .find(|(key, _)| key == "word_trends")
+            .map(|(_, value)| value.clone())
+            .expect("word_trends");
+        let Value::Map(trends) = trends else {
+            panic!("trends object");
+        };
+        let field = |map: &Map, key: &str| -> Value {
+            map.0
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(field(&trends, "candidates"), Value::Int(4));
+        let Value::List(buckets) = field(&trends, "buckets") else {
+            panic!("bucket list");
+        };
+        let keys: Vec<String> = buckets
+            .iter()
+            .map(|bucket| match bucket {
+                Value::Map(bucket) => match field(bucket, "key") {
+                    Value::Str(key) => key,
+                    _ => panic!("bucket key"),
+                },
+                _ => panic!("bucket object"),
+            })
+            .collect();
+        assert_eq!(keys, vec!["1950", "1960"]);
+
+        let bucket = |key: &str| -> Map {
+            buckets
+                .iter()
+                .find_map(|bucket| match bucket {
+                    Value::Map(bucket) if field(bucket, "key") == Value::Str(key.into()) => {
+                        Some(bucket.clone())
+                    }
+                    _ => None,
+                })
+                .expect("bucket")
+        };
+        let buckets_1950 = bucket("1950");
+        let buckets_1960 = bucket("1960");
+        assert_eq!(field(&buckets_1950, "books"), Value::Int(20));
+        assert_eq!(field(&buckets_1950, "tokens"), Value::Int(220));
+        assert_eq!(field(&buckets_1960, "books"), Value::Int(20));
+        assert_eq!(field(&buckets_1960, "tokens"), Value::Int(220));
+        assert_eq!(
+            field(&buckets_1950, "over").dumps(),
+            "[[\"modern\",20,20,2.95]]"
+        );
+        assert_eq!(
+            field(&buckets_1950, "under").dumps(),
+            "[[\"sering\",0,0,0.0],[\"lama\",0,0,0.0]]"
+        );
+        assert_eq!(
+            field(&buckets_1960, "over").dumps(),
+            "[[\"sering\",40,20,2.95],[\"lama\",20,20,2.95]]"
+        );
+        assert_eq!(
+            field(&buckets_1960, "under").dumps(),
+            "[[\"modern\",0,0,0.0]]"
+        );
+
+        let mut serial = builder();
+        for document in &documents {
+            serial.add_with_year(
+                &document.markup,
+                &document.book_format,
+                document.book_id,
+                &document.authors,
+                &document.languages,
+                document.year,
+            );
+        }
+        serial.prepare_trends();
+        serial.add_trends(&documents);
+        assert_eq!(
+            Value::Map(serial.result().unwrap()).dumps(),
+            Value::Map(after).dumps()
+        );
     }
 
     #[test]

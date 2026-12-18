@@ -26,26 +26,43 @@ pub enum Spelling {
     VanOphuijsen,
 }
 
+impl Spelling {
+    /// The spelling key stored in the book profile.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Spelling::Modern => "modern",
+            Spelling::Soewandi => "soewandi",
+            Spelling::VanOphuijsen => "van_ophuijsen",
+        }
+    }
+}
+
+/// Shared thresholds: enough tokens, then `dj`/`tj` share for Van Ophuijsen, else `oe` share for Soewandi,
+/// else modern. `None` below `DETECT_MIN_TOKENS`, where a document cannot decide the question.
+pub(crate) fn from_counts(tokens: usize, dj_tj: usize, oe: usize) -> Option<Spelling> {
+    if tokens < DETECT_MIN_TOKENS {
+        return None;
+    }
+    let share = |hits: usize| hits as f64 / tokens as f64;
+    if share(dj_tj) >= VAN_SHARE {
+        Some(Spelling::VanOphuijsen)
+    } else if share(oe) >= OE_SHARE {
+        Some(Spelling::Soewandi)
+    } else {
+        Some(Spelling::Modern)
+    }
+}
+
 /// The spelling system a document is written in, from its share of `dj`/`tj` and `oe` tokens.
 pub fn detect(text: &str) -> Spelling {
     let tokens: Vec<&str> = TOKEN.find_iter(text).map(|found| found.as_str()).collect();
-    if tokens.len() < DETECT_MIN_TOKENS {
-        return Spelling::Modern;
-    }
     let count = |pattern: &str| {
         tokens
             .iter()
             .filter(|token| token.contains(pattern))
-            .count() as f64
+            .count()
     };
-    let share = |hits: f64| hits / tokens.len() as f64;
-    if share(count("dj") + count("tj")) >= VAN_SHARE {
-        Spelling::VanOphuijsen
-    } else if share(count("oe")) >= OE_SHARE {
-        Spelling::Soewandi
-    } else {
-        Spelling::Modern
-    }
+    from_counts(tokens.len(), count("dj") + count("tj"), count("oe")).unwrap_or(Spelling::Modern)
 }
 
 /// Rewrite one token to modern spelling. Tokens without old-spelling letters come back unchanged.
@@ -131,6 +148,27 @@ mod tests {
         for word in ["jalan", "cerita", "yang", "saja", "menjadi"] {
             assert_eq!(normalize(word, Spelling::Modern), word);
         }
+    }
+
+    #[test]
+    fn counts_below_the_token_floor_are_unknown_and_states_use_the_thresholds() {
+        assert_eq!(from_counts(299, 2, 499), None);
+        assert_eq!(from_counts(300, 1, 0), Some(Spelling::Modern));
+        assert_eq!(from_counts(300, 2, 0), Some(Spelling::VanOphuijsen));
+        assert_eq!(from_counts(500, 2, 1), Some(Spelling::VanOphuijsen));
+        assert_eq!(from_counts(500, 0, 1), Some(Spelling::Soewandi));
+        assert_eq!(from_counts(500, 0, 0), Some(Spelling::Modern));
+        assert_eq!(Spelling::Modern.key(), "modern");
+        assert_eq!(Spelling::Soewandi.key(), "soewandi");
+        assert_eq!(Spelling::VanOphuijsen.key(), "van_ophuijsen");
+    }
+
+    #[test]
+    fn a_short_document_is_unknown_but_detect_still_calls_it_modern() {
+        let short = "djalan tjerita oentoek jang";
+        assert_eq!(detect(short), Spelling::Modern);
+        let text = format!("{} djalan tjerita oentoek jang ", "kata ".repeat(300));
+        assert_eq!(detect(&text), Spelling::VanOphuijsen);
     }
 
     #[test]

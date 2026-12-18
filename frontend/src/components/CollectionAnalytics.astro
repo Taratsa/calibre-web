@@ -1,0 +1,398 @@
+---
+import type { CollectionAnalytics, EntityCategory } from "~/data/types";
+import { ENTITY_KIND_LABELS, kindPath } from "~/utils/entities";
+interface Props {
+  analytics: CollectionAnalytics;
+}
+const { analytics: a } = Astro.props;
+const nf = new Intl.NumberFormat("id-ID");
+const n = (value: number) => nf.format(value);
+const decimal = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });
+const percent = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 1 });
+const score = (value: number | null) => (value === null ? "—" : decimal.format(value));
+const share = (value: number | null) => (value === null ? "—" : percent.format(value));
+const groups = [
+  { label: "Format", rows: a.cohorts.formats },
+  { label: "Bahasa", rows: a.cohorts.languages },
+  { label: "Dekade terbit", rows: a.cohorts.decades },
+];
+const kinds: EntityCategory[] = ["person", "organization", "location", "event", "law", "year"];
+const spellingBooks = a.spelling.totals.reduce((sum, row) => sum + row.books, 0);
+const spellingMax = Math.max(1, ...a.spelling.totals.map((row) => row.books));
+const spellingLabels = {
+  van_ophuijsen: "Ejaan Van Ophuijsen",
+  soewandi: "Ejaan Soewandi",
+  modern: "Ejaan modern",
+};
+const emotionNames: Record<string, string> = {
+  sadness: "Sedih",
+  anger: "Marah",
+  love: "Cinta",
+  fear: "Takut",
+  happy: "Senang",
+  admiration: "Kagum",
+  amusement: "Geli",
+  annoyance: "Kesal",
+  approval: "Setuju",
+  caring: "Peduli",
+  confusion: "Bingung",
+  curiosity: "Penasaran",
+  desire: "Ingin",
+  disappointment: "Kecewa",
+  disapproval: "Tidak setuju",
+  disgust: "Jijik",
+  embarrassment: "Malu",
+  excitement: "Antusias",
+  frustration: "Frustrasi",
+  gratitude: "Syukur",
+  grief: "Duka",
+  joy: "Senang",
+  nervousness: "Gugup",
+  optimism: "Optimis",
+  pride: "Bangga",
+  realization: "Sadar",
+  relief: "Lega",
+  remorse: "Menyesal",
+  surprise: "Terkejut",
+  contempt: "Meremehkan",
+  neutral: "Netral",
+};
+// Missing sections break the line instead of suggesting an observed transition.
+function arcPath(values: (number | null)[]): string {
+  let path = "";
+  let connected = false;
+  values.forEach((value, i) => {
+    if (value === null) {
+      connected = false;
+      return;
+    }
+    path += `${connected ? "L" : "M"}${4 + (i * 192) / 15},${44 - value * 40} `;
+    connected = true;
+  });
+  return path;
+}
+---
+
+<div class="collection-analytics">
+  {groups.some((group) => group.rows.length) && (
+    <section aria-labelledby="cohorts">
+      <h2 id="cohorts">Komposisi teks yang dianalisis</h2>
+      <p>
+        Hanya buku berprofil teks yang masih ada dalam katalog. Kata berarti token, termasuk kata
+        umum. EPUB dipilih jika tersedia; selebihnya PDF. Jumlah kata tidak sama dengan jumlah buku:
+        beberapa buku panjang dapat mendominasi korpus. Dekade hanya memakai tanggal terbit andal.
+      </p>
+      {groups
+        .filter((group) => group.rows.length)
+        .map((group) => (
+          <div
+            class="table-wrap"
+            role="region"
+            aria-label={`Komposisi menurut ${group.label.toLowerCase()}`}
+            tabindex="0"
+          >
+            <table>
+              <caption>{group.label}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Kelompok</th>
+                  <th scope="col">Buku</th>
+                  <th scope="col">Kata (token)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {group.rows.map((row) => (
+                  <tr>
+                    <th scope="row">{row.label}</th>
+                    <td>{n(row.books)}</td>
+                    <td>{n(row.tokens)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+    </section>
+  )}
+  {a.pulse.length > 0 && (
+    <section aria-labelledby="collection-pulse">
+      <h2 id="collection-pulse">Denyut koleksi menurut dekade terbit</h2>
+      <p>
+        Ringkasan deskriptif bagian koleksi yang bertanggal andal, bukan suasana masyarakat pada
+        masa itu. Setiap buku berbobot sama. n adalah jumlah buku yang memiliki ukuran terkait;
+        tanda — berarti tidak tersedia. <a href="/data/metodologi/#nada">Tentang nada dan emosi</a>.
+      </p>
+      <div
+        class="table-wrap"
+        role="region"
+        aria-label="Nada dan sentimen menurut dekade"
+        tabindex="0"
+      >
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Dekade</th>
+              <th scope="col">Buku</th>
+              <th scope="col">Median nada kalimat · n</th>
+              <th scope="col">Median porsi positif · n</th>
+              <th scope="col">Rerata sentimen kata · n</th>
+            </tr>
+          </thead>
+          <tbody>
+            {a.pulse.map((row) => (
+              <tr>
+                <th scope="row">{row.label}</th>
+                <td>{n(row.books)}</td>
+                <td>
+                  {score(row.toneMedian)} · {n(row.toneBooks)}
+                </td>
+                <td>
+                  {share(row.positiveShareMedian)} · {n(row.toneBooks)}
+                </td>
+                <td>
+                  {score(row.sentimentMean)} · {n(row.sentimentBooks)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p class="note">
+        Porsi positif mengikuti keluaran model pada kalimat contoh; ini bukan persentase seluruh
+        kalimat dalam buku. Nada kalimat dan sentimen kata memakai metode berbeda dan tidak dapat
+        dipertukarkan.
+      </p>
+      <div class="pulse-details">
+        {a.pulse.map((row) => (
+          <section class="pulse-decade" aria-label={`Rincian ${row.label}`}>
+            <h3>{row.label}</h3>
+            {row.emotions.length > 0 && (
+              <>
+                <h4>Emosi dominan (model)</h4>
+                <ul>
+                  {row.emotions.slice(0, 6).map(([code, mean]) => (
+                    <li>
+                      {emotionNames[code] ?? code}: {share(mean)}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {row.arc.filter((value) => value !== null).length >= 2 && (
+              <figure>
+                <svg
+                  viewBox="0 0 200 88"
+                  role="img"
+                  aria-label={`Alur median sentimen kata ${row.label}, 16 bagian dari awal ke akhir; skala −1 hingga 1. Nilai: ${row.arc.map(score).join("; ")}`}
+                >
+                  <line x1="4" x2="196" y1="44" y2="44" class="zero" />
+                  <path d={arcPath(row.arc)} fill="none" stroke="currentColor" stroke-width="2" />
+                  {row.arc.map(
+                    (value, i) =>
+                      value !== null && (
+                        <circle
+                          cx={4 + (i * 192) / 15}
+                          cy={44 - value * 40}
+                          r="2"
+                          fill="currentColor"
+                        />
+                      ),
+                  )}
+                </svg>
+                <figcaption>
+                  Alur median sentimen kata · awal → akhir · 16 bagian; celah berarti data tidak
+                  tersedia.
+                </figcaption>
+              </figure>
+            )}
+          </section>
+        ))}
+      </div>
+    </section>
+  )}
+  {a.spelling.totals.length > 0 && (
+    <section aria-labelledby="spelling-eras">
+      <h2 id="spelling-eras">Ejaan yang terdeteksi</h2>
+      <p>
+        Heuristik pada buku berlabel bahasa Indonesia atau Melayu dengan sedikitnya 300 token, bukan
+        penentuan tahun terbit. Terdeteksi pada {n(spellingBooks)} dari {n(a.coverage.text)} buku
+        berprofil teks ({a.coverage.text ? share(spellingBooks / a.coverage.text) : "—"}).{" "}
+        <a href="/data/metodologi/#ejaan">Metode ejaan</a>.
+      </p>
+      <ul class="spelling-bars">
+        {a.spelling.totals.map((row) => (
+          <li>
+            <span>
+              {spellingLabels[row.key]} · {n(row.books)} buku
+            </span>
+            <span class="bar" aria-hidden="true">
+              <span style={`width:${(row.books / spellingMax) * 100}%`}></span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {a.spelling.decades.length > 0 && (
+        <div class="table-wrap" role="region" aria-label="Ejaan menurut dekade terbit" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Dekade</th>
+                <th scope="col">Van Ophuijsen</th>
+                <th scope="col">Soewandi</th>
+                <th scope="col">Modern</th>
+                <th scope="col">Buku</th>
+              </tr>
+            </thead>
+            <tbody>
+              {a.spelling.decades.map((row) => (
+                <tr>
+                  <th scope="row">{row.label}</th>
+                  <td>{n(row.van_ophuijsen)}</td>
+                  <td>{n(row.soewandi)}</td>
+                  <td>{n(row.modern)}</td>
+                  <td>{n(row.books)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )}
+  <section aria-labelledby="entity-coverage">
+    <h2 id="entity-coverage">Entitas dalam koleksi</h2>
+    <p>
+      {n(a.entities.books)} buku telah diproses. <a href="/entitas/">Jelajahi nama dan entitas</a>.
+      Buku tanpa nama terdeteksi tetap termasuk buku yang diproses.
+    </p>
+    <div class="table-wrap" role="region" aria-label="Cakupan per jenis entitas" tabindex="0">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Jenis</th>
+            <th scope="col">Buku dengan nama</th>
+            <th scope="col">Sebutan</th>
+            <th scope="col">Nama berbeda</th>
+          </tr>
+        </thead>
+        <tbody>
+          {kinds.map((kind) => (
+            <tr>
+              <th scope="row">{ENTITY_KIND_LABELS[kindPath(kind)]}</th>
+              <td>{n(a.entities.kinds[kind].books)}</td>
+              <td>{n(a.entities.kinds[kind].mentions)}</td>
+              <td>{n(a.entities.names[kind])}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    {a.entities.attempts && (
+      <p>
+        Upaya terakhir per buku: {n(a.entities.attempts.books)} buku,{" "}
+        {n(a.entities.attempts.failed)} gagal, {n(a.entities.attempts.sentences)} kalimat diproses
+        {a.entities.attempts.last_at && `; terakhir ${a.entities.attempts.last_at.slice(0, 10)}`}.
+      </p>
+    )}
+    <p class="note">
+      Model dan OCR dapat keliru atau melewatkan nama. Peristiwa, hukum dan peraturan, serta tahun
+      adalah hasil paling kasar dan belum tervalidasi.{" "}
+      <a href="/data/metodologi/#entitas">Batasan pengenalan entitas</a>.
+    </p>
+  </section>
+</div>
+<style>
+  section {
+    margin-bottom: 2.5rem;
+  }
+  p {
+    color: var(--muted-strong);
+  }
+  .table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    margin-block: 1rem;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  caption {
+    text-align: left;
+    font-weight: 600;
+    padding-bottom: 0.5rem;
+  }
+  th,
+  td {
+    padding: 0.65rem;
+    border-bottom: 1px solid var(--border-subtle);
+    text-align: right;
+  }
+  th:first-child {
+    text-align: left;
+  }
+  thead th {
+    vertical-align: bottom;
+  }
+  .note,
+  figcaption {
+    font-size: 0.85rem;
+    color: var(--muted-strong);
+  }
+  .pulse-details {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+  .pulse-decade {
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    padding: 1rem;
+    margin: 0;
+  }
+  .pulse-decade h3 {
+    margin-top: 0;
+  }
+  figure {
+    margin: 1rem 0 0;
+  }
+  svg {
+    display: block;
+    width: 100%;
+    max-width: 20rem;
+    color: var(--muted-strong);
+  }
+  .zero {
+    stroke: var(--border-subtle);
+  }
+  .spelling-bars {
+    list-style: none;
+    padding: 0;
+  }
+  .spelling-bars li {
+    margin: 0.75rem 0;
+  }
+  .bar {
+    display: block;
+    height: 0.5rem;
+    background: var(--surface-2);
+    border-radius: 2px;
+    overflow: hidden;
+    margin-top: 0.25rem;
+  }
+  .bar > span {
+    display: block;
+    height: 100%;
+    background: var(--muted-strong);
+  }
+  @media (max-width: 640px) {
+    .pulse-details {
+      grid-template-columns: 1fr;
+    }
+    th,
+    td {
+      padding: 0.5rem;
+    }
+  }
+</style>

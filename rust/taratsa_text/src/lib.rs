@@ -7,7 +7,7 @@ pub mod data;
 pub mod emotions;
 pub mod entities;
 mod onnx;
-mod orthography;
+pub(crate) mod orthography;
 mod sentiment;
 pub mod text;
 pub mod tone;

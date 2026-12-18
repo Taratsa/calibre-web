@@ -1,8 +1,10 @@
 //! Tuning constants. This file is the single definition.
 
-/// Bump whenever a metric, a rule, a token or the stopword list changes: the stored `corpus.json`, `book_text.json` and
-/// `author_text.json` of another version are ignored until the corpus is rebuilt.
-pub const ANALYSIS_VERSION: u32 = 13;
+/// Version written to new analysis snapshots. Additive optional fields may retain compatibility with older snapshots.
+pub const ANALYSIS_VERSION: u32 = 14;
+/// Oldest readable `corpus.json`, `book_text.json` and `author_text.json` snapshot. Raise only for incompatible changes;
+/// v14 adds optional spelling and word trends, so v13 remains readable without rebuilding the corpus.
+pub const MIN_SUPPORTED_ANALYSIS_VERSION: u32 = 13;
 
 /// Words of the stopword-free word cloud, and the shortest word it (and the edges of an n-gram) may show.
 pub const CLOUD_WORDS: usize = 100;
@@ -39,6 +41,20 @@ pub const TOKENIZE_THREADS: usize = 6;
 pub const CORPUS_WORDS: usize = 50;
 pub const CORPUS_NGRAMS: usize = 30;
 pub const LENGTH_BIN_EDGES: [u64; 4] = [1_000, 5_000, 20_000, 100_000];
+/// Word trends by publication decade: candidate volume, minimum document frequency, minimum dated books per bucket,
+/// list size, and the minimum tokens/books for an "over" word. Reliable publication years are bounded to
+/// [`TREND_YEAR_MIN`]..=`TREND_YEAR_MAX`.
+pub const TREND_CANDIDATES: usize = 2000;
+pub const TREND_MIN_DOCUMENTS: u32 = 5;
+pub const TREND_MIN_BOOKS: u64 = 20;
+pub const TREND_LIST: usize = 10;
+/// Three-letter words are mostly abbreviations, fragments and function words in another language that the
+/// Indonesian/English/Dutch stopword list does not hold (e.g. "par", "des"), so trend candidates need four letters.
+pub const TREND_MIN_CHARS: u32 = 4;
+pub const TREND_OVER_MIN_TOKENS: u64 = 20;
+pub const TREND_OVER_MIN_BOOKS: u32 = 5;
+pub const TREND_YEAR_MIN: i32 = 1800;
+pub const TREND_YEAR_MAX: i32 = 2029;
 /// A tone score needs this many polarity hits before the ratio means anything.
 pub const SENTIMENT_MIN_HITS: u64 = 50;
 /// Sections of a book for the tone trend, and the hits a section needs before its value is shown.

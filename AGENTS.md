@@ -640,6 +640,32 @@ Two live search systems (plus the legacy advanced-search form):
   process, so reseed + image rebuild refreshes it) and, below them, text statistics of the **whole corpus**
   (`components/CorpusAnalysis.astro`, styles in `src/styles/analysis.css`). Per-book analysis is limited to the
   "Tentang teks" block on book pages (see below)
+- **Collection analytics (2026-12-18)**: the seed writes `src/data/collection-analytics.json`
+  (`frontend/scripts/collection-analytics.mjs`, pure builder covered by `collection-analytics.test.mjs`) for `/data`:
+  coverage per layer (text, entities, sentence tone, lexicon sentiment, reliable date, language), cohort book/token
+  splits by format, language and publication decade (profiled books only; EPUB wins over PDF when a book has both;
+  decades use reliable dates in 1800..2029), the decade "Denyut koleksi" (median sentence tone and positive share,
+  lexicon sentiment mean, mean model-emotion shares, median 16-section arc with >= 10 values per section, all
+  unweighted per book), the spelling-era totals and decade table (from `book_text.spelling`), and the entity store's
+  covered books, per-kind counts and `entity_attempts.jsonl` summary (latest record per book; null when the log is
+  missing). `pages/data.astro` reads it through `getCollectionAnalytics()`; hidden/empty when the file is absent.
+  The public methods page is `/data/metodologi/` (`pages/data/metodologi.astro`, in the sitemap, link from `/data` and
+  book/entity pages); keep its numbers/limits in sync with `constants.rs` and AGENTS. The seed keeps the previous
+  `collection-analytics.json` when every analysis store is unavailable.
+- **Period word trends**: `Builder::prepare_trends()` picks the top 2,000 non-stopword candidates (>= 4 letters,
+  document frequency >= 5) after the normal pass; `analysis_job::build_corpus` re-reads the cached text of dated books
+  in a second batched pass and calls `add_trends()` so `corpus.json` `result.word_trends` has buckets (pre-1900 plus
+  1900s-2020s, at least 20 dated books each) with top 10 over/under words `[word, tokens, books, ratio]`
+  (over: >= 20 tokens on >= 5 books, ratio > 1; under: ratio < 1; ratio = decade share / share over all dated
+  profiled books, rounded to 3 decimals). Only reliable years 1800..2029 count; missing dates/placeholders are
+  excluded. `CorpusAnalysis.astro` shows it as "Kata menurut dekade terbit" (optional key, hidden when absent).
+  `taratsa_backend text-analysis` runs the same rebuild from the shell (same reason as `ocr-scan`: the admin button
+  needs a browser session); an isolated rebuild on 2026-12-18 over 29,309 books took ~4 min.
+- **Spelling-era badge**: `text::tokenize` now counts `dj`/`tj` and `oe` tokens from the raw TOKEN matches using
+  `orthography::from_counts` (>= 300 tokens, thresholds 0.004 / 0.002); `book_text.json` gains `spelling`
+  (`van_ophuijsen`/`soewandi`/`modern`) only for books explicitly tagged `ind`/`msa` (other languages are not
+  classified; untagged is omitted). It is a heuristic (DOIL-tested), shown on the book page under "Tentang teks" with
+  a link to `/data/metodologi/#ejaan` and aggregated by the seed into the spelling timeline. `ANALYSIS_VERSION` is 14.
 - Statistics are derived from the OCR/EPUB text cache, never from the files. There is no Python seam: the plain Rust
   library `rust/taratsa_text` (`CorpusBuilder.add()/result()/book_text()/author_text()` plus `html_to_blocks()`,
   shared with `fulltext.rs`) computes them, and `analysis_job.rs` drives it on the task worker's blocking thread
@@ -779,8 +805,20 @@ Two live search systems (plus the legacy advanced-search form):
   pass; on ONNX the library run takes about a day and a half (see below). Sentence emotion accuracy is measured on tweets/reviews, not book
   prose
 - Storage: `<OCR_CACHE_DIR>/../analysis/corpus.json` (`/config/ocr-cache/analysis`), rebuilt as a whole, never
-  patched. Bump `ANALYSIS_VERSION` whenever a metric or its definition changes (an older file is then ignored until
-  the next rebuild)
+  patched. The supported analysis window is `MIN_SUPPORTED_ANALYSIS_VERSION` (13) through `ANALYSIS_VERSION` (14):
+  v13 results remain readable without optional spelling and word-trend fields; unsupported versions are ignored.
+  Adding optional metrics does not require redoing expensive OCR, entities, or sentence tone.
+- **Scan ordering**: OCR, entity, and sentence-tone scans handle books without results first, stale results next,
+  then current results, with descending book ID within each group. OCR freshness follows its exact file/cache key;
+  entity freshness follows its model version and OCR-text fingerprint; sentence tone follows its own store version
+  (it has no text fingerprint). Whole-library entity/tone passes skip current results; explicit per-book requests
+  still rescore. Paused runs retain their ordered list and checkpoint position. OCR retains its per-file cache writes,
+  and entities/tone retain their existing periodic and pause/cancel checkpoints.
+  Corpus inputs without a previous book profile come first, profiles from another `ANALYSIS_VERSION` next, and
+  current-version profiles last, but all cached inputs still participate: corpus-wide frequencies, rankings,
+  similarity and trends cannot be updated by skipping previously analysed books. A corpus rebuild writes all three
+  files only after the pass, so its ordering does not checkpoint partial per-book results; an interrupted rebuild
+  repeats the pass. OCR/entity/tone keep their own per-book checkpoints.
 - **OCR statistics on `/data`** ("Kecepatan OCR" panel, `CorpusAnalysis.astro`): the
   corpus rebuild adds an `ocr` object to `corpus.json`'s `result` (`rust/backend/src/ocr_stats.rs`, attached in
   `analysis_job::build_corpus`, NOT by the pure `taratsa_text::Builder`). It is public and part of the same file, so it
@@ -809,9 +847,9 @@ Two live search systems (plus the legacy advanced-search form):
 - Book page "Tentang teks" block (`pages/book/[id]/index.astro`, styles in `book.css`, replaced the word cloud): the
   corpus rebuild also writes `analysis/book_text.json` (`{version, built_at, books: {id: profile}}`; per-book data, so
   it is a separate file from the public `corpus.json` and has no API route). `seed.mjs` (`loadAnalysis()`) merges the
-  profile into `src/data/books/<id>.json` as `text` (type `BookText`); a file whose version differs from
-  `ANALYSIS_VERSION` is ignored. Profile = `words` (tokens), `longer_than` (% of the library's books with fewer
-  words), `top` (12 most FREQUENT non-stopwords), `distinct` (12 by count x log(books / books using the word): frequent
+  profile into `src/data/books/<id>.json` as `text` (type `BookText`); a file outside the supported analysis version
+  window is ignored. Profile = `words` (tokens), `longer_than` (% of the library's books with fewer
+  words), `spelling` (optional, see above), `top` (12 most FREQUENT non-stopwords), `distinct` (12 by count x log(books / books using the word): frequent
   here, rare elsewhere; needs the final document frequencies, so `CorpusBuilder.book_text()` runs after the last
   `add`) and `phrases` (up to 8 bigrams/trigrams seen >= 3 times; a trigram weighs 1.5x a bigram and a phrase
   contained in a better one is dropped). Words need >= `CLOUD_MIN_LENGTH` letters, a count >= `BOOK_WORD_MIN_COUNT`
@@ -930,8 +968,10 @@ Two live search systems (plus the legacy advanced-search form):
   book_seconds_median/p90, busy_hours (sum of per-book spans, which on the parallel run exceeds the elapsed time, so it is NOT
   server time the way `ocr.busy_hours` is), sentences_per_second (sentences over that sum), failure causes (server unreachable /
   refused / unreadable / other) and a per-day series `[day, books, sentences, busy_hours]`. GPU utilisation on the NER host is not
-  observable from this process and is deliberately not estimated. An `entities` key is absent until a run logs something; the
-  panel is not built yet.
+  observable from this process and is deliberately not estimated. An `entities` key is absent until a run logs something.
+  `/data` now shows the entity store's processed books, per-kind book/mention counts and (when
+  `entity_attempts.jsonl` exists) the latest-per-book attempt summary from `collection-analytics.json`; the full
+  duration/series summary object is still not rendered in a panel.
 
 - **Entity directory (`/entitas/`, 2026-12-08)**: `pages/entitas/index.astro` lists the top 20 of each of the six kinds
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
@@ -941,6 +981,13 @@ Two live search systems (plus the legacy advanced-search form):
   links `/entitas/` (after Bahasa). The Rak disclosure is CLOSED by default and opens only on a `/shelf/` page, so it cannot
   hide the page the reader is on. `/entitas/` and the six kind pages are indexable and in the sitemap; the individual name
   pages stay `noindex,follow` (see below).
+- **Related names and decades (2026-12-18)**: `entity-index.mjs` also exports `buildEntityRelated(entities, pages)`,
+  which `seed.mjs` writes to `src/data/entity-related.json` (`<category>/<slug>` -> up to 8
+  `[category, slug, name, sharedBooks]` entries, sharedBooks >= 2, sorted sharedBooks desc/category/name). It keeps only
+  edges touching the top 200 names per category (by books, mentions, name) to bound memory: top->non-top edges are
+  omitted, so a top name lists only top neighbours while a smaller name can list top neighbours. The name page shows
+  "Berkaitan dengan" links and "Menurut dekade terbit" bars from ALL its books with a reliable date (same 1800..2029
+  buckets; note shows dated / total). Neither feature is indexable or in the sitemap beyond the existing noindex page.
 - **Name pages (`/entitas/<jenis>/<slug>/`, 2026-12-08)**: `pages/entitas/[kind]/[slug].astro` renders one name from
   `entity-pages.json` (`<category>/<slug>` -> `{name, mentions, books: [[book id, mentions], ...]}`): the books whose
   sampled text the model found the name in, most mentioned first, 48 per page with `?page=N`. `jenis` is

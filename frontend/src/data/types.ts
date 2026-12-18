@@ -47,6 +47,7 @@ export interface BookDetail extends BookSummary {
  * field is optional; read it with `?.` and a default.
  */
 export interface BookText {
+  spelling?: 'modern' | 'soewandi' | 'van_ophuijsen';
   /** Words in the book (all tokens, stopwords included). */
   words?: number;
   /** Percent of the library's books that have fewer words. */
@@ -99,6 +100,36 @@ export interface BookText {
     emotions: [string, number][];
     /** Which emotion model read the book ("id" or "en"); null when neither language applied. */
     emotion_language: string | null;
+  };
+}
+
+export type EntityCategory = 'person' | 'organization' | 'location' | 'event' | 'law' | 'year';
+export type EntityRelated = [category: EntityCategory, slug: string, name: string, sharedBooks: number];
+export type DecadeKey = 'pre1900' | '1900' | '1910' | '1920' | '1930' | '1940' | '1950' | '1960' | '1970' | '1980' | '1990' | '2000' | '2010' | '2020';
+type Cohort<K extends string> = { key: K; label: string; books: number; tokens: number };
+export interface CollectionAnalytics {
+  generated_at: string;
+  total_books: number;
+  coverage: { total: number; text: number; entities: number; sentenceTone: number; sentiment: number; reliableDate: number; languageKnown: number };
+  cohorts: {
+    formats: Cohort<'pdf' | 'epub'>[];
+    languages: Cohort<'ind' | 'msa' | 'eng' | 'other' | 'unset'>[];
+    decades: Cohort<DecadeKey>[];
+  };
+  pulse: {
+    key: DecadeKey; label: string; books: number; toneBooks: number; toneMedian: number | null;
+    positiveShareMedian: number | null; sentimentBooks: number; sentimentMean: number | null;
+    emotions: [string, number][]; arc: (number | null)[];
+  }[];
+  spelling: {
+    totals: { key: 'van_ophuijsen' | 'soewandi' | 'modern'; label: string; books: number }[];
+    decades: { key: DecadeKey; label: string; van_ophuijsen: number; soewandi: number; modern: number; books: number }[];
+  };
+  entities: {
+    version: number | null; built_at: string | null; books: number;
+    kinds: Record<EntityCategory, { books: number; mentions: number }>;
+    names: Record<EntityCategory, number>;
+    attempts: null | { books: number; failed: number; sentences: number; last_at: string | null };
   };
 }
 

@@ -1,4 +1,4 @@
-import { buildEntityIndex, storeIsUsable } from './entity-index.mjs';
+import { buildEntityIndex, buildEntityRelated, storeIsUsable } from './entity-index.mjs';
 
 const book = (person = [], organization = [], location = [], event = [], law = [], year = []) => ({
   person,
@@ -7,6 +7,43 @@ const book = (person = [], organization = [], location = [], event = [], law = [
   event,
   law,
   year,
+});
+
+describe('buildEntityRelated', () => {
+  test('counts shared books once, filters names without pages and requires two shared books', () => {
+    const entities = new Map([
+      [1, book([['Ali', 5], [' ALI ', 2], ['Budi', 1], ['Rare', 1]], [['Union', 1]])],
+      [2, book([['ali', 3], ['Budi', 1]], [['Union', 1]])],
+      [3, book([['Ali', 2], ['Citra', 1]])],
+      [4, book([['Citra', 1]])],
+    ]);
+    const { pages } = buildEntityIndex(entities);
+    const related = buildEntityRelated(entities, pages);
+    expect(related['person/ali']).toEqual([['person', 'budi', 'Budi', 2], ['organization', 'union', 'Union', 2]]);
+    expect(related['person/budi']).toEqual([['person', 'ali', 'Ali', 2], ['organization', 'union', 'Union', 2]]);
+    expect(related['person/citra']).toBeUndefined();
+    expect(related['person/rare']).toBeUndefined();
+    expect(buildEntityRelated(new Map([...entities].reverse()), pages)).toEqual(related);
+  });
+
+  test('bounds candidates per category and keeps only edges pointing to candidates', () => {
+    const entities = new Map([[1, book([['Ali', 5], ['Budi', 2]], [['Union', 1]])], [2, book([['Ali', 5], ['Budi', 2]], [['Union', 1]])]]);
+    const { pages } = buildEntityIndex(entities);
+    const related = buildEntityRelated(entities, pages, { topPerCategory: 1 });
+    expect(related['person/ali']).toEqual([['organization', 'union', 'Union', 2]]);
+    expect(related['organization/union']).toEqual([['person', 'ali', 'Ali', 2]]);
+    expect(related['person/budi']).toEqual([['person', 'ali', 'Ali', 2], ['organization', 'union', 'Union', 2]]);
+    expect(buildEntityRelated(entities, pages, { minBooks: 3 })).toEqual({});
+  });
+
+  test('limits to eight, ordering by shared books, category and Indonesian display name', () => {
+    const people = ['Zaki', 'Budi', 'Citra', 'Dewi', 'Eka', 'Fajar', 'Gita', 'Hadi', 'Intan'].map(name => [name, 1]);
+    const entities = new Map([[1, book([['Root', 2], ...people], [['Union', 1]])], [2, book([['Root', 2], ...people], [['Union', 1]])], [3, book([['Root', 2], ['Zaki', 1]], [['Union', 1]])]]);
+    const { pages } = buildEntityIndex(entities);
+    expect(buildEntityRelated(entities, pages)['person/root'].map(row => [row[2], row[3]])).toEqual([['Zaki', 3], ['Union', 3], ['Budi', 2], ['Citra', 2], ['Dewi', 2], ['Eka', 2], ['Fajar', 2], ['Gita', 2]]);
+    delete pages['person/zaki'];
+    expect(buildEntityRelated(entities, pages)['person/root'][0]).toEqual(['organization', 'union', 'Union', 3]);
+  });
 });
 
 /** The ranking half of the build, which most tests care about. */
