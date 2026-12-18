@@ -55,6 +55,10 @@ const pageTitle = `Pembaca PDF | ${title}`;
       .rdBar { position: fixed; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 10px; background: var(--body-bg-color, #fff); border-bottom: 1px solid var(--main-color-20, #ddd); font: message-box; }
       .rdBar .rdTitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
       .rdBar .rdGroup { display: flex; align-items: center; gap: 4px; flex: none; }
+      .rdBar .rdLeft { flex: 1 1 0; min-width: 0; }
+      .rdBar .rdCentre { flex: none; }
+      .rdBar .rdRight { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+      .rdBar #rdFirst, .rdBar #rdLast { font-size: 12px; }
       .rdBar a, .rdBar button, .rdBar input { font: inherit; min-height: 30px; min-width: 30px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; padding: 0 7px; }
       .rdBar a:hover, .rdBar button:hover { background: var(--button-hover-color, #eee); }
       .rdBar :focus-visible { outline: 2px solid var(--progressBar-color, #36c); outline-offset: -2px; }
@@ -80,26 +84,30 @@ const pageTitle = `Pembaca PDF | ${title}`;
       <span id="viewer-alert" class="visuallyHidden" role="alert"></span>
 
       <nav class="rdBar" aria-label="Pembaca PDF">
-        <a class="readerLink" href={`/book/${bookId}/`} lang="id" title="Halaman buku"><span aria-hidden="true">&larr;</span><span class="linkText">Halaman buku</span></a>
-        <span id="rdTitle" class="rdTitle">{title}</span>
-        {ocrAvailable && (
-          <span class="rdGroup" lang="id">
-            <a class="readerLink" href={`/read/${bookId}/ocr/pdf/`} title="Baca teks OCR"><span aria-hidden="true">T</span><span class="linkText">Baca teks OCR</span></a>
-          </span>
-        )}
-        {viewer.download && (
-          <button id="rdDownload" type="button" lang="id" title="Unduh PDF" data-download><span aria-hidden="true">&darr;</span><span class="linkText">Unduh PDF</span></button>
-        )}
-        <div class="rdGroup" role="group" aria-label="Halaman">
+        <div class="rdGroup rdLeft">
+          <a class="readerLink" href={`/book/${bookId}/`} lang="id" title="Halaman buku"><span aria-hidden="true">&larr;</span><span class="linkText">Halaman buku</span></a>
+          <span id="rdTitle" class="rdTitle">{title}</span>
+        </div>
+        <div class="rdGroup rdCentre" role="group" aria-label="Halaman">
+          <button id="rdFirst" type="button" title="Halaman pertama" aria-label="Halaman pertama">&laquo;</button>
           <button id="rdPrev" type="button" title="Halaman sebelumnya" aria-label="Halaman sebelumnya">&lsaquo;</button>
           <input id="rdPage" type="number" min="1" value="1" aria-label="Nomor halaman" />
           <span id="rdCount">/ 0</span>
           <button id="rdNext" type="button" title="Halaman berikutnya" aria-label="Halaman berikutnya">&rsaquo;</button>
+          <button id="rdLast" type="button" title="Halaman terakhir" aria-label="Halaman terakhir">&raquo;</button>
         </div>
-        <div class="rdGroup" role="group" aria-label="Zoom">
-          <button id="rdZoomOut" type="button" title="Perkecil" aria-label="Perkecil">&minus;</button>
-          <button id="rdFit" type="button" title="Sesuaikan lebar" aria-label="Sesuaikan lebar">Lebar</button>
-          <button id="rdZoomIn" type="button" title="Perbesar" aria-label="Perbesar">&plus;</button>
+        <div class="rdGroup rdRight">
+          <div class="rdGroup" role="group" aria-label="Zoom">
+            <button id="rdZoomOut" type="button" title="Perkecil" aria-label="Perkecil">&minus;</button>
+            <button id="rdFit" type="button" title="Sesuaikan lebar" aria-label="Sesuaikan lebar">Lebar</button>
+            <button id="rdZoomIn" type="button" title="Perbesar" aria-label="Perbesar">&plus;</button>
+          </div>
+          {ocrAvailable && (
+            <a class="readerLink" href={`/read/${bookId}/ocr/pdf/`} lang="id" title="Baca teks OCR"><span aria-hidden="true">T</span><span class="linkText">Baca teks OCR</span></a>
+          )}
+          {viewer.download && (
+            <button id="rdDownload" type="button" lang="id" title="Unduh PDF" data-download><span aria-hidden="true">&darr;</span><span class="linkText">Unduh PDF</span></button>
+          )}
         </div>
       </nav>
       <button id="rdEdgePrev" class="rdEdge prev" type="button" aria-label="Halaman sebelumnya">&lsaquo;</button>
@@ -940,6 +948,8 @@ const pageTitle = `Pembaca PDF | ${title}`;
       window.addEventListener('webviewerloaded', () => {
         $('rdPrev').onclick = $('rdEdgePrev').onclick = () => go(app().pdfViewer.currentPageNumber - 1);
         $('rdNext').onclick = $('rdEdgeNext').onclick = () => go(app().pdfViewer.currentPageNumber + 1);
+        $('rdFirst').onclick = () => go(1);
+        $('rdLast').onclick = () => go(total());
         $('rdPage').onchange = () => go(Math.trunc(Number($('rdPage').value)));
         $('rdZoomIn').onclick = () => app().zoomIn();
         $('rdZoomOut').onclick = () => app().zoomOut();
