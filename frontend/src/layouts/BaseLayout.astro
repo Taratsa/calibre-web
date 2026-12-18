@@ -28,7 +28,7 @@ function absoluteUrl(path: string): string {
   return new URL(path, siteUrl).toString();
 }
 const canonicalUrl = absoluteUrl(canonical ?? cleanPath(Astro.url.pathname));
-const defaultDescription = 'Pustaka Taratsa adalah perpustakaan digital non-komersil berakses terbuka yang mengoleksi dan mengarsip buku langka, zine, serta literatur terkait Indonesia';
+const defaultDescription = 'Pustaka Taratsa adalah perpustakaan digital nirlaba dan nonkomersial berakses terbuka yang mengoleksi dan mengarsip buku langka, zine, serta literatur terkait Indonesia';
 const fullTitle = `${title} | Pustaka Taratsa`;
 const ogTitle = title;
 const ogDescription = description ?? defaultDescription;
@@ -136,7 +136,7 @@ const moreNav: NavLink[] = [
       "name": "Pustaka Taratsa",
       "url": "https://pustaka.taratsa.id",
       "logo": "https://pustaka.taratsa.id/logo-taratsa.png",
-      "description": "Perpustakaan digital non-komersil yang mengoleksi dan mengarsip buku langka, zine, serta literatur terkait Indonesia.",
+      "description": "Perpustakaan digital nirlaba dan nonkomersial yang mengoleksi dan mengarsip buku langka, zine, serta literatur terkait Indonesia.",
       "sameAs": [
         "https://x.com/taratsa_id",
         "https://www.instagram.com/taratsa.id/"
@@ -148,7 +148,7 @@ const moreNav: NavLink[] = [
       "@type": "WebSite",
       "url": "https://pustaka.taratsa.id",
       "name": "Pustaka Taratsa",
-      "description": "Perpustakaan digital non-komersil yang mengoleksi dan mengarsip buku langka, zine, serta literatur terkait Indonesia.",
+      "description": "Perpustakaan digital nirlaba dan nonkomersial yang mengoleksi dan mengarsip buku langka, zine, serta literatur terkait Indonesia.",
       "inLanguage": "id",
       "publisher": { "@id": "https://pustaka.taratsa.id#organization" }
     }</script>
@@ -334,7 +334,7 @@ const moreNav: NavLink[] = [
         </main>
 
         <footer class="site-footer">
-          <p>Pustaka Taratsa — perpustakaan digital non-komersil.</p>
+          <p>Pustaka Taratsa — perpustakaan digital nirlaba dan nonkomersial.</p>
           <p>
             Hak cipta (termasuk hak moral) atas pengelolaan, penyuntingan, tata letak, hasil digitalisasi, dan desain
             situs ini, kecuali dinyatakan sebaliknya, kami tiadakan. Semua publikasi yang ditampilkan di sini tetap

@@ -151,7 +151,7 @@ export function bookOgTemplate(book: BookSummary, coverDataUri: string | null): 
               borderTopColor: '#e5e7eb',
             },
             children: [
-              text(tags ? trimText(tags, 105) : 'Perpustakaan digital non-komersil', {
+              text(tags ? trimText(tags, 105) : 'Perpustakaan digital nirlaba dan nonkomersial', {
                 color: '#6b7280',
                 fontSize: 18,
                 lineHeight: 1.2,

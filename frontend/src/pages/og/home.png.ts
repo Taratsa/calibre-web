@@ -9,7 +9,7 @@ export const GET: APIRoute = async () => {
   try {
     const count = new Intl.NumberFormat('id-ID').format(getAllBooks().length);
     const image = await renderCardOgImageCached({
-      kicker: 'Perpustakaan digital non-komersil',
+      kicker: 'Perpustakaan digital nirlaba dan nonkomersial',
       title: 'Pustaka Taratsa',
       subtitle: 'Buku langka, zine, dan literatur terkait Indonesia, terbuka untuk dibaca dan diunduh.',
       detail: `${count} buku`,
