@@ -1,5 +1,4 @@
-//! The guest-accessible PDF viewer shell (`GET /read/<id>/pdf`) and the EPUB reader dispatch.
-//! These shells render only the public reader pages; every case that cannot be answered here gets a plain response.
+//! The guest-accessible PDF viewer API (`GET /api/read/<id>/pdf`). Astro renders the public reader shells.
 
 use crate::{AppState, library, locale, plain, signing};
 use axum::Router;
@@ -186,12 +185,6 @@ async fn pdf_reader(
         Ok(id) if plain_digits && !uri.0.path().ends_with('/') => id,
         _ => return plain::not_found(),
     };
-    // The EPUB shell is owned by `epub_page`; a missing response is its explicit not-found boundary.
-    if format == "epub" {
-        return crate::epub_page::render(&state, parsed, &format, &headers)
-            .await
-            .unwrap_or_else(plain::not_found);
-    }
     if format != "pdf" {
         return plain::not_found();
     }

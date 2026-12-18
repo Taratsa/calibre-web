@@ -24,12 +24,16 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const response = await next();
+  const csp = response.headers.get('x-reader-csp');
+  if (csp) response.headers.delete('x-reader-csp');
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
     response.headers.set(name, value);
   }
+  if (csp) response.headers.set('Content-Security-Policy', csp);
   const contentType = response.headers.get('Content-Type') || '';
   if (context.url.pathname.startsWith('/read/')) {
     response.headers.set('Cache-Control', 'private, no-store');
+    response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
   } else if (context.url.pathname === '/torrent/') {
     // The page sets its own short cache: its magnet changes with every build, so the day-long stale window is wrong.
   } else if (context.request.method === 'GET' && response.status === 200 && contentType.includes('text/html')) {

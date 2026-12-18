@@ -33,7 +33,7 @@ pub mod duplicates_admin;
 pub mod duplicates_resolve;
 pub mod entity_job;
 pub mod entity_stats;
-pub mod epub_page;
+pub mod epub_data;
 pub mod export;
 pub mod export_cache;
 pub mod filename;
@@ -250,6 +250,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(show::routes())
         .merge(static_files::routes())
         .merge(reader::routes())
+        .merge(epub_data::routes())
         .merge(crate::analysis::routes())
         .merge(ocr_status::routes())
         .merge(readium::routes())

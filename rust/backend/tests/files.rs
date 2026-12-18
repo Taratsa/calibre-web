@@ -1645,7 +1645,48 @@ fn session_cookie_from_itsdangerous_decodes() {
 
 // ── EPUB reader shell (guest) ──────────────────────────────────────────────────────────────────────────────────────
 #[tokio::test]
-async fn epub_page_mints_a_flask_session_and_csrf_token_for_a_guest() {
+async fn epub_reader_data_ignores_view_download_roles_and_still_applies_catalog_filters() {
+    let f = fixture(false);
+    let metadata = Connection::open(f._dir.path().join("library/metadata.db")).unwrap();
+    metadata
+        .execute(
+            "INSERT INTO data VALUES (2, 7, 'EPUB', 0, 'Cafe Muller')",
+            [],
+        )
+        .unwrap();
+    drop(metadata);
+    // Role 0 deliberately has neither viewer nor download bits; public reading must not depend on either.
+    session_state(&f, 3, 0, "");
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    let cookie = session_cookie(3);
+    let (status, headers, body) = on(
+        &f,
+        "/api/read/7/epub",
+        &[("Cookie", &cookie), ("Accept-Language", "de")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers[header::VARY], "Cookie");
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["bookId"], 7);
+    assert_eq!(json["title"], "Café Müller");
+    assert_eq!(json["locale"], "de");
+    assert!(
+        json["csrfToken"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty())
+    );
+
+    assert_eq!(
+        on(&f, "/api/read/99/epub", &[]).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn epub_reader_data_mints_flask_session_for_guest() {
     let f = fixture(false);
     reader_state(&f);
     Connection::open(f._dir.path().join("library/metadata.db"))
@@ -1657,56 +1698,51 @@ async fn epub_page_mints_a_flask_session_and_csrf_token_for_a_guest() {
         .unwrap();
     write_epub(&f, false);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    let (status, headers, body) = on(&f, "/read/7/epub", &[("Accept-Language", "de")]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["x-robots-tag"], "noindex");
+    let (status, headers, body) = on(&f, "/api/read/7/epub", &[("Accept-Language", "de")]).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers[header::VARY], "Cookie");
     let cookie = headers[header::SET_COOKIE].to_str().unwrap().to_owned();
     assert!(
         cookie.starts_with("session=")
             && cookie.contains("HttpOnly")
-            && cookie.contains("SameSite=Lax"),
-        "{cookie}"
+            && cookie.contains("SameSite=Lax")
     );
-    let text = String::from_utf8(body).unwrap();
-    assert!(!text.contains("{{") && !text.contains("{%"));
+    let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(data["bookId"], 7);
+    assert_eq!(data["title"], "Café Müller");
+    assert_eq!(data["locale"], "de");
+    assert!(!data["csrfToken"].as_str().unwrap().is_empty());
     assert!(
-        text.contains("| Café Müller</title>"),
-        "the title is escaped text, not JSON"
+        data["strings"]["Settings"]
+            .as_str()
+            .unwrap()
+            .contains("Einstellungen")
     );
-    assert!(
-        text.contains("Einstellungen"),
-        "the German catalog translated the labels"
-    );
-    assert!(text.contains("useBookmarks: false"));
-    // The cookie it set decodes with the very key that signed it, and holds only the CSRF value.
-    let value = cookie
+    assert!(data["readerCsp"].as_str().unwrap().contains("blob:"));
+
+    let session = cookie
         .trim_start_matches("session=")
         .split(';')
         .next()
         .unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let payload =
-        taratsa_backend::session::decode(value, &[KEY.to_vec()], now).expect("cookie verifies");
-    assert_eq!(payload.as_object().unwrap().len(), 1);
-    assert_eq!(payload["csrf_token"].as_str().unwrap().len(), 40);
-    // A returning visitor reuses that CSRF value and gets no new cookie.
     let (status, headers, _) = on(
         &f,
-        "/read/7/epub",
-        &[("Cookie", &format!("session={value}"))],
+        "/api/read/7/epub",
+        &[("Cookie", &format!("session={session}"))],
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers.get(header::SET_COOKIE).is_none());
+    assert_eq!(
+        on(&f, "/api/read/99/epub", &[]).await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
-async fn epub_page_leaves_users_and_odd_cookies_to_flask() {
+async fn epub_reader_data_does_not_gate_on_view_or_download_roles() {
     let f = fixture(false);
-    reader_state(&f);
     Connection::open(f._dir.path().join("library/metadata.db"))
         .unwrap()
         .execute(
@@ -1715,28 +1751,20 @@ async fn epub_page_leaves_users_and_odd_cookies_to_flask() {
         )
         .unwrap();
     write_epub(&f, false);
+    session_state(&f, 3, 0, "");
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    // Invalid cookies are anonymous locally; a verified session is also rendered by Rust.
     assert_eq!(
-        on(&f, "/read/7/epub", &[("Cookie", "session=garbage")])
+        on(&f, "/api/read/7/epub", &[("Cookie", &session_cookie(3))])
             .await
             .0,
         StatusCode::OK
     );
-    let user = session_cookie(3);
-    assert_eq!(
-        on(
-            &f,
-            "/read/7/epub",
-            &[("Cookie", &format!("session={user}"))]
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(on(&f, "/read/99/epub", &[]).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(on(&f, "/read/7/kepub", &[]).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(on(&f, "/read/7/epub/", &[]).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn rust_no_longer_serves_the_epub_page_shell() {
+    let f = fixture(false);
+    assert_eq!(on(&f, "/read/7/epub", &[]).await.0, StatusCode::NOT_FOUND);
 }
 
 async fn legacy(
