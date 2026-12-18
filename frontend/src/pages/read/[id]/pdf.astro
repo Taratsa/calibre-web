@@ -91,6 +91,11 @@ const pdfDownloadUrl = viewer.pdf_url;
       .rdPanel { position: fixed; top: 44px; bottom: 0; left: 0; width: 280px; z-index: 9; overflow: auto; background: var(--toolbar-bg-color, #f9f9fa); border-right: 1px solid var(--main-color-20, #ddd); font: message-box; font-size: 13px; }
       .rdPanel[hidden] { display: none; }
       .rdPanelOpen #viewerContainer { left: 280px !important; }
+      /* On a phone the panel covers the document instead of squeezing it to a sliver. */
+      @media (max-width: 700px) {
+        .rdPanelOpen #viewerContainer { left: 0 !important; }
+        .rdPanel { width: min(280px, 85vw); box-shadow: 4px 0 16px rgba(0,0,0,.25); }
+      }
       .rdTabs { display: flex; border-bottom: 1px solid var(--main-color-20, #ddd); }
       .rdTab { flex: 1; min-height: 36px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: 12px; letter-spacing: .02em; }
       .rdTab[aria-selected="true"] { border-bottom-color: var(--progressBar-color, #36c); font-weight: 600; }
@@ -1051,6 +1056,8 @@ const pdfDownloadUrl = viewer.pdf_url;
                 if (!dest) return;
                 const index = await app().pdfDocument.getPageIndex(dest[0]);
                 go(index + 1);
+                // On a phone the panel covers the page; picking a section should reveal it.
+                if (window.matchMedia('(max-width: 700px)').matches) setPanel(false);
               };
               li.appendChild(a);
               list.appendChild(li);
