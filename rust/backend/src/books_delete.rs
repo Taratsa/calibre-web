@@ -168,7 +168,7 @@ pub fn delete_books(
             tracing::warn!("book {id}: app.db cleanup failed: {error}");
         }
         forget_in_manticore(manticore, *id);
-        crate::gallery::forget(app_db, *id);
+        crate::gallery::forget(app_db, *id, None);
         deleted.push(*id);
     }
     Ok(Deleted { lines, deleted })

@@ -728,6 +728,222 @@ fn has_keep(node: &Node) -> bool {
     node.children.iter().any(has_keep)
 }
 
+/// One raster image an EPUB shows, in reading order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpubImage {
+    /// The member path inside the archive.
+    pub member: String,
+    /// The author's own description: the `alt` of the first `<img>` that shows it, else its `<figure>` caption, else its
+    /// `title`. Empty when the markup has none, or only a file name.
+    pub alt: String,
+}
+
+const MAX_ALT_CHARS: usize = 500;
+/// More images than this in one book is a scanned book or a comic, not a handful of illustrations.
+const MAX_IMAGES_LISTED: usize = 2000;
+
+/// The raster images (`jpg`, `png`, `webp`) the spine documents show, in reading order, each member once.
+///
+/// The manifest's cover image and a cover page's picture are left out: every book already has its cover, and a gallery
+/// of covers says nothing. A reference to a member the archive does not hold is ignored. Nothing is decoded here.
+pub fn epub_images(path: &Path) -> Result<Vec<EpubImage>, EpubError> {
+    let file = File::open(path).map_err(|e| EpubError::Unavailable(e.to_string()))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| EpubError::Unavailable(e.to_string()))?;
+    let (opf, spine) = rootfile_and_spine(&mut archive)?;
+    let covers = cover_members(&mut archive, &opf);
+    let members: HashSet<String> = archive
+        .file_names()
+        .filter_map(|name| name.ok().map(|name| name.into_owned()))
+        .collect();
+    let mut images: Vec<EpubImage> = Vec::new();
+    for document in spine {
+        if is_cover_document(&document) {
+            continue;
+        }
+        let file = archive
+            .by_name(&document)
+            .map_err(|e| EpubError::Unavailable(e.to_string()))?;
+        let Ok(bytes) = read_capped(file, MAX_SPINE_MEMBER_BYTES) else {
+            continue;
+        };
+        let Some(root) = parse_document(&bytes) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        collect_images(&root, "", &mut found);
+        for (src, alt) in found {
+            let Some(member) = epub_path(&document, &src).filter(|member| members.contains(member))
+            else {
+                continue;
+            };
+            if covers.contains(&member) || !is_raster(&member) {
+                continue;
+            }
+            let alt = clean_alt(&alt);
+            match images.iter_mut().find(|image| image.member == member) {
+                Some(known) => {
+                    if known.alt.is_empty() {
+                        known.alt = alt;
+                    }
+                }
+                None => images.push(EpubImage { member, alt }),
+            }
+            if images.len() >= MAX_IMAGES_LISTED {
+                return Ok(images);
+            }
+        }
+    }
+    Ok(images)
+}
+
+fn is_raster(member: &str) -> bool {
+    let lower = member.to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".webp"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+/// `cover.xhtml`, `cover1.html`, `cover_page.xhtml`: the page that only holds the cover picture.
+fn is_cover_document(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name.starts_with("cover") && !name.starts_with("coverage")
+}
+
+/// Manifest members that are the book's cover: `properties="cover-image"`, an item with the id `cover-image`, or the
+/// item `<meta name="cover" content="<id>">` names.
+fn cover_members(archive: &mut ZipArchive<File>, opf: &str) -> HashSet<String> {
+    let mut covers = HashSet::new();
+    let Ok(file) = archive.by_name(opf) else {
+        return covers;
+    };
+    let Ok(data) = read_capped(file, MAX_OPF_BYTES) else {
+        return covers;
+    };
+    let Some(package) = parse_document(&data) else {
+        return covers;
+    };
+    let mut nodes = Vec::new();
+    package.iter(&mut nodes);
+    let named = nodes
+        .iter()
+        .find(|n| n.local() == "meta" && n.attr("name") == Some("cover"))
+        .and_then(|n| n.attr("content"));
+    for item in nodes.iter().filter(|n| n.local() == "item") {
+        let flagged = item
+            .attr("properties")
+            .is_some_and(|properties| properties.split_whitespace().any(|p| p == "cover-image"))
+            || item.attr("id") == Some("cover-image")
+            || (named.is_some() && item.attr("id") == named);
+        if flagged
+            && let Some(href) = item.attr("href")
+            && let Some(member) = epub_path(opf, href)
+        {
+            covers.insert(member);
+        }
+    }
+    covers
+}
+
+/// Every `<img src>` and SVG `<image href>` under `node` as `(src, description)`; the description is the nearest
+/// `<figure>`'s caption when the picture has no `alt` of its own.
+fn collect_images(node: &Node, caption: &str, out: &mut Vec<(String, String)>) {
+    if node.is_comment() {
+        return;
+    }
+    let figure_caption;
+    let caption = if node.local() == "figure" {
+        figure_caption = figcaption_text(node);
+        figure_caption.as_str()
+    } else {
+        caption
+    };
+    let source = match node.local() {
+        "img" => node.attr("src"),
+        "image" => node.attr("href"),
+        _ => None,
+    };
+    if let Some(src) = source.filter(|src| !src.trim().is_empty() && !src.starts_with("data:")) {
+        let own = node.attr("alt").map(str::trim).unwrap_or_default();
+        let described = [own, caption, node.attr("title").unwrap_or_default().trim()]
+            .into_iter()
+            .find(|text| !clean_alt(text).is_empty())
+            .unwrap_or_default();
+        out.push((src.to_owned(), described.to_owned()));
+    }
+    for child in &node.children {
+        collect_images(child, caption, out);
+    }
+}
+
+fn figcaption_text(figure: &Node) -> String {
+    let mut nodes = Vec::new();
+    figure.iter(&mut nodes);
+    nodes
+        .into_iter()
+        .find(|n| n.local() == "figcaption")
+        .map(plain_text)
+        .unwrap_or_default()
+}
+
+fn plain_text(node: &Node) -> String {
+    let mut text = node.text.clone();
+    for (index, child) in node.children.iter().enumerate() {
+        if !child.is_comment() {
+            text.push_str(&plain_text(child));
+        }
+        if let Some(tail) = node.tails.get(index) {
+            text.push_str(tail);
+        }
+    }
+    text
+}
+
+/// One line of text; empty for what is not a description: nothing, a single character, or a file name (`image3.png`,
+/// `20180227_023550`, `13043485_1020_n (1)`), which a screen reader would only spell out.
+fn clean_alt(alt: &str) -> String {
+    let text: String = alt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    if text.chars().count() < 2 || looks_like_a_file_name(&text) {
+        return String::new();
+    }
+    match text.char_indices().nth(MAX_ALT_CHARS) {
+        Some((cut, _)) => text[..cut].trim_end().to_owned(),
+        None => text,
+    }
+}
+
+/// A single token with an image extension, or an export/camera name: digits mixed with `_`/`-`, as in `IMG_0042`,
+/// `20180227_023550`, `14542544_1036993449746974_4443364972569517121_o`. A browser's `name (1)` copy suffix is ignored.
+fn looks_like_a_file_name(text: &str) -> bool {
+    let mut stem = text.trim();
+    if let Some(open) = stem.rfind(" (")
+        && stem.ends_with(')')
+        && stem[open + 2..stem.len() - 1]
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    {
+        stem = stem[..open].trim_end();
+    }
+    if stem.contains(char::is_whitespace) {
+        return false;
+    }
+    let lower = stem.to_ascii_lowercase();
+    if [".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".bmp"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+    {
+        return true;
+    }
+    let digits = stem.chars().filter(char::is_ascii_digit).count();
+    let separators = stem.chars().filter(|c| matches!(c, '_' | '-')).count();
+    digits > 0 && (separators > 0 || digits * 2 > stem.chars().count())
+}
+
 /// Extract the XHTML fragments in OPF spine order.
 pub fn extract_epub(path: &Path, book_id: i64) -> Result<Extracted, EpubError> {
     let file = File::open(path).map_err(|e| EpubError::Unavailable(e.to_string()))?;
@@ -936,7 +1152,7 @@ pub fn clean_string(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_string, epub_path, fragment, member_url};
+    use super::{clean_alt, clean_string, epub_images, epub_path, fragment, member_url};
     #[test]
     fn keeps_epub_images_through_the_readium_route() {
         let resolve = |src: &str| {
@@ -996,5 +1212,101 @@ mod tests {
             ),
             r##"<p><a href="#fn15" id="fn_back15">[15]</a></p><p><a href="#fn_back15" id="fn15">[15] note</a></p>"##
         );
+    }
+
+    fn epub_with(files: &[(&str, &str)]) -> tempfile::NamedTempFile {
+        use std::io::Write;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, body) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        file
+    }
+
+    const CONTAINER: &str = r#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    const OPF: &str = r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><meta name="cover" content="coverimg"/></metadata><manifest>
+        <item id="coverimg" href="images/cover.jpg" media-type="image/jpeg"/>
+        <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="c2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/></manifest>
+        <spine><itemref idref="cover"/><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#;
+
+    #[test]
+    fn epub_images_come_in_reading_order_with_the_authors_description_and_without_covers() {
+        let epub = epub_with(&[
+            ("META-INF/container.xml", CONTAINER),
+            ("OEBPS/content.opf", OPF),
+            (
+                "OEBPS/cover.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="images/cover.jpg" alt="Sampul"/></body></html>"#,
+            ),
+            (
+                "OEBPS/ch1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+                <p>teks</p><img src="images/a.png" alt="  Rapat   umum&#10;di Jakarta "/>
+                <figure><img src="images/b.jpg"/><figcaption>Foto <em>massa</em> 1998</figcaption></figure>
+                <img src="images/cover.jpg" alt="again the cover"/>
+                <img src="images/missing.png" alt="no such member"/>
+                <img src="images/a.png" alt="second use"/></body></html>"#,
+            ),
+            (
+                "OEBPS/text/ch2.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:svg="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><body>
+                <img src="../images/c.webp" alt="image3.png"/><img src="../images/d.gif" alt="gif is not raster here"/>
+                <svg:svg><svg:image xlink:href="../images/e.png"/></svg:svg></body></html>"#,
+            ),
+            ("OEBPS/images/a.png", "x"),
+            ("OEBPS/images/b.jpg", "x"),
+            ("OEBPS/images/c.webp", "x"),
+            ("OEBPS/images/d.gif", "x"),
+            ("OEBPS/images/e.png", "x"),
+            ("OEBPS/images/cover.jpg", "x"),
+        ]);
+        let images = epub_images(epub.path()).unwrap();
+        let listed: Vec<(&str, &str)> = images
+            .iter()
+            .map(|image| (image.member.as_str(), image.alt.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("OEBPS/images/a.png", "Rapat umum di Jakarta"),
+                ("OEBPS/images/b.jpg", "Foto massa 1998"),
+                // A file name is not a description.
+                ("OEBPS/images/c.webp", ""),
+                ("OEBPS/images/e.png", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_description_is_one_clean_line_or_nothing() {
+        assert_eq!(clean_alt("  Rapat \n umum "), "Rapat umum");
+        for empty in [
+            "",
+            "   ",
+            "x",
+            "foto-12.JPG",
+            "cover.png",
+            "20180227_023550",
+            "IMG_0042",
+            "14542544_1036993449746974_4443364972569517121_o",
+            "13043485_1020_n (1)",
+            "1998",
+        ] {
+            assert_eq!(clean_alt(empty), "", "{empty:?}");
+        }
+        assert_eq!(clean_alt("foto 12.png dari desa"), "foto 12.png dari desa");
+        // Words with a year or a number are descriptions.
+        assert_eq!(clean_alt("Demo buruh 1998"), "Demo buruh 1998");
+        assert_eq!(
+            clean_alt("Mahasiswa-mahasiswi di DPR"),
+            "Mahasiswa-mahasiswi di DPR"
+        );
+        assert_eq!(clean_alt(&"é".repeat(900)).chars().count(), 500);
     }
 }

@@ -4,7 +4,16 @@ import { getAllBooks } from '~/data';
 import { bookPath } from '~/utils/book-url';
 import { jsonLdText } from '~/utils/jsonld';
 import GalleryGrid from '~/components/GalleryGrid.astro';
-import { GALLERY_PAGE_SIZE, fetchGalleryPage, fetchPhoto, galleryHref, photoImagePath, photoPath } from '~/utils/gallery';
+import {
+  GALLERY_PAGE_SIZE,
+  clipText,
+  fetchGalleryPage,
+  fetchPhoto,
+  galleryHref,
+  photoAlt,
+  photoImagePath,
+  photoPath,
+} from '~/utils/gallery';
 
 export const prerender = false;
 
@@ -33,19 +42,30 @@ let canonical = '/galeri/';
 let imageUrl = '';
 let jsonLd = '';
 let heading = 'Foto tidak tersedia';
+let metaDescription: string | undefined;
+let imageAlt = '';
+const isEpub = photo?.format === 'epub';
 if (photo) {
   // A book the seeded catalogue does not know yet (added since the last reseed) is reached by its id, which redirects.
   const known = getAllBooks().find((book) => book.id === photo.book);
   bookHref = known ? `${bookPath(known)}/` : `/book/${photo.book}/`;
-  // pdf.js reads `#page=N` as the page to open.
-  readerHref = `/read/${photo.book}/pdf#page=${photo.page}`;
+  // pdf.js reads `#page=N` as the page to open; an EPUB image has a position in the book, not a page.
+  readerHref = isEpub ? `/read/${photo.book}/epub` : `/read/${photo.book}/pdf#page=${photo.page}`;
   canonical = photoPath(photo.id);
   imageUrl = `${SITE}${photoImagePath(photo.id)}`;
-  heading = `Foto dari halaman ${photo.page}: ${photo.title}`;
+  heading = isEpub ? `Gambar ke-${photo.page}: ${photo.title}` : `Foto dari halaman ${photo.page}: ${photo.title}`;
+  imageAlt = photoAlt(photo);
+  const caption = clipText(photo.alt, 500);
+  metaDescription = caption
+    ? `${clipText(photo.alt, 150)} (${isEpub ? `gambar ke-${photo.page}` : `halaman ${photo.page}`} buku “${photo.title}”, Pustaka Taratsa).`
+    : isEpub
+      ? `Gambar ke-${photo.page} dari buku “${photo.title}” di koleksi Pustaka Taratsa, ukuran ${photo.width}×${photo.height} piksel.`
+      : `Foto dari halaman ${photo.page} buku “${photo.title}” di koleksi Pustaka Taratsa, ukuran ${photo.width}×${photo.height} piksel.`;
   jsonLd = jsonLdText({
     '@context': 'https://schema.org',
     '@type': 'ImageObject',
     name: heading,
+    caption: caption || undefined,
     contentUrl: imageUrl,
     url: `${SITE}${canonical}`,
     thumbnailUrl: `${SITE}${photoImagePath(photo.id, 'sm')}`,
@@ -58,12 +78,10 @@ if (photo) {
 
 <BaseLayout
   title={photo ? heading : 'Galeri foto'}
-  description={photo
-    ? `Foto dari halaman ${photo.page} buku “${photo.title}” di koleksi Pustaka Taratsa, ukuran ${photo.width}×${photo.height} piksel.`
-    : undefined}
+  description={metaDescription}
   canonical={canonical}
   ogImage={photo ? imageUrl : undefined}
-  ogImageAlt={photo ? heading : undefined}
+  ogImageAlt={photo ? imageAlt : undefined}
   ogImageWidth={photo?.width}
   ogImageHeight={photo?.height}
   ogType="website"
@@ -81,28 +99,33 @@ if (photo) {
       <figure class="photo-figure">
         <img
           src={photoImagePath(photo.id)}
-          alt={`Foto dari halaman ${photo.page} buku ${photo.title}`}
+          alt={imageAlt}
           width={photo.width}
           height={photo.height}
           decoding="async"
           fetchpriority="high"
         />
+        {photo.alt && <figcaption class="photo-caption">{photo.alt}</figcaption>}
       </figure>
 
       <div class="photo-info">
         <h1>{heading}</h1>
         <p class="photo-actions">
-          <a class="photo-button photo-button--primary" href={readerHref}>Buka halaman {numberFormat.format(photo.page)} di pembaca PDF</a>
+          <a class="photo-button photo-button--primary" href={readerHref}>
+            {isEpub ? 'Buka di pembaca EPUB' : `Buka halaman ${numberFormat.format(photo.page)} di pembaca PDF`}
+          </a>
           <a class="photo-button" href={bookHref}>Lihat halaman buku</a>
         </p>
         <dl class="photo-facts">
           <div><dt>Buku</dt><dd><a href={bookHref}>{photo.title}</a></dd></div>
-          <div><dt>Halaman</dt><dd>{numberFormat.format(photo.page)}</dd></div>
+          <div><dt>{isEpub ? 'Gambar ke' : 'Halaman'}</dt><dd>{numberFormat.format(photo.page)}</dd></div>
           <div><dt>Ukuran</dt><dd>{numberFormat.format(photo.width)} × {numberFormat.format(photo.height)} piksel</dd></div>
-          <div><dt>Keyakinan deteksi</dt><dd>{Math.round(photo.score * 100)}%</dd></div>
+          {photo.score !== null && <div><dt>Keyakinan deteksi</dt><dd>{Math.round(photo.score * 100)}%</dd></div>}
         </dl>
         <p class="photo-note">
-          Foto dikenali dan dipotong otomatis dari halaman PDF, jadi bisa terpotong atau keliru. Hak atas gambar tetap
+          {isEpub
+            ? 'Gambar diambil otomatis dari berkas EPUB'
+            : 'Foto dikenali dan dipotong otomatis dari halaman PDF, jadi bisa terpotong atau keliru'}. Hak atas gambar tetap
           pada pencipta dan penerbit aslinya (lihat <a href="/about/">Tentang Kami</a>).
         </p>
       </div>
@@ -110,14 +133,14 @@ if (photo) {
 
     {siblings && siblings.items.length > 0 && (
       <section class="photo-more" aria-labelledby="photo-more-title">
-        <h2 id="photo-more-title">Foto lain dari buku ini</h2>
+        <h2 id="photo-more-title">Gambar lain dari buku ini</h2>
         <p class="photo-more__count">
-          {numberFormat.format(siblingTotal)} foto lain dari <a href={bookHref}>{photo.title}</a>
+          {numberFormat.format(siblingTotal)} gambar lain dari <a href={bookHref}>{photo.title}</a>
         </p>
-        <GalleryGrid photos={siblings.items} label={`Foto lain dari ${photo.title}`} eager={0} titles={false} />
+        <GalleryGrid photos={siblings.items} label={`Gambar lain dari ${photo.title}`} eager={0} titles={false} />
         {siblingTotal > GALLERY_PAGE_SIZE && (
           <p class="photo-more__all">
-            <a class="photo-button" href={galleryHref(1, photo.book)}>Lihat semua {numberFormat.format(siblingTotal + 1)} foto dari buku ini</a>
+            <a class="photo-button" href={galleryHref(1, photo.book)}>Lihat semua {numberFormat.format(siblingTotal + 1)} gambar dari buku ini</a>
           </p>
         )}
       </section>
@@ -130,8 +153,9 @@ if (photo) {
   .back { margin: 0 0 1rem; }
   .photo-status { padding: 3rem 0; color: var(--muted); text-align: center; }
   .photo-detail { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: 2rem; align-items: start; }
-  .photo-figure { margin: 0; display: flex; justify-content: center; padding: 0.75rem; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-2); }
+  .photo-figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; padding: 0.75rem; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-2); }
   .photo-figure img { display: block; max-width: 100%; max-height: 80vh; width: auto; height: auto; object-fit: contain; border-radius: 3px; background: var(--surface-3); }
+  .photo-caption { align-self: stretch; margin: 0; padding: 0 0.25rem; color: var(--muted-strong); font-size: 0.95rem; line-height: 1.55; overflow-wrap: anywhere; }
   .photo-info h1 { margin: 0 0 1rem; font-size: 1.35rem; line-height: 1.35; overflow-wrap: anywhere; }
   .photo-actions { display: flex; flex-direction: column; gap: 0.5rem; margin: 0 0 1.5rem; }
   .photo-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: 0.5rem 1rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--fg); font-weight: 600; text-align: center; text-decoration: none; }

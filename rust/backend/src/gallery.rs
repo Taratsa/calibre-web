@@ -1,8 +1,7 @@
 //! Galeri: the photographs found on the pages of the library's PDFs.
 //!
 //! A scan (`gallery_scan`, the queue job below or `taratsa_backend gallery-scan`) renders PDF pages, runs the
-//! RF-DETR newspaper photo detector on them and keeps each detected photo as a lossy WebP (quality 80, the same as the
-//! cover thumbnails) in its own SQLite file
+//! RF-DETR newspaper photo detector on them and keeps each detected photo as a lossy WebP ([`WEBP_QUALITY`]) in its own SQLite file
 //! (`gallery.db` beside `app.db`). It is derived data like the OCR cache: nothing here is written to `library/`, and
 //! deleting `gallery.db` only costs a rescan. The public routes below serve it to the anonymous visitor under the same
 //! visibility rule as every other public listing (guest language and tag filters).
@@ -14,12 +13,16 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Quality of every stored photograph and of the `?size=sm` thumbnails (ImageMagick's `-quality`). The covers use their
+/// own, higher setting (`thumbnail_job::WEBP_QUALITY`): a gallery holds many more images and keeps them in SQLite.
+pub const WEBP_QUALITY: &str = "75";
 
 /// Photographs per page of `GET /api/gallery`.
 pub const PAGE_SIZE: i64 = 24;
@@ -27,22 +30,75 @@ pub const PAGE_SIZE: i64 = 24;
 const THUMB_EDGE: u32 = 480;
 const JOB_NAME: &str = "Photo Gallery Scan";
 
+/// Schema version in `PRAGMA user_version`: 0 is a new file (or the first release, which had one `scans` row per book
+/// and a NOT NULL score), 2 is the current layout.
+const VERSION: i64 = 2;
+
+/// One row per scanned file: a book's PDF and its EPUB are scanned (and replaced) independently. For a PDF `done` counts
+/// pages, for an EPUB the images of its reading order.
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS scans (
-    book INTEGER PRIMARY KEY,
+    book INTEGER NOT NULL,
+    format TEXT NOT NULL DEFAULT 'pdf',
     source TEXT NOT NULL,
     done INTEGER NOT NULL,
-    pages INTEGER NOT NULL
+    pages INTEGER NOT NULL,
+    PRIMARY KEY (book, format)
 );
 CREATE TABLE IF NOT EXISTS photos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     book INTEGER NOT NULL,
+    format TEXT NOT NULL DEFAULT 'pdf',
     page INTEGER NOT NULL,
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
-    score REAL NOT NULL,
+    score REAL,
+    alt TEXT NOT NULL DEFAULT '',
     image BLOB NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_photos_book ON photos (book, page);";
+CREATE INDEX IF NOT EXISTS ix_photos_book ON photos (book, format, page);";
+
+/// Bring a first-release file to the current layout in one transaction, keeping every photo id (they are public URLs).
+fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version >= VERSION {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Another process may have migrated while this one waited for the lock.
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version < VERSION {
+        let legacy: bool = tx
+            .prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name = 'format'")?
+            .query_row([], |_| Ok(()))
+            .optional()?
+            .is_none()
+            && tx
+                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photos'")?
+                .query_row([], |_| Ok(()))
+                .optional()?
+                .is_some();
+        if legacy {
+            tx.execute_batch(
+                "ALTER TABLE scans RENAME TO scans_v1;
+                 ALTER TABLE photos RENAME TO photos_v1;
+                 DROP INDEX IF EXISTS ix_photos_book;",
+            )?;
+        }
+        tx.execute_batch(SCHEMA)?;
+        if legacy {
+            tx.execute_batch(
+                "INSERT INTO scans (book, format, source, done, pages)
+                     SELECT book, 'pdf', source, done, pages FROM scans_v1;
+                 INSERT INTO photos (id, book, format, page, width, height, score, alt, image)
+                     SELECT id, book, 'pdf', page, width, height, score, '', image FROM photos_v1;
+                 DROP TABLE scans_v1;
+                 DROP TABLE photos_v1;",
+            )?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version = {VERSION}"))?;
+    }
+    tx.commit()
+}
 
 pub fn path(app_db: &Path) -> PathBuf {
     app_db.parent().unwrap_or(Path::new(".")).join("gallery.db")
@@ -54,7 +110,8 @@ pub fn open(app_db: &Path) -> rusqlite::Result<Connection> {
     conn.busy_timeout(Duration::from_secs(30))?;
     // WAL so the public routes keep reading while a scan commits page by page.
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
-    conn.execute_batch(SCHEMA)?;
+    let mut conn = conn;
+    migrate(&mut conn)?;
     Ok(conn)
 }
 
@@ -69,15 +126,22 @@ pub fn source(file: &Path) -> anyhow::Result<String> {
     Ok(format!("{}-{mtime}", meta.len()))
 }
 
-/// Drop everything stored for a book (deleted from the library).
-pub fn forget(app_db: &Path, book: i64) {
+/// Drop what is stored for a book: one format (`Some("pdf")`, `Some("epub")`) or, for a deleted book, all of it.
+pub fn forget(app_db: &Path, book: i64, format: Option<&str>) {
     if !path(app_db).exists() {
         return;
     }
+    let format = format.map(str::to_lowercase);
     let result = open(app_db).and_then(|mut conn| {
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM photos WHERE book = ?1", [book])?;
-        tx.execute("DELETE FROM scans WHERE book = ?1", [book])?;
+        tx.execute(
+            "DELETE FROM photos WHERE book = ?1 AND (?2 IS NULL OR format = ?2)",
+            params![book, format],
+        )?;
+        tx.execute(
+            "DELETE FROM scans WHERE book = ?1 AND (?2 IS NULL OR format = ?2)",
+            params![book, format],
+        )?;
         tx.commit()
     });
     if let Err(error) = result {
@@ -85,39 +149,45 @@ pub fn forget(app_db: &Path, book: i64) {
     }
 }
 
-/// Remove the photos of books that no longer have a PDF (a deleted book or format that bypassed `forget`).
+/// Remove what is stored for files that are no longer in the library (a deleted book or format that bypassed `forget`).
 pub fn prune(app_db: &Path, metadata_db: &Path) -> Result<usize, String> {
-    let live: std::collections::HashSet<i64> = {
+    let live: std::collections::HashSet<(i64, String)> = {
         let conn = crate::settings::open_read_only(metadata_db).map_err(|e| e.to_string())?;
         let mut statement = conn
-            .prepare("SELECT book FROM data WHERE upper(format) = 'PDF'")
+            .prepare("SELECT book, lower(format) FROM data WHERE upper(format) IN ('PDF', 'EPUB')")
             .map_err(|e| e.to_string())?;
         statement
-            .query_map([], |row| row.get::<_, i64>(0))
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
             .map_err(|e| e.to_string())?
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?
     };
     let mut conn = open(app_db).map_err(|e| e.to_string())?;
-    let stale: Vec<i64> = {
+    let stale: Vec<(i64, String)> = {
         let mut statement = conn
-            .prepare("SELECT book FROM scans")
+            .prepare("SELECT book, format FROM scans")
             .map_err(|e| e.to_string())?;
         statement
-            .query_map([], |row| row.get::<_, i64>(0))
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|book| !live.contains(book))
+            .filter(|key| !live.contains(key))
             .collect()
     };
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    for book in &stale {
-        tx.execute("DELETE FROM photos WHERE book = ?1", [book])
-            .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM scans WHERE book = ?1", [book])
-            .map_err(|e| e.to_string())?;
+    for (book, format) in &stale {
+        tx.execute(
+            "DELETE FROM photos WHERE book = ?1 AND format = ?2",
+            params![book, format],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM scans WHERE book = ?1 AND format = ?2",
+            params![book, format],
+        )
+        .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(stale.len())
@@ -272,6 +342,12 @@ fn reader(app_db: &Path, metadata_db: &Path) -> rusqlite::Result<Option<Connecti
     if !file.exists() {
         return Ok(None);
     }
+    // A file written by the first release is brought to the current layout once, before the first read.
+    static MIGRATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !MIGRATED.load(std::sync::atomic::Ordering::Acquire) {
+        drop(open(app_db)?);
+        MIGRATED.store(true, std::sync::atomic::Ordering::Release);
+    }
     let conn = Connection::open_with_flags(
         &file,
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -294,11 +370,14 @@ fn photo_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
         "page": row.get::<_, i64>(3)?,
         "width": row.get::<_, i64>(4)?,
         "height": row.get::<_, i64>(5)?,
-        "score": row.get::<_, f64>(6)?,
+        // Null for a whole image kept from an EPUB: no detector chose it.
+        "score": row.get::<_, Option<f64>>(6)?,
+        "format": row.get::<_, String>(7)?,
+        "alt": row.get::<_, String>(8)?,
     }))
 }
 
-const SELECT: &str = "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score
+const SELECT: &str = "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt
     FROM main.photos p JOIN calibre.books b ON b.id = p.book";
 
 fn json_ok(value: serde_json::Value) -> Response {
@@ -366,7 +445,7 @@ async fn list(
         params.push(PAGE_SIZE.into());
         params.push(((page - 1).saturating_mul(PAGE_SIZE)).into());
         let mut statement = conn.prepare(&format!(
-            "{SELECT} WHERE 1 = 1{filter} ORDER BY p.book DESC, p.page, p.id LIMIT ? OFFSET ?"
+            "{SELECT} WHERE 1 = 1{filter} ORDER BY p.book DESC, p.format DESC, p.page, p.id LIMIT ? OFFSET ?"
         ))?;
         let items = statement
             .query_map(rusqlite::params_from_iter(params.iter()), photo_json)?
@@ -502,7 +581,7 @@ fn resize_webp(bytes: &[u8]) -> Result<Vec<u8>, String> {
             "-colorspace",
             "sRGB",
             "-quality",
-            crate::thumbnail_job::WEBP_QUALITY,
+            WEBP_QUALITY,
             "webp:-",
         ])
         .stdin(Stdio::piped())
@@ -528,35 +607,92 @@ fn resize_webp(bytes: &[u8]) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    fn insert(conn: &Connection, book: i64, format: &str) {
+        conn.execute(
+            "INSERT INTO scans (book, format, source, done, pages) VALUES (?1, ?2, 's', 1, 3)",
+            params![book, format],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO photos (book, format, page, width, height, score, alt, image) VALUES (?1, ?2, 1, 10, 10, NULL, '', x'00')",
+            params![book, format],
+        )
+        .unwrap();
+    }
+
+    fn remaining(conn: &Connection) -> Vec<(i64, String)> {
+        conn.prepare("SELECT book, format FROM photos ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
     #[test]
-    fn a_new_store_has_the_scan_schema_and_forget_drops_one_book() {
+    fn forget_drops_one_format_or_a_whole_book() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("app.db");
         let conn = open(&app).unwrap();
-        for book in [1, 2] {
-            conn.execute("INSERT INTO scans VALUES (?1, 's', 1, 3)", [book])
-                .unwrap();
-            conn.execute(
-                "INSERT INTO photos (book, page, width, height, score, image) VALUES (?1, 1, 10, 10, 0.9, x'00')",
-                [book],
-            )
-            .unwrap();
+        for (book, format) in [(1, "pdf"), (1, "epub"), (2, "pdf")] {
+            insert(&conn, book, format);
         }
         drop(conn);
-        forget(&app, 1);
+        // Deleting a book's EPUB keeps its PDF photographs.
+        forget(&app, 1, Some("EPUB"));
         let conn = open(&app).unwrap();
-        let left: Vec<i64> = conn
-            .prepare("SELECT book FROM photos")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(left, vec![2]);
+        assert_eq!(remaining(&conn), vec![(1, "pdf".into()), (2, "pdf".into())]);
+        drop(conn);
+        forget(&app, 1, None);
+        let conn = open(&app).unwrap();
+        assert_eq!(remaining(&conn), vec![(2, "pdf".into())]);
         let scans: i64 = conn
             .query_row("SELECT count(*) FROM scans", [], |row| row.get(0))
             .unwrap();
         assert_eq!(scans, 1);
+    }
+
+    #[test]
+    fn a_first_release_file_keeps_its_photo_ids_when_it_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app.db");
+        {
+            let old = Connection::open(path(&app)).unwrap();
+            old.execute_batch(
+                "CREATE TABLE scans (book INTEGER PRIMARY KEY, source TEXT NOT NULL, done INTEGER NOT NULL, pages INTEGER NOT NULL);
+                 CREATE TABLE photos (id INTEGER PRIMARY KEY AUTOINCREMENT, book INTEGER NOT NULL, page INTEGER NOT NULL,
+                    width INTEGER NOT NULL, height INTEGER NOT NULL, score REAL NOT NULL, image BLOB NOT NULL);
+                 CREATE INDEX ix_photos_book ON photos (book, page);
+                 INSERT INTO scans VALUES (7, 'src', 4, 4);
+                 INSERT INTO photos (id, book, page, width, height, score, image) VALUES (3, 7, 2, 30, 20, 0.8, x'0102');
+                 INSERT INTO photos (id, book, page, width, height, score, image) VALUES (9, 7, 4, 31, 21, 0.7, x'0304');",
+            )
+            .unwrap();
+        }
+        let conn = open(&app).unwrap();
+        let rows: Vec<(i64, String, i64, Option<f64>, String, Vec<u8>)> = conn
+            .prepare("SELECT id, format, page, score, alt, image FROM photos ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows[0], (3, "pdf".into(), 2, Some(0.8), String::new(), vec![1, 2]));
+        assert_eq!(rows[1].0, 9);
+        let scan: (String, i64) = conn
+            .query_row("SELECT format, done FROM scans WHERE book = 7", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!(scan, ("pdf".into(), 4));
+        // The next photo continues after the highest old id, and a second open changes nothing.
+        insert(&conn, 7, "epub");
+        let newest: i64 = conn
+            .query_row("SELECT max(id) FROM photos", [], |row| row.get(0))
+            .unwrap();
+        assert!(newest > 9);
+        drop(conn);
+        assert_eq!(remaining(&open(&app).unwrap()).len(), 3);
     }
 
     fn webp(width: u32, height: u32) -> Vec<u8> {

@@ -39,7 +39,7 @@ In \`/search/?q=\` a quoted phrase matches whole words in order inside one field
 - [Most downloaded](${SITE}/populer/)
 - [Named entities](${SITE}/entitas/): People, organisations, places, events, laws and years found in the book text by a model. Rough, and not checked against labelled data.
 - [Clippings](${SITE}/kliping/): Transcribed newspaper and newsletter clippings.
-- [Gallery](${SITE}/galeri/): Photographs detected automatically on the pages of the PDFs, paginated with \`?page=N\` (24 per page). Each photo page \`/galeri/<id>/\` links to its book and to the PDF reader at that page. Detection is automatic and can be wrong.
+- [Gallery](${SITE}/galeri/): Photographs detected automatically on the pages of the PDFs, and images taken from the EPUBs, paginated with \`?page=N\` (24 per page); \`?book=<id>\` limits it to one book. Each page \`/galeri/<id>/\` links to its book and to the PDF reader at that page (or the EPUB reader), and shows the EPUB author's alt text or caption when there is one. PDF detection is automatic and can be wrong.
 - [Videos](${SITE}/video/): Archive video catalogue with searchable subtitles where captions exist.
 - [Library statistics](${SITE}/data/): Totals and text statistics for the whole collection.
 

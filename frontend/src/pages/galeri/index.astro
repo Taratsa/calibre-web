@@ -40,11 +40,11 @@ const numberFormat = new Intl.NumberFormat('id-ID');
 const bookTitle = items[0]?.title;
 
 const description =
-  'Galeri foto dari halaman PDF koleksi Pustaka Taratsa: foto dan ilustrasi yang dikenali otomatis pada halaman buku, koran, dan majalah lama, lengkap dengan tautan ke halaman asalnya.';
+  'Galeri foto dan gambar dari halaman PDF dan EPUB koleksi Pustaka Taratsa: foto dan ilustrasi pada buku, koran, dan majalah lama, lengkap dengan tautan ke asalnya di pembaca.';
 ---
 
 <BaseLayout
-  title={`${book && bookTitle ? `Galeri foto: ${bookTitle}` : 'Galeri foto'}${page > 1 ? `, halaman ${page}` : ''}`}
+  title={`${book && bookTitle ? `Galeri: ${bookTitle}` : 'Galeri foto dan gambar'}${page > 1 ? `, halaman ${page}` : ''}`}
   description={description}
   canonical={galleryHref(1, book)}
   ogType="website"
@@ -55,23 +55,23 @@ const description =
       <h1>{book && bookTitle ? bookTitle : 'Galeri'}</h1>
       <p>
         {book
-          ? <>Foto dari satu buku. <a href="/galeri/">Lihat seluruh galeri</a></>
-          : 'Foto yang ditemukan pada halaman PDF koleksi. Setiap foto membawa Anda ke halaman asalnya di buku.'}
+          ? <>Foto dan gambar dari satu buku. <a href="/galeri/">Lihat seluruh galeri</a></>
+          : 'Foto dan gambar dari halaman PDF dan berkas EPUB koleksi. Setiap gambar membawa Anda ke asalnya di buku.'}
       </p>
     </div>
-    {gallery && <p class="gallery-count"><strong>{numberFormat.format(total)}</strong> foto</p>}
+    {gallery && <p class="gallery-count"><strong>{numberFormat.format(total)}</strong> gambar</p>}
   </header>
 
   {!gallery ? (
     <p class="gallery-status" role="status">Galeri sedang tidak dapat dihubungi. Coba lagi beberapa saat lagi.</p>
   ) : items.length === 0 ? (
-    <p class="gallery-status" role="status">Belum ada foto yang ditemukan di koleksi.</p>
+    <p class="gallery-status" role="status">Belum ada foto atau gambar yang ditemukan di koleksi.</p>
   ) : (
     <>
       <p class="gallery-summary" aria-live="polite">
-        Menampilkan {numberFormat.format(from)}–{numberFormat.format(to)} dari {numberFormat.format(total)} foto
+        Menampilkan {numberFormat.format(from)}–{numberFormat.format(to)} dari {numberFormat.format(total)} gambar
       </p>
-      <GalleryGrid photos={items} label="Foto dari halaman PDF" titles={!book} />
+      <GalleryGrid photos={items} label="Foto dan gambar dari buku" titles={!book} />
 
       {totalPages > 1 && (
         <nav class="gallery-pager" aria-label="Halaman galeri">
@@ -114,7 +114,8 @@ const description =
   )}
 
   <p class="gallery-note">
-    Foto dikenali oleh model otomatis, jadi sesekali ada yang terpotong atau keliru. Hak atas setiap gambar tetap
+    Foto pada halaman PDF dikenali oleh model otomatis, jadi sesekali ada yang terpotong atau keliru; gambar EPUB
+    diambil dari berkasnya. Hak atas setiap gambar tetap
     pada pencipta dan penerbit aslinya (lihat <a href="/about/">Tentang Kami</a>).
   </p>
 </BaseLayout>

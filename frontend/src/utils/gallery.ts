@@ -1,19 +1,26 @@
-// Galeri: photographs the backend detected on the pages of the library's PDFs (rust/backend/src/gallery.rs).
-// GET /api/gallery?page=N (24 per page, newest book first) -> { total, items }, GET /api/gallery/<id> -> Photo,
-// GET /api/gallery/<id>/image[?size=sm] -> the crop as WebP. A 404 means a missing photo or a disabled gallery.
+// Galeri: photographs the backend detected on the pages of the library's PDFs, and the images embedded in its EPUBs
+// (rust/backend/src/gallery.rs). GET /api/gallery?page=N (24 per page, newest book first) -> { total, items },
+// GET /api/gallery/<id> -> Photo, GET /api/gallery/<id>/image[?size=sm] -> the image as WebP. A 404 means a missing photo or a disabled gallery.
 
 export const GALLERY_PAGE_SIZE = 24;
 /** Longest side of the grid thumbnail the backend serves for `?size=sm`. */
 export const THUMB_EDGE = 480;
 
+export type PhotoFormat = 'pdf' | 'epub';
+
 export interface Photo {
   id: number;
   book: number;
   title: string;
+  /** The PDF page for `pdf`; the 1-based position of the image in the book (spine order) for `epub`. */
   page: number;
   width: number;
   height: number;
-  score: number;
+  /** Detector confidence in 0..1, or null when a whole embedded EPUB image was kept without a detector. */
+  score: number | null;
+  format: PhotoFormat;
+  /** The EPUB author's own alt text or figure caption; always "" for a PDF. Untrusted text: never `set:html`. */
+  alt: string;
 }
 
 export interface GalleryPage {
@@ -35,7 +42,9 @@ export function parsePhoto(raw: unknown): Photo | null {
   const r = raw as Record<string, unknown>;
   if (!isPositiveInt(r.id) || !isPositiveInt(r.book) || !isPositiveInt(r.page)) return null;
   if (!isPositiveInt(r.width) || !isPositiveInt(r.height)) return null;
-  if (typeof r.score !== 'number' || !Number.isFinite(r.score)) return null;
+  if (r.score !== null && (typeof r.score !== 'number' || !Number.isFinite(r.score))) return null;
+  if (r.format !== undefined && r.format !== 'pdf' && r.format !== 'epub') return null;
+  if (r.alt !== undefined && typeof r.alt !== 'string') return null;
   const title = typeof r.title === 'string' ? r.title.trim() : '';
   return {
     id: r.id,
@@ -44,8 +53,39 @@ export function parsePhoto(raw: unknown): Photo | null {
     page: r.page,
     width: r.width,
     height: r.height,
-    score: Math.min(1, Math.max(0, r.score)),
+    score: r.score === null ? null : Math.min(1, Math.max(0, r.score as number)),
+    format: r.format === 'epub' ? 'epub' : 'pdf',
+    alt: normalizeText((r.alt as string | undefined) ?? ''),
   };
+}
+
+const normalizeText = (value: string): string => value.replace(/\s+/g, ' ').trim();
+
+/** The longest author alt text kept in an `alt` attribute; longer text is cut on a word and ends in "…". */
+export const ALT_MAX = 200;
+
+export function clipText(value: string, max = ALT_MAX): string {
+  const text = normalizeText(value);
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  // A single huge word has no boundary to cut on: keep the hard cut.
+  const head = space >= max / 2 ? cut.slice(0, space) : cut;
+  return `${head.replace(/[\s,.;:!?–-]+$/, '')}…`;
+}
+
+/** Where in the book a photo sits: "halaman 5" for a PDF, "gambar ke-5" for an EPUB. */
+export const photoPlace = (photo: Pick<Photo, 'format' | 'page'>): string =>
+  photo.format === 'epub' ? `gambar ke-${photo.page}` : `halaman ${photo.page}`;
+
+/** A non-empty Indonesian description for `alt`: the author's text when there is one, else where the image came from. */
+export function photoAlt(photo: Pick<Photo, 'format' | 'page' | 'title' | 'alt'>): string {
+  const title = normalizeText(photo.title);
+  const own = clipText(photo.alt);
+  if (own) return `${own} (${photoPlace(photo)}, ${title})`;
+  return photo.format === 'epub'
+    ? `Gambar ke-${photo.page} dari buku ${title}`
+    : `Foto dari halaman ${photo.page} buku ${title}`;
 }
 
 export function parseGalleryPage(raw: unknown): GalleryPage | null {

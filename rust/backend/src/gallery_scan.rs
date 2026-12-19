@@ -12,7 +12,7 @@ use crate::settings::Settings;
 use anyhow::{Context, Result, anyhow, bail};
 use image::RgbImage;
 use rusqlite::{OptionalExtension, params};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -20,10 +20,40 @@ use std::process::{Command, Stdio};
 const THRESHOLD: f32 = 0.65;
 /// Long side of the rendered page, in pixels.
 const PAGE_SCALE: &str = "1800";
+/// An EPUB image smaller than this on its short side, or with fewer pixels, is an ornament or icon.
+const MIN_SHORT_EDGE: u32 = 240;
+const MIN_PIXELS: u64 = 100_000;
+/// A strip longer than this many times its short side is a divider or banner.
+const MAX_ASPECT: u32 = 5;
+/// An EPUB image member is read up to this size, and decoded up to this many pixels.
+const MAX_IMAGE_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+/// Kept images are stored at most this many pixels on the long side.
+const MAX_EDGE: u32 = 1800;
+/// A page scan is at least this long on its longest side and this share paper white (luma >= 230).
+const PAGE_MIN_EDGE: u32 = 1000;
+const PAGE_WHITE_SHARE: f64 = 0.75;
 const DEFAULT_MODEL: &str = "/app/calibre-web/assets/sentiment_model/rfdetr-medium.onnx";
 
-struct PdfBook {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Pdf,
+    Epub,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Epub => "epub",
+        }
+    }
+}
+
+/// One file to scan: a book's PDF or its EPUB (a book may have both, and each is scanned on its own).
+struct Source {
     id: i64,
+    kind: Kind,
     path: PathBuf,
 }
 
@@ -38,7 +68,7 @@ struct Run<'a, P: Fn(f64, String), C: Fn() -> bool> {
     skipped: usize,
 }
 
-/// Scan the PDFs of one book (`book`) or of the whole library for photographs. `limit` caps the pages newly processed
+/// Scan the PDFs and EPUBs of one book (`book`) or of the whole library for photographs and illustrations. `limit` caps the pages newly processed
 /// in this run (`0` is unlimited); `progress` gets a fraction in `0..=1` and a message; `cancelled` is polled before
 /// every page.
 pub fn scan(
@@ -49,11 +79,11 @@ pub fn scan(
     progress: impl Fn(f64, String),
     cancelled: impl Fn() -> bool,
 ) -> Result<String> {
-    let books = pdf_books(settings, book)?;
+    let books = sources(settings, book)?;
     if let Some(id) = book
         && books.is_empty()
     {
-        bail!("book {id} has no PDF");
+        bail!("book {id} has no PDF or EPUB");
     }
     let mut run = Run {
         app,
@@ -82,11 +112,11 @@ pub fn scan(
                 // Nothing can be scanned without the model; every other book would fail the same way.
                 return Err(error);
             }
-            failures.push(format!("book {}: {error:#}", pdf.id));
+            failures.push(format!("book {} ({}): {error:#}", pdf.id, pdf.kind.name()));
         }
     }
     let mut summary = format!(
-        "{} page(s) scanned, {} photo(s) found, {} book(s) already complete",
+        "{} page(s) or image(s) scanned, {} photo(s) found, {} file(s) already complete",
         run.pages, run.photos, run.skipped
     );
     if let Some(reason) = stopped {
@@ -119,29 +149,46 @@ fn is_model_error(error: &anyhow::Error) -> bool {
 }
 
 impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
-    fn book(&mut self, pdf: &PdfBook, index: usize, total: usize) -> Result<()> {
-        let source = crate::gallery::source(&pdf.path)
-            .with_context(|| format!("reading {}", pdf.path.display()))?;
+    fn book(&mut self, file: &Source, index: usize, total: usize) -> Result<()> {
+        let source = crate::gallery::source(&file.path)
+            .with_context(|| format!("reading {}", file.path.display()))?;
+        let format = file.kind.name();
         let mut conn = crate::gallery::open(self.app)?;
         let known: Option<(String, i64, i64)> = conn
             .query_row(
-                "SELECT source, done, pages FROM scans WHERE book = ?1",
-                [pdf.id],
+                "SELECT source, done, pages FROM scans WHERE book = ?1 AND format = ?2",
+                params![file.id, format],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
+        // An EPUB's units are its images in reading order; they are listed again on every resume, which is cheap
+        // (markup only) and keeps the list in step with the file the `source` identity vouches for.
+        let epub_images = match file.kind {
+            Kind::Epub => Some(
+                crate::ocr_epub::epub_images(&file.path)
+                    .map_err(|error| anyhow!("{error}"))
+                    .with_context(|| format!("listing images of {}", file.path.display()))?,
+            ),
+            Kind::Pdf => None,
+        };
         let (mut done, pages) = match known {
             Some((stored, done, pages)) if stored == source => (done, pages),
             other => {
-                let pages = page_count(&pdf.path)?;
+                let pages = match &epub_images {
+                    Some(images) => images.len() as i64,
+                    None => page_count(&file.path)?,
+                };
                 let tx = conn.transaction()?;
                 if other.is_some() {
-                    tx.execute("DELETE FROM photos WHERE book = ?1", [pdf.id])?;
+                    tx.execute(
+                        "DELETE FROM photos WHERE book = ?1 AND format = ?2",
+                        params![file.id, format],
+                    )?;
                 }
                 tx.execute(
-                    "INSERT INTO scans (book, source, done, pages) VALUES (?1, ?2, 0, ?3)
-                     ON CONFLICT(book) DO UPDATE SET source = ?2, done = 0, pages = ?3",
-                    params![pdf.id, source, pages],
+                    "INSERT INTO scans (book, format, source, done, pages) VALUES (?1, ?2, ?3, 0, ?4)
+                     ON CONFLICT(book, format) DO UPDATE SET source = ?3, done = 0, pages = ?4",
+                    params![file.id, format, source, pages],
                 )?;
                 tx.commit()?;
                 (0, pages)
@@ -151,41 +198,62 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             self.skipped += 1;
             return Ok(());
         }
+        let mut archive = match file.kind {
+            Kind::Epub => Some(zip::ZipArchive::new(std::fs::File::open(&file.path)?)?),
+            Kind::Pdf => None,
+        };
         while done < pages {
             if (self.cancelled)() || (self.limit > 0 && self.pages >= self.limit) {
                 break;
             }
-            let page = done + 1;
+            let unit = done + 1;
             let fraction = if self.limit > 0 {
                 self.pages as f64 / self.limit as f64
             } else {
                 (index as f64 + done as f64 / pages as f64) / total as f64
             };
+            let what = match file.kind {
+                Kind::Pdf => "page",
+                Kind::Epub => "image",
+            };
             (self.progress)(
                 fraction.min(0.999),
                 format!(
-                    "Book {} page {page}/{pages} ({} photo(s) so far)",
-                    pdf.id, self.photos
+                    "Book {} {format} {what} {unit}/{pages} ({} photo(s) so far)",
+                    file.id, self.photos
                 ),
             );
-            let crops = self
-                .page_crops(&pdf.path, page)
-                .with_context(|| format!("page {page}"))?;
+            let crops = match (&epub_images, archive.as_mut()) {
+                (Some(images), Some(archive)) => {
+                    let image = usize::try_from(unit - 1)
+                        .ok()
+                        .and_then(|at| images.get(at))
+                        .ok_or_else(|| anyhow!("the EPUB lists {} images, not {unit}", images.len()))?;
+                    self.epub_crops(archive, image)
+                        .with_context(|| format!("image {unit} ({})", image.member))?
+                }
+                _ => self
+                    .page_crops(&file.path, unit)
+                    .with_context(|| format!("page {unit}"))?,
+            };
             let tx = conn.transaction()?;
             for crop in &crops {
                 tx.execute(
-                    "INSERT INTO photos (book, page, width, height, score, image) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![pdf.id, page, crop.width, crop.height, crop.score, crop.image],
+                    "INSERT INTO photos (book, format, page, width, height, score, alt, image)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        file.id, format, unit, crop.width, crop.height, crop.score, crop.alt, crop.image
+                    ],
                 )?;
             }
             tx.execute(
-                "UPDATE scans SET done = ?2 WHERE book = ?1",
-                params![pdf.id, page],
+                "UPDATE scans SET done = ?3 WHERE book = ?1 AND format = ?2",
+                params![file.id, format, unit],
             )?;
             tx.commit()?;
             self.photos += crops.len();
             self.pages += 1;
-            done = page;
+            done = unit;
         }
         Ok(())
     }
@@ -214,48 +282,152 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             .ok_or_else(|| anyhow!("photo detector unavailable"))
     }
 
+    /// The crops of one EPUB image: the whole picture when it is an illustration, the detector's crops when it is a scan
+    /// of a printed page, nothing when it is too small to be one (ornaments, icons, dividers).
+    fn epub_crops(
+        &mut self,
+        archive: &mut zip::ZipArchive<std::fs::File>,
+        image: &crate::ocr_epub::EpubImage,
+    ) -> Result<Vec<Crop>> {
+        let mut member = archive
+            .by_name(&image.member)
+            .with_context(|| format!("opening {}", image.member))?;
+        let mut bytes = Vec::new();
+        std::io::Read::take(&mut member, MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
+        drop(member);
+        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+            return Ok(Vec::new());
+        }
+        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
+        let (width, height) = reader.into_dimensions()?;
+        if !illustration_size(width, height) || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+            return Ok(Vec::new());
+        }
+        let decoded = image::load_from_memory(&bytes)?;
+        let rgb = flatten_on_white(&decoded);
+        if looks_like_a_text_page(&rgb) {
+            let detections = self.detector()?.detect(&rgb, THRESHOLD)?;
+            return crops_of(&rgb, detections);
+        }
+        let rgb = fit_within(rgb, MAX_EDGE);
+        let (width, height) = rgb.dimensions();
+        Ok(vec![Crop {
+            width,
+            height,
+            score: None,
+            alt: image.alt.clone(),
+            image: encode_webp(rgb.as_raw(), width, height).context("encoding EPUB image")?,
+        }])
+    }
+
     fn page_crops(&mut self, pdf: &Path, page: i64) -> Result<Vec<Crop>> {
         let image = render_page(pdf, page)?;
         let detections = self.detector()?.detect(&image, THRESHOLD)?;
-        let (page_w, page_h) = image.dimensions();
-        let mut crops = Vec::with_capacity(detections.len());
-        for (x1, y1, x2, y2, score) in detections {
-            let left = x1.max(0.0).floor() as u32;
-            let top = y1.max(0.0).floor() as u32;
-            let right = (x2.max(0.0).ceil() as u32).min(page_w);
-            let bottom = (y2.max(0.0).ceil() as u32).min(page_h);
-            if right <= left || bottom <= top {
-                continue;
-            }
-            let (width, height) = (right - left, bottom - top);
-            let crop = image::imageops::crop_imm(&image, left, top, width, height).to_image();
-            let image = encode_webp(crop.as_raw(), width, height).context("encoding photo crop")?;
-            crops.push(Crop {
-                width,
-                height,
-                score: f64::from(score),
-                image,
-            });
-        }
-        Ok(crops)
+        crops_of(&image, detections)
     }
+}
+
+/// Crop each detection out of `page` and encode it.
+fn crops_of(page: &RgbImage, detections: Vec<(f32, f32, f32, f32, f32)>) -> Result<Vec<Crop>> {
+    let (page_w, page_h) = page.dimensions();
+    let mut crops = Vec::with_capacity(detections.len());
+    for (x1, y1, x2, y2, score) in detections {
+        let left = x1.max(0.0).floor() as u32;
+        let top = y1.max(0.0).floor() as u32;
+        let right = (x2.max(0.0).ceil() as u32).min(page_w);
+        let bottom = (y2.max(0.0).ceil() as u32).min(page_h);
+        if right <= left || bottom <= top {
+            continue;
+        }
+        let (width, height) = (right - left, bottom - top);
+        let crop = image::imageops::crop_imm(page, left, top, width, height).to_image();
+        let image = encode_webp(crop.as_raw(), width, height).context("encoding photo crop")?;
+        crops.push(Crop {
+            width,
+            height,
+            score: Some(f64::from(score)),
+            alt: String::new(),
+            image,
+        });
+    }
+    Ok(crops)
+}
+
+/// An embedded image worth showing: not an icon, ornament or divider (measured on 44 real EPUB images: everything
+/// shown on a page is at least 240 px on its short side).
+fn illustration_size(width: u32, height: u32) -> bool {
+    let (short, long) = (width.min(height), width.max(height));
+    short >= MIN_SHORT_EDGE && u64::from(width) * u64::from(height) >= MIN_PIXELS && long <= short * MAX_ASPECT
+}
+
+/// Transparent pixels become white, as they would on the reader's page.
+fn flatten_on_white(decoded: &image::DynamicImage) -> RgbImage {
+    if !decoded.color().has_alpha() {
+        return decoded.to_rgb8();
+    }
+    let rgba = decoded.to_rgba8();
+    let mut out = RgbImage::new(rgba.width(), rgba.height());
+    for (target, pixel) in out.pixels_mut().zip(rgba.pixels()) {
+        let alpha = u32::from(pixel[3]);
+        for channel in 0..3 {
+            target[channel] =
+                ((u32::from(pixel[channel]) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+        }
+    }
+    out
+}
+
+/// A scan of a printed page rather than an illustration: large and mostly paper white. Only those go to the
+/// detector; a figure is kept whole (the detector found nothing on 41 of 44 sampled EPUB figures).
+fn looks_like_a_text_page(rgb: &RgbImage) -> bool {
+    let (width, height) = rgb.dimensions();
+    if width.max(height) < PAGE_MIN_EDGE {
+        return false;
+    }
+    let step = (width.max(height) / 200).max(1) as usize;
+    let (mut white, mut total) = (0u64, 0u64);
+    for y in (0..height).step_by(step) {
+        for x in (0..width).step_by(step) {
+            let [r, g, b] = rgb.get_pixel(x, y).0;
+            let luma = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+            total += 1;
+            white += u64::from(luma >= 230);
+        }
+    }
+    total > 0 && white as f64 / total as f64 >= PAGE_WHITE_SHARE
+}
+
+/// Scale down so the longest side is at most `edge`; a smaller image is returned as it is.
+fn fit_within(rgb: RgbImage, edge: u32) -> RgbImage {
+    let long = rgb.width().max(rgb.height());
+    if long <= edge {
+        return rgb;
+    }
+    let scale = f64::from(edge) / f64::from(long);
+    let width = ((f64::from(rgb.width()) * scale).round() as u32).max(1);
+    let height = ((f64::from(rgb.height()) * scale).round() as u32).max(1);
+    image::imageops::resize(&rgb, width, height, image::imageops::FilterType::Lanczos3)
 }
 
 struct Crop {
     width: u32,
     height: u32,
-    score: f64,
+    /// The detector's confidence; `None` for a whole image kept from an EPUB (nothing chose it).
+    score: Option<f64>,
+    /// The author's description of an EPUB image, else empty.
+    alt: String,
     image: Vec<u8>,
 }
 
-/// The PDF format of every book (or of `book`), by id.
-fn pdf_books(settings: &Settings, book: Option<i64>) -> Result<Vec<PdfBook>> {
+/// The PDF and EPUB formats of every book (or of `book`), by id, PDFs first within a book.
+fn sources(settings: &Settings, book: Option<i64>) -> Result<Vec<Source>> {
     let metadata = settings.metadata_db();
     let conn = crate::settings::open_read_only(&metadata)
         .with_context(|| format!("opening {}", metadata.display()))?;
     let mut statement = conn.prepare(
-        "SELECT b.id, b.path, d.name FROM books b JOIN data d ON d.book = b.id
-         WHERE upper(d.format) = 'PDF' AND (?1 IS NULL OR b.id = ?1) ORDER BY b.id",
+        "SELECT b.id, b.path, d.name, upper(d.format) FROM books b JOIN data d ON d.book = b.id
+         WHERE upper(d.format) IN ('PDF', 'EPUB') AND (?1 IS NULL OR b.id = ?1)
+         ORDER BY b.id, upper(d.format) DESC",
     )?;
     let rows = statement
         .query_map([book], |row| {
@@ -263,27 +435,32 @@ fn pdf_books(settings: &Settings, book: Option<i64>) -> Result<Vec<PdfBook>> {
                 row.get::<_, i64>(0)?,
                 row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                row.get::<_, String>(3)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let library = settings.book_path();
     Ok(rows
         .into_iter()
-        .map(|(id, folder, name)| PdfBook {
-            id,
-            path: find_pdf(&library.join(folder), &name),
+        .map(|(id, folder, name, format)| {
+            let kind = if format == "EPUB" { Kind::Epub } else { Kind::Pdf };
+            Source {
+                id,
+                kind,
+                path: find_file(&library.join(folder), &name, kind.name()),
+            }
         })
         .collect())
 }
 
 /// The stored file name, else the same name in another case (some library folders differ by case). A file that does
 /// not exist comes back as the stored name, so the book fails with the missing path in the message.
-fn find_pdf(directory: &Path, name: &str) -> PathBuf {
-    let direct = directory.join(format!("{name}.pdf"));
+fn find_file(directory: &Path, name: &str, extension: &str) -> PathBuf {
+    let direct = directory.join(format!("{name}.{extension}"));
     if direct.is_file() {
         return direct;
     }
-    let wanted = format!("{name}.pdf").to_lowercase();
+    let wanted = format!("{name}.{extension}").to_lowercase();
     std::fs::read_dir(directory)
         .ok()
         .and_then(|entries| {
@@ -359,7 +536,7 @@ fn encode_webp(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
             "-colorspace",
             "sRGB",
             "-quality",
-            crate::thumbnail_job::WEBP_QUALITY,
+            crate::gallery::WEBP_QUALITY,
         ])
         .args(["-define", "webp:method=4", "webp:-"])
         .stdin(Stdio::piped())
@@ -475,5 +652,38 @@ mod tests {
         assert_eq!(parse_ppm(&data).unwrap().dimensions(), (2, 1));
         data.pop();
         assert!(parse_ppm(&data).is_err());
+    }
+
+    #[test]
+    fn only_illustration_sized_images_are_kept() {
+        assert!(illustration_size(640, 436));
+        assert!(illustration_size(1200, 1800));
+        // Ornaments, icons and dividers.
+        assert!(!illustration_size(120, 120));
+        assert!(!illustration_size(1200, 100));
+        assert!(!illustration_size(239, 900));
+        // A strip many times longer than it is wide.
+        assert!(!illustration_size(300, 1700));
+    }
+
+    #[test]
+    fn paper_white_scans_are_pages_and_photographs_are_not() {
+        let paper = RgbImage::from_pixel(1100, 1500, image::Rgb([250, 250, 246]));
+        assert!(looks_like_a_text_page(&paper));
+        let photo = RgbImage::from_fn(1100, 1500, |x, y| image::Rgb([(x % 200) as u8, (y % 180) as u8, 90]));
+        assert!(!looks_like_a_text_page(&photo));
+        // A small white image (a diagram) is never sent to the detector.
+        assert!(!looks_like_a_text_page(&RgbImage::from_pixel(800, 600, image::Rgb([255, 255, 255]))));
+    }
+
+    #[test]
+    fn transparent_pixels_flatten_to_white_and_big_images_shrink_in_proportion() {
+        let rgba = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 0])));
+        assert_eq!(flatten_on_white(&rgba).get_pixel(0, 0).0, [255, 255, 255]);
+        let solid = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 255])));
+        assert_eq!(flatten_on_white(&solid).get_pixel(0, 0).0, [10, 20, 30]);
+        let big = fit_within(RgbImage::new(3600, 1800), 1800);
+        assert_eq!(big.dimensions(), (1800, 900));
+        assert_eq!(fit_within(RgbImage::new(640, 436), 1800).dimensions(), (640, 436));
     }
 }

@@ -1,5 +1,5 @@
 ---
-import { photoImagePath, photoPath, thumbSize, type Photo } from '~/utils/gallery';
+import { photoAlt, photoImagePath, photoPath, thumbSize, type Photo } from '~/utils/gallery';
 
 interface Props {
   photos: Photo[];
@@ -25,16 +25,16 @@ const layoutRatio = (width: number, height: number) => Math.min(2.6, Math.max(0.
         <a class="gallery-card" href={photoPath(photo.id)}>
           <img
             src={photoImagePath(photo.id, 'sm')}
-            alt=""
+            alt={photoAlt(photo)}
             width={size.width}
             height={size.height}
             loading={index < eager ? 'eager' : 'lazy'}
             fetchpriority={index === 0 && eager > 0 ? 'high' : 'auto'}
             decoding="async"
           />
-          <span class="gallery-card__caption">
+          <span class="gallery-card__caption" aria-hidden="true">
             {titles && <span class="gallery-card__title">{photo.title}</span>}
-            <span class="gallery-card__page">Halaman {numberFormat.format(photo.page)}</span>
+            <span class="gallery-card__page">{photo.format === 'epub' ? 'Gambar ke-' : 'Halaman '}{numberFormat.format(photo.page)}</span>
           </span>
         </a>
       </li>

@@ -42,7 +42,7 @@ pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac", "sh
 serde = { version = "1.0.230", features = ["derive"] }
 regex = "1.13.2"
 lopdf = { version = "0.48.0", default-features = false }
-image = { version = "0.25", default-features = false, features = ["jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ab_glyph = "0.2.33"
 ammonia = "=4.2.6"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }

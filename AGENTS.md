@@ -1649,10 +1649,10 @@ Two live search systems (plus the legacy advanced-search form):
   the admin pages in a browser, a real download from another network.
 
 ### Galeri (`/galeri/`, 2026-12-19)
-- Photographs found on the pages of the library's PDFs. `rust/backend/src/gallery_scan.rs` renders each page with
+- Photographs found on the pages of the library's PDFs, and illustrations from its EPUBs (2026-12-20, below). `rust/backend/src/gallery_scan.rs` renders each page with
   `pdftoppm` (`poppler-utils`, 1800 px long edge), runs the RF-DETR-Medium detector (`rust/rfdetr_photo`, threshold 0.65,
   on the shared ONNX Runtime environment `taratsa_text::onnx_environment()`, CPU, half the cores up to 4) and stores each
-  crop as lossy WebP (ImageMagick `convert`, `WEBP_QUALITY` 80, like covers) in `gallery.db` beside `app.db`. It is derived
+  crop as lossy WebP (ImageMagick `convert`, `gallery::WEBP_QUALITY` 75; covers keep 80) in `gallery.db` beside `app.db`. It is derived
   data like the OCR cache: nothing is written to `library/`, deleting `gallery.db` only costs a rescan. A scan commits
   page by page (a book resumes at its first unscanned page; a changed PDF size/mtime restarts that book), a failed book
   does not stop the others, and a book or PDF format deleted through the Rust paths is dropped (`gallery::forget`; the
@@ -1671,6 +1671,22 @@ Two live search systems (plus the legacy advanced-search form):
   cached in `CACHE_DIRECTORY/gallery`). Astro: `/galeri/` (grid, `?page=N`), `/galeri/<id>/` (detail with a link to
   `/read/<book>/pdf#page=<n>`) and `/galeri/<id>/image` (proxy). Pages are `no-store`; the image proxy keeps the
   backend's day-long cache. Only `/galeri/` is in the sitemap. No Caddy change is needed (Astro is the default route).
+
+- **EPUB images (2026-12-20)**: `gallery.db` is schema version 2 (`PRAGMA user_version`; `gallery::migrate` upgrades a
+  first-release file in one transaction and KEEPS photo ids, which are public URLs): `scans` is keyed `(book, format)` and
+  `photos` has `format` (`pdf|epub`), a nullable `score` and `alt`. A book's PDF and EPUB are scanned and dropped
+  independently (`gallery::forget(book, Some(format))` on a format delete, `None` for a book; 5 books have both formats).
+  For an EPUB the unit is an image of the reading order (`ocr_epub::epub_images`: spine documents, `<img src>` and SVG
+  `<image href>`, each member once, cover pages and the manifest cover left out), and `photos.page` is that image's
+  position, not a page. The author's text is `alt`, else the `<figure>` caption, else `title`, and a file name
+  (`image3.png`, `20180227_023550`, `IMG_0042`) is dropped, so the API's `alt` may be empty and the frontend's `photoAlt`
+  always builds a description. An image under 240 px on its short side, under 100,000 pixels or more than 5x as long as
+  wide is an ornament and is skipped; a large, mostly paper-white image (a scanned page) goes to the detector and its
+  crops are stored with a score; any other is kept WHOLE (score `null`, longest side at most 1800 px). Measured on 44
+  images from real EPUBs: the detector found nothing on 41 of 44 embedded figures (it is trained on newspaper pages), so
+  figures are not sent to it. Book 22814 gave 12 stored images from 13, book 7663 (also a 539-page PDF) 19 from 19 in 1.7 s,
+  about 2.4 s per image only for the detector path. Not measured: the quality of the kept images (no vision model), the
+  full EPUB library (15,623 EPUBs; a sample of 60 had a usable image in 17%).
 
 ### Job queue and `/tasks`
 - `jobs::Queue` (`AppState::queue()`, started on first use): one worker, tasks run in order on `spawn_blocking`; a

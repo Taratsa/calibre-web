@@ -41,7 +41,7 @@ const SECTIONS: Record<string, { path: string; description: string }> = {
   languages: { path: '/language/', description: 'Daftar bahasa' },
   shelves: { path: '/shelf/', description: 'Rak (koleksi pilihan)' },
   clippings: { path: '/kliping/', description: 'Kliping koran dan majalah' },
-  gallery: { path: '/galeri/', description: 'Galeri foto dari halaman PDF' },
+  gallery: { path: '/galeri/', description: 'Galeri foto dan gambar dari PDF dan EPUB' },
   videos: { path: '/video/', description: 'Video' },
   data: { path: '/data/', description: 'Statistik koleksi dan teks' },
   about: { path: '/about/', description: 'Tentang Pustaka Taratsa' },
