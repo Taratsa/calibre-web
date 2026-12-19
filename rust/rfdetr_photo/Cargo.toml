@@ -1,0 +1,18 @@
+[package]
+name = "rfdetr_photo"
+description = "RF-DETR-Medium historic newspaper photograph detector (ONNX), with Pustaka-style archival guardrails"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[features]
+# Mirrors taratsa_text: CUDA EP compiled in by default; runtime still defaults to CPU.
+default = ["cuda"]
+cuda = ["ort/cuda"]
+
+[dependencies]
+anyhow = "1.0.105"
+image = "0.25"
+ndarray = "0.16"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda"] }
