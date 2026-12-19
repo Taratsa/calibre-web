@@ -27,7 +27,7 @@ use std::sync::Arc;
 /// changes every cache file name, so old files are ignored and a book is extracted again; bump the one the change
 /// touches: `CACHE_VERSION` for the key layout, `EPUB_EXTRACT_VERSION` for EPUB extraction, `PDF_LAYOUT_VERSION` for PDFs.
 pub(crate) const CACHE_VERSION: u32 = 6;
-pub(crate) const EPUB_EXTRACT_VERSION: u32 = 3;
+pub(crate) const EPUB_EXTRACT_VERSION: u32 = 4;
 pub(crate) const PDF_LAYOUT_VERSION: u32 = 2;
 
 #[derive(Clone, Copy)]

@@ -563,7 +563,43 @@ fn is_xhtml(media: &str, href: &str) -> bool {
             .ends_with(".htm")
 }
 
-fn fragment(payload: &[u8]) -> String {
+/// URL path of a zip member on the reader's Readium route, which serves the member's bytes to the same visitors who may
+/// read the text (`/show/readium/<book>/<member>`). `/` stays, everything outside `A-Za-z0-9_.-~` is percent-encoded.
+fn member_url(book_id: i64, member: &str) -> String {
+    let mut out = format!("/show/readium/{book_id}/");
+    for byte in member.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Point every `<img>` that names an EPUB member at the Readium route; any other non-`http(s)` `src` is dropped, so
+/// the image is removed below. Only URLs written here start with `/show/readium/`.
+fn rewrite_images(node: &mut Node, resolve: &dyn Fn(&str) -> Option<String>) {
+    if node.local().eq_ignore_ascii_case("img") {
+        let src = node.attr("src").map(str::to_owned);
+        let keep = src
+            .as_deref()
+            .is_some_and(|v| v.starts_with("http://") || v.starts_with("https://"));
+        if !keep {
+            let resolved = src.as_deref().and_then(resolve);
+            node.attrs
+                .retain(|(key, _)| key.rsplit(':').next() != Some("src"));
+            if let Some(url) = resolved {
+                node.attrs.push(("src".to_owned(), url));
+            }
+        }
+    }
+    for child in &mut node.children {
+        rewrite_images(child, resolve);
+    }
+}
+
+fn fragment(payload: &[u8], resolve: &dyn Fn(&str) -> Option<String>) -> String {
     let Some(mut document) = parse_document(payload) else {
         return String::new();
     };
@@ -573,6 +609,7 @@ fn fragment(payload: &[u8]) -> String {
     } else {
         &mut document
     };
+    rewrite_images(body, resolve);
     remove_matching(body, &|node| {
         let local = node.local();
         local.eq_ignore_ascii_case("script")
@@ -585,9 +622,11 @@ fn fragment(payload: &[u8]) -> String {
             || local.eq_ignore_ascii_case("svg")
             || local.eq_ignore_ascii_case("image")
             || (local.eq_ignore_ascii_case("img")
-                && node
-                    .attr("src")
-                    .is_none_or(|v| !(v.starts_with("http://") || v.starts_with("https://"))))
+                && node.attr("src").is_none_or(|v| {
+                    !(v.starts_with("http://")
+                        || v.starts_with("https://")
+                        || v.starts_with("/show/readium/"))
+                }))
     });
     fix_headings(body);
     remove_empty_blocks(body);
@@ -690,10 +729,14 @@ fn has_keep(node: &Node) -> bool {
 }
 
 /// Extract the XHTML fragments in OPF spine order.
-pub fn extract_epub(path: &Path) -> Result<Extracted, EpubError> {
+pub fn extract_epub(path: &Path, book_id: i64) -> Result<Extracted, EpubError> {
     let file = File::open(path).map_err(|e| EpubError::Unavailable(e.to_string()))?;
     let mut archive = ZipArchive::new(file).map_err(|e| EpubError::Unavailable(e.to_string()))?;
     let (_, paths) = rootfile_and_spine(&mut archive)?;
+    let members: HashSet<String> = archive
+        .file_names()
+        .filter_map(|name| name.ok().map(|name| name.into_owned()))
+        .collect();
     let mut fragments = Vec::new();
     let mut extracted = 0usize;
     for name in paths {
@@ -707,7 +750,12 @@ pub fn extract_epub(path: &Path) -> Result<Extracted, EpubError> {
                 continue;
             }
         };
-        let value = fragment(&bytes);
+        // An image is kept only when its member exists in this EPUB (a dangling `src` would show a broken icon).
+        let value = fragment(&bytes, &|src| {
+            epub_path(&name, src)
+                .filter(|member| members.contains(member))
+                .map(|member| member_url(book_id, &member))
+        });
         if value.is_empty() {
             continue;
         }
@@ -888,7 +936,43 @@ pub fn clean_string(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_string, epub_path};
+    use super::{clean_string, epub_path, fragment, member_url};
+    #[test]
+    fn keeps_epub_images_through_the_readium_route() {
+        let resolve = |src: &str| {
+            epub_path("EPUB/text/ch1.xhtml", src)
+                .filter(|member| member == "EPUB/media/a b.webp")
+                .map(|member| member_url(7, &member))
+        };
+        let html = fragment(
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p>Text</p>
+            <img src="../media/a%20b.webp" alt="Foto"/>
+            <img src="../media/missing.webp"/>
+            <img src="/show/readium/99/secret.png"/>
+            <img src="data:image/png;base64,AAAA"/>
+            <img src="https://example.org/x.png"/>
+            <svg xmlns="http://www.w3.org/2000/svg"><image href="../media/a b.webp"/></svg>
+            </body></html>"#,
+            &resolve,
+        );
+        let cleaned = clean_string(&html);
+        assert!(
+            cleaned.contains(r#"src="/show/readium/7/EPUB/media/a%20b.webp""#),
+            "{cleaned}"
+        );
+        assert!(cleaned.contains(r#"alt="Foto""#), "{cleaned}");
+        assert!(
+            cleaned.contains(r#"src="https://example.org/x.png""#),
+            "{cleaned}"
+        );
+        // Dangling, root-relative (cannot reach another book's route), data: and svg wrappers are gone.
+        assert!(!cleaned.contains("missing.webp"), "{cleaned}");
+        assert!(!cleaned.contains("secret.png"), "{cleaned}");
+        assert!(!cleaned.contains("data:"), "{cleaned}");
+        assert!(!cleaned.contains("<svg"), "{cleaned}");
+        assert_eq!(cleaned.matches("<img").count(), 2, "{cleaned}");
+    }
     #[test]
     fn paths() {
         assert_eq!(

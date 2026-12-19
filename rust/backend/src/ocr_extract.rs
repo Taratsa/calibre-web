@@ -727,7 +727,7 @@ fn extract_uncached(
         )
     } else {
         let started = Instant::now();
-        let extracted = ocr_epub::extract_epub(file).map_err(epub_error)?;
+        let extracted = ocr_epub::extract_epub(file, key.book_id).map_err(epub_error)?;
         (
             extracted.content,
             extracted.page_count as i64,
