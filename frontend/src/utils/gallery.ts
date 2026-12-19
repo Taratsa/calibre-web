@@ -104,8 +104,35 @@ async function getJson<T>(path: string, parse: (raw: unknown) => T | null, timeo
   }
 }
 
-export const fetchGalleryPage = (page: number, timeoutMs = 5000): Promise<Fetched<GalleryPage>> =>
-  getJson(`/api/gallery?page=${page}`, parseGalleryPage, timeoutMs);
+export interface GalleryQuery {
+  /** Only this book's photographs. */
+  book?: number;
+  /** Leave this photo out (the one the visitor is already looking at). */
+  exclude?: number;
+}
+
+export const fetchGalleryPage = (page: number, query: GalleryQuery = {}, timeoutMs = 5000): Promise<Fetched<GalleryPage>> => {
+  const params = new URLSearchParams({ page: String(page) });
+  if (query.book) params.set('book', String(query.book));
+  if (query.exclude) params.set('exclude', String(query.exclude));
+  return getJson(`/api/gallery?${params}`, parseGalleryPage, timeoutMs);
+};
+
+/** `?book=` as a book id, or undefined when it is absent or not a positive integer. */
+export function parseBookParam(value: string | null): number | undefined {
+  if (!value || !/^[1-9]\d*$/.test(value)) return undefined;
+  const id = Number(value);
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
+/** The grid's URL for a page of the whole gallery, or of one book's photographs. */
+export function galleryHref(page: number, book?: number): string {
+  const params = new URLSearchParams();
+  if (book) params.set('book', String(book));
+  if (page > 1) params.set('page', String(page));
+  const query = params.toString();
+  return query ? `/galeri/?${query}` : '/galeri/';
+}
 
 export const fetchPhoto = (id: number, timeoutMs = 5000): Promise<Fetched<Photo>> =>
   getJson(`/api/gallery/${id}`, parsePhoto, timeoutMs);

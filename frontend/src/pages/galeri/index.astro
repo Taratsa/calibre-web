@@ -1,13 +1,13 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
+import GalleryGrid from '~/components/GalleryGrid.astro';
 import {
   GALLERY_PAGE_SIZE,
   fetchGalleryPage,
+  galleryHref,
   pageWindow,
+  parseBookParam,
   parsePageParam,
-  photoImagePath,
-  photoPath,
-  thumbSize,
 } from '~/utils/gallery';
 
 export const prerender = false;
@@ -17,15 +17,19 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 Astro.response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
 
 const requested = parsePageParam(Astro.url.searchParams.get('page'));
-const result = await fetchGalleryPage(requested);
+const book = parseBookParam(Astro.url.searchParams.get('book'));
+const result = await fetchGalleryPage(requested, { book });
 if (result.status === 'missing') return new Response(null, { status: 404 });
 if (result.status === 'unavailable') Astro.response.status = 503;
 
+const hrefFor = (target: number) => galleryHref(target, book);
 const gallery = result.status === 'ok' ? result.value : null;
 const total = gallery?.total ?? 0;
 const totalPages = Math.max(1, Math.ceil(total / GALLERY_PAGE_SIZE));
 // A page past the end answers with no items but a correct total: send the visitor to the last real page.
 if (gallery && total > 0 && requested > totalPages) return Astro.redirect(hrefFor(totalPages), 302);
+// A filter that matches nothing is a missing book, not an empty gallery.
+if (gallery && book && total === 0) return new Response(null, { status: 404 });
 
 const page = requested;
 const items = gallery?.items ?? [];
@@ -33,28 +37,27 @@ const from = items.length ? (page - 1) * GALLERY_PAGE_SIZE + 1 : 0;
 const to = from ? from + items.length - 1 : 0;
 const numberFormat = new Intl.NumberFormat('id-ID');
 
-function hrefFor(target: number): string {
-  return target > 1 ? `/galeri/?page=${target}` : '/galeri/';
-}
-
-// The justified rows lay a photo out by its aspect ratio; an extreme strip is kept inside a sane range and cropped.
-const layoutRatio = (width: number, height: number) => Math.min(2.6, Math.max(0.6, width / height));
+const bookTitle = items[0]?.title;
 
 const description =
   'Galeri foto dari halaman PDF koleksi Pustaka Taratsa: foto dan ilustrasi yang dikenali otomatis pada halaman buku, koran, dan majalah lama, lengkap dengan tautan ke halaman asalnya.';
 ---
 
 <BaseLayout
-  title={page > 1 ? `Galeri foto, halaman ${page}` : 'Galeri foto'}
+  title={`${book && bookTitle ? `Galeri foto: ${bookTitle}` : 'Galeri foto'}${page > 1 ? `, halaman ${page}` : ''}`}
   description={description}
-  canonical="/galeri/"
+  canonical={galleryHref(1, book)}
   ogType="website"
-  noindex={page > 1 || !gallery}
+  noindex={page > 1 || !gallery || Boolean(book)}
 >
   <header class="gallery-head">
     <div>
-      <h1>Galeri</h1>
-      <p>Foto yang ditemukan pada halaman PDF koleksi. Setiap foto membawa Anda ke halaman asalnya di buku.</p>
+      <h1>{book && bookTitle ? bookTitle : 'Galeri'}</h1>
+      <p>
+        {book
+          ? <>Foto dari satu buku. <a href="/galeri/">Lihat seluruh galeri</a></>
+          : 'Foto yang ditemukan pada halaman PDF koleksi. Setiap foto membawa Anda ke halaman asalnya di buku.'}
+      </p>
     </div>
     {gallery && <p class="gallery-count"><strong>{numberFormat.format(total)}</strong> foto</p>}
   </header>
@@ -68,30 +71,7 @@ const description =
       <p class="gallery-summary" aria-live="polite">
         Menampilkan {numberFormat.format(from)}–{numberFormat.format(to)} dari {numberFormat.format(total)} foto
       </p>
-      <ul class="gallery-grid" aria-label="Foto dari halaman PDF">
-        {items.map((photo, index) => {
-          const size = thumbSize(photo);
-          return (
-            <li style={`--ar:${layoutRatio(photo.width, photo.height).toFixed(4)}`}>
-              <a class="gallery-card" href={photoPath(photo.id)}>
-                <img
-                  src={photoImagePath(photo.id, 'sm')}
-                  alt=""
-                  width={size.width}
-                  height={size.height}
-                  loading={index < 4 ? 'eager' : 'lazy'}
-                  fetchpriority={index === 0 ? 'high' : 'auto'}
-                  decoding="async"
-                />
-                <span class="gallery-card__caption">
-                  <span class="gallery-card__title">{photo.title}</span>
-                  <span class="gallery-card__page">Halaman {numberFormat.format(photo.page)}</span>
-                </span>
-              </a>
-            </li>
-          );
-        })}
-      </ul>
+      <GalleryGrid photos={items} label="Foto dari halaman PDF" titles={!book} />
 
       {totalPages > 1 && (
         <nav class="gallery-pager" aria-label="Halaman galeri">
@@ -147,46 +127,6 @@ const description =
   .gallery-summary { margin: 0 0 1rem; color: var(--muted); font-size: 0.875rem; }
   .gallery-status { padding: 3rem 0; color: var(--muted); text-align: center; }
 
-  /* Justified rows: each photo's width follows its aspect ratio, so a row fills the width at a common height. */
-  .gallery-grid { --row: 13rem; display: flex; flex-wrap: wrap; gap: 0.875rem; margin: 0; padding: 0; list-style: none; }
-  .gallery-grid > li {
-    flex: calc(var(--ar) * 100) 1 calc(var(--ar) * var(--row));
-    min-width: min(100%, 8rem);
-    max-width: 100%;
-    margin: 0;
-  }
-  /* Absorbs the free space of the last row so its few photos keep their natural size. */
-  .gallery-grid::after { content: ''; flex-grow: 1000000; }
-
-  .gallery-card { display: block; color: inherit; text-decoration: none; }
-  .gallery-card img {
-    display: block;
-    width: 100%;
-    height: auto;
-    aspect-ratio: var(--ar);
-    object-fit: cover;
-    border-radius: 4px;
-    background: var(--surface-3);
-    box-shadow: 0 1px 4px var(--shadow-sm);
-    transition: box-shadow 0.15s ease, transform 0.15s ease;
-  }
-  .gallery-card:hover img { box-shadow: 0 4px 14px var(--shadow-lg); transform: translateY(-1px); }
-  .gallery-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
-  .gallery-card__caption { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.4rem 0.1rem 0; }
-  .gallery-card__title {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    font-size: 0.85rem;
-    font-weight: 600;
-    line-height: 1.35;
-    overflow-wrap: anywhere;
-  }
-  .gallery-card:hover .gallery-card__title { text-decoration: underline; }
-  .gallery-card__page { color: var(--muted); font-size: 0.78rem; }
-
   .gallery-pager { display: flex; justify-content: center; margin: 2.25rem 0 1rem; }
   .gallery-pager ol { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
   .gallery-pager li { display: inline-flex; }
@@ -206,11 +146,6 @@ const description =
 
   @media (max-width: 640px) {
     .gallery-head { flex-direction: column; gap: 0; }
-    .gallery-grid { --row: 9rem; gap: 0.625rem; }
     .gallery-pager__label { display: none; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .gallery-card img { transition: none; }
-    .gallery-card:hover img { transform: none; }
   }
 </style>

@@ -333,11 +333,30 @@ async fn list(
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|page| *page >= 1)
         .unwrap_or(1);
+    // `?book=<id>` narrows the list to one book's photographs and `?exclude=<photo id>` leaves one out (the photo the
+    // visitor is already looking at). A value that is not a positive integer is ignored, like `page`.
+    let positive = |name: &str| {
+        query
+            .get(name)
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value >= 1)
+    };
+    let (book, exclude) = (positive("book"), positive("exclude"));
     let app_db = state.app_db.clone();
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
             return Ok(json!({"total": 0, "items": []}));
         };
+        let mut filter = filter;
+        let mut values = values;
+        if let Some(book) = book {
+            filter.push_str(" AND p.book = ?");
+            values.push(book.into());
+        }
+        if let Some(exclude) = exclude {
+            filter.push_str(" AND p.id <> ?");
+            values.push(exclude.into());
+        }
         let total: i64 = conn.query_row(
             &format!("SELECT count(*) FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE 1 = 1{}", filter),
             rusqlite::params_from_iter(values.iter()),

@@ -3,7 +3,8 @@ import BaseLayout from '~/layouts/BaseLayout.astro';
 import { getAllBooks } from '~/data';
 import { bookPath } from '~/utils/book-url';
 import { jsonLdText } from '~/utils/jsonld';
-import { fetchPhoto, photoImagePath, photoPath } from '~/utils/gallery';
+import GalleryGrid from '~/components/GalleryGrid.astro';
+import { GALLERY_PAGE_SIZE, fetchGalleryPage, fetchPhoto, galleryHref, photoImagePath, photoPath } from '~/utils/gallery';
 
 export const prerender = false;
 
@@ -17,6 +18,11 @@ const result = await fetchPhoto(Number(idParam));
 if (result.status === 'missing') return new Response(null, { status: 404 });
 if (result.status === 'unavailable') Astro.response.status = 503;
 const photo = result.status === 'ok' ? result.value : null;
+
+// The book's other photographs. A failure only hides the section: the photo itself is the page.
+const siblingResult = photo ? await fetchGalleryPage(1, { book: photo.book, exclude: photo.id }) : null;
+const siblings = siblingResult?.status === 'ok' ? siblingResult.value : null;
+const siblingTotal = siblings?.total ?? 0;
 
 const SITE = 'https://pustaka.taratsa.id';
 const numberFormat = new Intl.NumberFormat('id-ID');
@@ -70,6 +76,7 @@ if (photo) {
   {!photo ? (
     <p class="photo-status" role="status">Foto ini sedang tidak dapat dimuat. Coba lagi beberapa saat lagi.</p>
   ) : (
+    <>
     <article class="photo-detail">
       <figure class="photo-figure">
         <img
@@ -100,6 +107,22 @@ if (photo) {
         </p>
       </div>
     </article>
+
+    {siblings && siblings.items.length > 0 && (
+      <section class="photo-more" aria-labelledby="photo-more-title">
+        <h2 id="photo-more-title">Foto lain dari buku ini</h2>
+        <p class="photo-more__count">
+          {numberFormat.format(siblingTotal)} foto lain dari <a href={bookHref}>{photo.title}</a>
+        </p>
+        <GalleryGrid photos={siblings.items} label={`Foto lain dari ${photo.title}`} eager={0} titles={false} />
+        {siblingTotal > GALLERY_PAGE_SIZE && (
+          <p class="photo-more__all">
+            <a class="photo-button" href={galleryHref(1, photo.book)}>Lihat semua {numberFormat.format(siblingTotal + 1)} foto dari buku ini</a>
+          </p>
+        )}
+      </section>
+    )}
+    </>
   )}
 </BaseLayout>
 
@@ -121,6 +144,11 @@ if (photo) {
   .photo-facts dt { color: var(--muted); font-size: 0.9rem; }
   .photo-facts dd { margin: 0; overflow-wrap: anywhere; }
   .photo-note { color: var(--muted); font-size: 0.85rem; line-height: 1.6; }
+  .photo-more { margin-top: 2.5rem; padding-top: 1.75rem; border-top: 1px solid var(--border-subtle); }
+  .photo-more h2 { margin: 0 0 0.25rem; font-size: 1.15rem; }
+  .photo-more__count { margin: 0 0 1.25rem; color: var(--muted); font-size: 0.9rem; }
+  .photo-more__all { margin: 1.5rem 0 0; }
+  .photo-more__all .photo-button { display: inline-flex; }
   @media (max-width: 900px) {
     .photo-detail { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
     .photo-facts > div { grid-template-columns: 8rem minmax(0, 1fr); }
