@@ -63,17 +63,12 @@ impl Models {
     }
 }
 
-/// Where the models live: `SENTIMENT_MODEL_ROOT`, else `sentiment_model/` beside the static directory.
-pub fn model_root(static_directory: &Path) -> PathBuf {
+/// Where the models live: `SENTIMENT_MODEL_ROOT`, else `sentiment_model/` in the assets directory.
+pub fn model_root(assets_directory: &Path) -> PathBuf {
     std::env::var_os("SENTIMENT_MODEL_ROOT")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            static_directory.parent().map_or_else(
-                || PathBuf::from("/app/calibre-web/assets/sentiment_model"),
-                |parent| parent.join("sentiment_model"),
-            )
-        })
+        .unwrap_or_else(|| assets_directory.join("sentiment_model"))
 }
 
 /// `TaskSentenceTone`: score every book with cached text, or only `book_ids`.
@@ -261,7 +256,7 @@ async fn queue(
         settings.metadata_db(),
         settings.book_path().to_owned(),
         state.ocr_cache_directory.clone(),
-        model_root(&state.static_directory),
+        model_root(&state.assets_directory),
         book_id.map(|id| vec![id]),
     );
     // The per-book button's task is hidden: it is listed while it waits and runs and then forgotten.
@@ -368,10 +363,10 @@ mod tests {
     }
 
     #[test]
-    fn model_root_sits_beside_the_static_directory() {
+    fn model_root_sits_in_the_assets_directory() {
         if std::env::var_os("SENTIMENT_MODEL_ROOT").is_none() {
             assert_eq!(
-                model_root(Path::new("/app/calibre-web/assets/static")),
+                model_root(Path::new("/app/calibre-web/assets")),
                 PathBuf::from("/app/calibre-web/assets/sentiment_model")
             );
         }

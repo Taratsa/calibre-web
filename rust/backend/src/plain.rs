@@ -67,3 +67,24 @@ pub fn basic_challenge() -> Response {
     );
     response
 }
+
+/// A bodiless-looking error answer: no-store, plus `Content-Range: bytes */<size>` for a 416.
+pub fn status_with_range(status: StatusCode, size: Option<u64>) -> Response {
+    let mut response = Response::new(axum::body::Body::from(format!(
+        "{}\n",
+        status.canonical_reason().unwrap_or("Error")
+    )));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(value) =
+        size.and_then(|size| HeaderValue::from_str(&format!("bytes */{size}")).ok())
+    {
+        headers.insert(header::CONTENT_RANGE, value);
+    }
+    response
+}

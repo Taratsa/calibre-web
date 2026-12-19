@@ -292,9 +292,9 @@ async fn add_book(
     let stem = name
         .rsplit_once('.')
         .map_or_else(|| name.to_owned(), |(stem, _)| stem.to_owned());
-    let (app_db, static_dir, locale, check) = (
+    let (app_db, assets_dir, locale, check) = (
         state.app_db.clone(),
-        state.static_directory.clone(),
+        state.assets_directory.clone(),
         access.locale.clone(),
         settings.check_extensions,
     );
@@ -328,7 +328,7 @@ async fn add_book(
                 &temporary,
                 &extension,
                 &stem,
-                &static_dir,
+                &assets_dir,
             )
         })();
         let _ = std::fs::remove_file(&temporary);

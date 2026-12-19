@@ -197,13 +197,7 @@ async fn gate(
 }
 
 fn labels(state: &AppState, admin: &Admin) -> crate::opds::Labels {
-    crate::opds::Labels::for_locale(
-        &state
-            .static_directory
-            .parent()
-            .map_or_else(|| "translations".into(), |dir| dir.join("translations")),
-        admin.locale,
-    )
+    crate::opds::Labels::for_locale(&state.assets_directory.join("translations"), admin.locale)
 }
 
 async fn viewer(

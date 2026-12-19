@@ -580,7 +580,7 @@ async fn generic_cover(
     method: &Method,
     headers: &HeaderMap,
 ) -> Response {
-    let image_path = state.static_directory.join("generic_cover.jpg");
+    let image_path = state.assets_directory.join("generic_cover.jpg");
     send_image(
         &image_path,
         "generic_cover.jpg",

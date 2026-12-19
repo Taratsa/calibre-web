@@ -107,7 +107,7 @@ fn fixture(denied_tags: &str) -> Fixture {
     {
         let state = Arc::get_mut(&mut state).unwrap();
         state.umami_url = None;
-        state.static_directory = dir.path().join("static");
+        state.assets_directory = dir.path().join("assets");
         state.cache_directory = dir.path().join("cache");
         state.ocr_cache_directory = dir.path().join("ocr");
     }

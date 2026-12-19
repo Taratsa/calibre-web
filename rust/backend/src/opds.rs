@@ -668,11 +668,11 @@ fn labels_for(
         access.locale.replace('-', "_").to_ascii_lowercase()
     };
     if locale == "id"
-        && let Some(catalog) = state
-            .static_directory
-            .parent()
-            .map(|dir| dir.join("translations/id/LC_MESSAGES/messages.mo"))
-            .and_then(|path| catalog_at(&path))
+        && let Some(catalog) = catalog_at(
+            &state
+                .assets_directory
+                .join("translations/id/LC_MESSAGES/messages.mo"),
+        )
     {
         return (Labels::Catalog(catalog), locale);
     }

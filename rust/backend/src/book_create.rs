@@ -55,7 +55,7 @@ pub(crate) fn create_book(
     temporary: &Path,
     extension: &str,
     stem: &str,
-    static_dir: &Path,
+    assets_dir: &Path,
 ) -> Result<Created, String> {
     // `uploader.process`: PDF and EPUB/KEPUB have readers; every other format keeps `default_meta` (the file name is the
     // title, the author is Unknown), exactly as Flask does for the formats whose optional readers are not installed.
@@ -294,7 +294,7 @@ pub(crate) fn create_book(
     .map_err(|error| error.to_string())?;
     // `move_coverfile`: an extracted cover, else the generic one, is copied to `cover.jpg`. `has_cover` stays 0, exactly
     // as the Flask route leaves it (the file is there for the folder layout; the cover endpoint uses its card).
-    let real_cover = write_cover(&parsed.cover, &final_file, extension, &folder, static_dir);
+    let real_cover = write_cover(&parsed.cover, &final_file, extension, &folder, assets_dir);
     if real_cover {
         tx.execute("UPDATE books SET has_cover = 1 WHERE id = ?1", [book_id])
             .map_err(|error| error.to_string())?;
@@ -336,7 +336,7 @@ fn write_cover(
     file: &Path,
     extension: &str,
     folder: &Path,
-    static_dir: &Path,
+    assets_dir: &Path,
 ) -> bool {
     let target = folder.join("cover.jpg");
     let written = if let Some(cover) = embedded {
@@ -377,7 +377,7 @@ fn write_cover(
         false
     };
     if !written {
-        let generic = static_dir.join("generic_cover.jpg");
+        let generic = assets_dir.join("generic_cover.jpg");
         if let Err(error) = std::fs::copy(&generic, &target) {
             tracing::warn!(
                 "cannot write the generic cover into {}: {error}",

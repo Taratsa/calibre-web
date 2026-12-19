@@ -36,7 +36,6 @@ response (404/405/501) unless the route is listed as supported.
 | `/fulltext/run`, `/admin/fulltext/status` | `src/fulltext_index.rs` (chunker `src/fulltext.rs`, writer `src/manticore.rs`) | the full-text index rebuild the dashboard button queues: walks every PDF/EPUB `data` row, indexes the formats with cached text, removes books that left the library; one job at a time, `status` returns its progress. Chunker output and the written rows are identical to the deleted `cps/fulltext.py`/`fulltext_store.py` (2,961 chunks of book 19235, hash equal) |
 | `/internal/fulltext/{replace,delete-book,delete-format}` | `src/fulltext_index.rs` | loopback-only pushes from Flask after fresh OCR text, a deleted book or a deleted format (403 for any other peer) |
 | `/admin/clippings[/…]` | `src/clippings_admin.rs` (store: `src/clippings.rs`) | the clippings dashboard: list with search/status/publication filters and paging, the editor, `raw`, `delete` (to `.trash`), the multipart import, and the admin role check; the files it writes are byte-identical to Flask's (PyYAML-shaped frontmatter, checked by `tests/data/clippings.json`). `POST /admin/clippings/preview` renders locally with pulldown-cmark + ammonia; its CommonMark/fence whitespace differs from markdown2 |
-| `/static/<path>` | `src/static_files.rs` | GET/HEAD of the relocated Rust asset tree; misses, odd paths, unsupported methods and range errors are explicit Rust responses |
 | `/admin/pdf-audit`, `POST /admin/pdf-audit/run`, `POST /admin/pdf-audit/book/audit`, `POST /admin/pdf-audit/book/compress`, `GET /admin/pdf-audit/compressed/{id}` | `src/pdf_audit.rs` | PDF compression audit: parses the largest N PDFs (default 500, `0` = all; checkpoints every 10 books) into `analysis/pdf_audit.json`, audits one book on demand, and compresses one book with Ghostscript into `processed_books/pdf_compression/<id>/` (download via the last route); no library file is modified |
 
 ### `/admin/books/bulk` and `/api/webhook/upload`
@@ -89,47 +88,17 @@ catch-all. Tests: `tests/oai.rs`.
 
 ### Static files
 
-`src/static_files.rs` serves the relocated `assets/static` tree. Existing files preserve the tested ETag, ranges and
-conditional behavior; misses, unsafe paths, unsupported methods and invalid ranges are explicit Rust responses.
+Public static files (CSS, JS, fonts, icons, pdf.js) live in `frontend/public/static` and `frontend/public/pdfjs`, served by
+Astro. The backend keeps only `assets/` (`ASSETS_DIR`): `translations/`, `generic_cover.jpg` and `sentiment_model/`.
 
+### `GET /api/read/<id>/pdf`
 
-
-### `/read/<id>/pdf`
-
-The PDF.js viewer shell for the anonymous visitor and verified sessions (`src/reader.rs`). It renders
-`assets/templates/readpdf.html` (compiled in with `include_str!`, so template and route cannot drift) and fills the
-title, the signed `/files` URL (`/show/<id>/pdf` when the book has no PDF), the translated "PDF Reader", the
-`GOOGLE_SITE_VERIFICATION` meta, the Umami snippet, and the print/download buttons (the guest's download role).
-Requests it cannot reproduce exactly (reverse-proxy login, a restricted column, Google Drive, anonymous browsing off,
-a guest without the viewer role, an invisible book, an unknown/non-numeric id, a trailing slash, another format or a
-query error) answer explicit no-store errors; there is no Flask proxy. A verified session cookie is decoded in Rust
-(`src/session.rs`) and that user's filters apply.
-
-The guest's role, language and tag filters are read FRESH on every request (`settings::load_pdf_reader`), not from the
-1 s settings cache the other routes use: this page's access depends on them, so a revocation applies to the next request.
-
-Language: Flask picks the translation with Werkzeug's `LanguageAccept` ordering, Babel's `Locale.parse` and
-`negotiate_locale` against the catalogs in `cps/translations`. Babel's CLDR data is not reimplemented. Instead
-`tools/gen_locale_table.py` asks the real Babel inside the app image what 5,016 tag shapes map to and writes
-`src/locale_table.txt`; `src/locale.rs` only parses the header and looks tags up. Regenerate the table when
-`cps/translations` or Babel changes (command in the script's docstring). Absent `Accept-Language` means English, as in
-Flask (64 of 292 production reader requests had none).
-
-Measured against live Flask (2026-11-27), Rust on a copy of `app.db`, the production image's own template and library:
-800 books (700 random PDFs, 40 without a PDF, 60 with `<`, `>`, `&`, quotes or backslashes in the title) across 7
-`Accept-Language` shapes: status, every header except `Date`, and the body hash identical, 0 differences. Two bugs the
-comparison found: Jinja's whitespace around block tags (the first version was 14 bytes short) and `tojson`, which
-writes every non-ASCII character as `\uXXXX` (30 titles with en dashes or the replacement character). 85 further cases
-(odd `Accept-Language` values, cookies, bad ids, other formats): identical apart from `Set-Cookie` (a fresh random
-session per Flask response, so two Flask answers differ too). In Chromium the real 127-page, 4.8 MB report opens and
-renders page 1 through Rust (1,096 ms with `id-ID`, the PDF itself served by the public site), with print and download
-buttons and the same 404 for the viewer's missing `toolbarButton-viewsManagerToggle.svg` as Flask.
-
-Live: `/read/<id>/pdf` is Rust's (`@rust_reader`), inside `@flask`, so the `@reader` no-store headers apply. The
-`readpdf.html` template is compiled into the binary, so the Dockerfile copies it into the builder stage and
-`build.rs` rebuilds on a template change; after a pdf.js upgrade, rerun the comparison.
-Rechecked against the DEPLOYED binary on pdf.js 6.5.438 (2026-11-27): 800 books, status, every header except `Date` and
-the body hash identical to Flask, 0 differences.
+The viewer data for the Astro page `/read/<id>/pdf` (`src/reader.rs`): the signed `/files` URL (`/show/<id>/pdf` when the
+book has no PDF), title, catalogue details and the download flag, as JSON, `private, no-store`. Gates: library settings,
+login, archived books, then visibility with the guest's (or verified session's) language and tag filters, read fresh on
+every request. Requests it cannot answer exactly (reverse-proxy login, a restricted column, Google Drive, anonymous
+browsing off, an invisible book, an unknown or non-numeric id) answer explicit no-store errors. The HTML shell, its
+template and the translated "PDF Reader" label are gone with the move of pdf.js to the frontend.
 
 ### `/api/read/<id>/ocr[/<fmt>]` and `.../ocr/status[/<fmt>]`
 

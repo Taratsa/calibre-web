@@ -143,11 +143,11 @@ async fn upload(
             format!("cannot store the upload: {error}"),
         );
     }
-    let (app_db, user_locale, settings_copy, static_dir) = (
+    let (app_db, user_locale, settings_copy, assets_dir) = (
         state.app_db.clone(),
         access.id,
         (*settings).clone(),
-        state.static_directory.clone(),
+        state.assets_directory.clone(),
     );
     let locale = settings::open_read_only(&app_db)
         .and_then(|conn| {
@@ -168,7 +168,7 @@ async fn upload(
             &temporary,
             &extension,
             &stem,
-            &static_dir,
+            &assets_dir,
         );
         let _ = std::fs::remove_file(&temporary);
         created

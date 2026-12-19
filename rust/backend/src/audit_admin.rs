@@ -204,13 +204,8 @@ async fn audit_log(
             StatusCode::INTERNAL_SERVER_ERROR,
         );
     };
-    let labels = crate::opds::Labels::for_locale(
-        &state
-            .static_directory
-            .parent()
-            .map_or_else(|| "translations".into(), |dir| dir.join("translations")),
-        admin.locale,
-    );
+    let labels =
+        crate::opds::Labels::for_locale(&state.assets_directory.join("translations"), admin.locale);
     page(
         render(&admin, &labels, &rows, total, current),
         StatusCode::OK,

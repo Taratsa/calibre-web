@@ -487,16 +487,19 @@ Two live search systems (plus the legacy advanced-search form):
   `jobs::tests::a_failed_id_reservation_does_not_switch_history_off`
 
 ## Static Files
-- `rust/backend/assets/static/` — served by the Rust backend (`/static/*`, `static_files.rs`); changes need an image
-  rebuild.
 - `frontend/public/` — copied into the Astro build and served by the SSR container; changes need a frontend rebuild.
+- `frontend/public/static/` — what the Rust backend used to serve as `/static/*` (admin UI CSS/JS, fonts, icons,
+  `robots.txt`), moved 2026-12-20; Caddy sends `/static/*` to Astro. The backend has no static route any more and keeps
+  only `rust/backend/assets/` (`ASSETS_DIR`: `translations/`, `generic_cover.jpg`, `sentiment_model/`). `css/libs` holds
+  only `normalize.css` (the rest was unreferenced). `generic_cover.jpg` exists in both places: the backend copies it into
+  new book folders and serves it for unknown ids, so keep the two identical.
 - `frontend/public/pdfjs/` — stock pdf.js 6.5.438 dist for `/read/<id>/pdf` (Astro page), vendored by
   `scripts/vendor-pdfjs.sh [version]`. One patch to upstream's `pdf.worker.mjs`: a flat page-tree fast path in
   `Catalog.getPageDict` (the script fails if upstream's code moved). Stock pdf.js fetched every page dict of a flat
   `/Pages` node before showing page 1: book 38302 (462 pages, 34 MB) needed 466 range requests and the whole file,
   first page at 2.6-6.9 s with cache off; with the patch 5 requests / 0.2 MB, 1.2-1.6 s, jump to page 400 ~130 ms
   (measured through a local proxy to production, Chromium headless; a PDF with a nested page tree is unchanged).
-  The Rust backend's `assets/static/js/libs/pdf*.mjs` is only the fallback shell's copy (`readpdf.html`).
+  The backend's own HTML shell and its copy of pdf.js are gone (2026-12-20); `GET /api/read/<id>/pdf` is only JSON.
 - `frontend/src/data/` — seed output, bind-mounted read-only into `pustaka-astro` (not in the image).
 
 ## Upstream Sync
@@ -1148,10 +1151,11 @@ Two live search systems (plus the legacy advanced-search form):
   file. Crawler UAs (Googlebot, Bingbot, AI bots) skip the export and get stored bytes with `private, no-store`; the
   stable `/files/<id>/<fmt>` URL also serves stored bytes and is the canonical for both shapes.
 - **Readers:** `/read/<id>/pdf` (pdf.js 6.5.438), Readium manifests/members, the EPUB shell and `/api/read/<id>/ocr*`
-  are Rust; reader templates (`readpdf.html` etc.) are compiled into the binary, so edit + rebuild. The locale table
-  comes from `tools/gen_locale_table.py`; rerun it when translations change. Astro calls `BACKEND_URL=...:8084`.
-- **Static/covers:** `static_files.rs` serves `assets/static`; covers, thumbnails and placeholder cards are Rust and
-  share the cache layout. Google Drive libraries and kepub-with-metadata answer 501 on purpose.
+  are Rust; `read.html` is compiled into the binary, so edit + rebuild. The locale table (`locale_table.txt`, from
+  `tools/gen_locale_table.py`) maps `Accept-Language` to a catalog; rerun it when translations change. Astro calls
+  `BACKEND_URL=...:8084`.
+- **Covers:** covers, thumbnails and placeholder cards are Rust and share the cache layout. Google Drive libraries and
+  kepub-with-metadata answer 501 on purpose.
 - **Errors:** 404/500 carry `no-store, no-cache, must-revalidate` + `Cloudflare-CDN-Cache-Control: no-store`.
 - **Checks:** `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
 - **Allocator arenas** (2026-12-13): `docker-compose.yml` sets `MALLOC_ARENA_MAX=2` for the backend. glibc keeps one
@@ -1179,7 +1183,7 @@ Two live search systems (plus the legacy advanced-search form):
   reader/show, ~7% files/download and only ~2% OPDS (25-minute Caddy sample), so weight a synthetic mix accordingly.
 
 ### Admin UI
-- Server-rendered Rust (askama templates in `rust/backend/templates`, styles in `assets/static/plain.css`); the Flask
+- Server-rendered Rust (askama templates in `rust/backend/templates`, styles in `frontend/public/static/plain.css`); the Flask
   plain UI and `cps/static` are gone. htmx is vendored and loaded only for signed-in users; the CSRF token is set
   once as `<body hx-headers='{"X-CSRFToken": ...}'>`.
 - Polling/fragment convention: one partial is included by the full page and returned by the fragment route, so the

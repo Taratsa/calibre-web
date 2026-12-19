@@ -7,7 +7,6 @@
 use crate::cover::{
     conditional_not_modified, failed_precondition, if_range_matches, parse_range, werkzeug_etag,
 };
-use crate::static_files::plain_status;
 use crate::{AppState, download, filename, library, mime, plain, signing};
 use axum::Router;
 use axum::body::Body;
@@ -263,7 +262,10 @@ async fn send(
     }
     // 412, 416 and a Range header Rust cannot read are plain answers.
     if failed_precondition(request_headers, &etag_text, modified_secs).is_some() {
-        return Some(plain_status(StatusCode::PRECONDITION_FAILED, None));
+        return Some(crate::plain::status_with_range(
+            StatusCode::PRECONDITION_FAILED,
+            None,
+        ));
     }
     let range_header = request_headers
         .get(header::RANGE)
@@ -271,7 +273,10 @@ async fn send(
     let range = if if_range_matches(request_headers, &etag_text, modified_secs) {
         match (range_header, parse_range(range_header, size)) {
             (Some(_), None) => {
-                return Some(plain_status(StatusCode::RANGE_NOT_SATISFIABLE, Some(size)));
+                return Some(crate::plain::status_with_range(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    Some(size),
+                ));
             }
             (_, parsed) => parsed,
         }
@@ -280,7 +285,12 @@ async fn send(
     };
     let (status, start, length) = match range {
         Some(Ok((start, length))) => (StatusCode::PARTIAL_CONTENT, start, length),
-        Some(Err(())) => return Some(plain_status(StatusCode::RANGE_NOT_SATISFIABLE, Some(size))),
+        Some(Err(())) => {
+            return Some(crate::plain::status_with_range(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                Some(size),
+            ));
+        }
         None => (StatusCode::OK, 0, size),
     };
 

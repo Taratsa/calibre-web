@@ -47,10 +47,7 @@ async fn blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -
 }
 
 fn translations(state: &AppState) -> PathBuf {
-    state
-        .static_directory
-        .parent()
-        .map_or_else(|| "translations".into(), |dir| dir.join("translations"))
+    state.assets_directory.join("translations")
 }
 
 fn redirect_303(location: &str) -> Response {

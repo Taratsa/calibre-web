@@ -167,7 +167,7 @@ COPY rust/backend/assets/ /app/calibre-web/assets/
 
 # Rust backend owns the HTTP surface and binds on the container network; Caddy is the only ingress.
 ENV APP_DB_PATH=/config/app.db LISTEN=0.0.0.0:8084 \
-    STATIC_DIR=/app/calibre-web/assets/static \
+    ASSETS_DIR=/app/calibre-web/assets \
     SENTIMENT_MODEL_ROOT=/app/calibre-web/assets/sentiment_model \
     NER_MODEL_ROOT=/app/calibre-web/assets/sentiment_model/ner
 COPY frontend/src/data/book-slugs.json /app/calibre-web/book-slugs.json

@@ -106,10 +106,7 @@ fn csrf_value(headers: &HeaderMap, secret: &[u8]) -> String {
 }
 
 fn translations(state: &AppState) -> PathBuf {
-    state.static_directory.parent().map_or_else(
-        || PathBuf::from("translations"),
-        |dir| dir.join("translations"),
-    )
+    state.assets_directory.join("translations")
 }
 
 fn e(value: &str) -> String {

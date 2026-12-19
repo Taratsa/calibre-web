@@ -1,5 +1,5 @@
 //! The response headers `add_security_headers` (`cps/web.py`) puts on every Flask response. The Readium branch is left
-//! out (not served from Rust); the reader-page branch applies to responses carrying [`READER_PAGE`].
+//! out (not served from Rust).
 
 use crate::AppState;
 use axum::body::Body;
@@ -9,8 +9,6 @@ use axum::middleware::Next;
 use axum::response::Response;
 use std::sync::Arc;
 
-/// Set by the reader route on its response so the layer adds the viewer's extra CSP sources, and removed again.
-pub const READER_PAGE: &str = "x-internal-reader-page";
 /// Set by the login pages, which load Cloudflare Turnstile's script and iframe.
 pub const AUTH_PAGE: &str = "x-internal-auth-page";
 /// Set by `/show/readium/<id>/<member>` responses: publication content gets a policy with no scripts at all.
@@ -60,7 +58,6 @@ pub async fn layer(
     next: Next,
 ) -> Response {
     let mut response = next.run(request).await;
-    let reader_page = response.headers_mut().remove(READER_PAGE).is_some();
     let auth_page = response.headers_mut().remove(AUTH_PAGE).is_some();
     let readium_member = response.headers_mut().remove(READIUM_MEMBER).is_some();
     let trusted_hosts = state
@@ -70,8 +67,6 @@ pub async fn layer(
         .unwrap_or_default();
     let policy = if readium_member {
         readium_member_policy()
-    } else if reader_page {
-        reader_content_security_policy(&trusted_hosts)
     } else if auth_page {
         content_security_policy(&format!("{trusted_hosts},{TURNSTILE_ORIGIN}"))
     } else {

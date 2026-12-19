@@ -124,10 +124,7 @@ fn refuse(text: &'static str) -> Refusal {
 
 /// `<app dir>/translations`: the directory the `.mo` catalogs live in, a sibling of `static/`.
 fn translations(state: &AppState) -> std::path::PathBuf {
-    state
-        .static_directory
-        .parent()
-        .map_or_else(|| "translations".into(), |dir| dir.join("translations"))
+    state.assets_directory.join("translations")
 }
 
 /// What the editor shows.

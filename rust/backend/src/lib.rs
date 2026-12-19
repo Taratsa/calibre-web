@@ -101,7 +101,6 @@ pub mod settings;
 pub mod shelf_admin;
 pub mod show;
 pub mod signing;
-pub mod static_files;
 pub mod stats;
 pub mod suggest;
 pub mod tags_remove;
@@ -145,7 +144,8 @@ pub struct AppState {
     /// Shared outbound client for integrations owned by Rust (Umami and Turnstile). It never targets a backend fallback.
     pub http_client: reqwest::Client,
     pub cache_directory: PathBuf,
-    pub static_directory: PathBuf,
+    /// `ASSETS_DIR`: `translations/`, `sentiment_model/` and `generic_cover.jpg`. Public static files live in the frontend.
+    pub assets_directory: PathBuf,
     /// Where Flask's OCR service writes its text cache (`OCR_CACHE_DIR`); read-only here.
     pub ocr_cache_directory: PathBuf,
     /// Umami endpoint of the server-side `file-download` event; `None` disables it (`UMAMI_URL=off`).
@@ -188,9 +188,9 @@ impl AppState {
             cache_directory: env("CACHE_DIRECTORY")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/config/cache")),
-            static_directory: env("STATIC_DIR")
+            assets_directory: env("ASSETS_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/app/calibre-web/assets/static")),
+                .unwrap_or_else(|| PathBuf::from("/app/calibre-web/assets")),
             // The same variable and default as `cache_directory()` in `cps/ocr_service.py`.
             ocr_cache_directory: env("OCR_CACHE_DIR")
                 .map(PathBuf::from)
@@ -250,7 +250,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(opds_download::routes())
         .merge(files::routes())
         .merge(show::routes())
-        .merge(static_files::routes())
         .merge(reader::routes())
         .merge(epub_data::routes())
         .merge(crate::analysis::routes())

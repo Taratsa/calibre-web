@@ -40,11 +40,11 @@ use taratsa_text::tone::timestamp_now;
 const STORE_FILE: &str = "entities.json";
 
 /// Where the NER model lives: `NER_MODEL_ROOT`, else `ner/` below the sentence-tone model root.
-pub fn model_root(static_directory: &Path) -> PathBuf {
+pub fn model_root(assets_directory: &Path) -> PathBuf {
     std::env::var_os("NER_MODEL_ROOT")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::tone_job::model_root(static_directory).join("ner"))
+        .unwrap_or_else(|| crate::tone_job::model_root(assets_directory).join("ner"))
 }
 
 /// The separate entity store. It is rewritten as a whole at checkpoints, so a reader never sees half a file.
@@ -662,7 +662,7 @@ async fn queue(
         settings.metadata_db(),
         settings.book_path().to_owned(),
         state.ocr_cache_directory.clone(),
-        model_root(&state.static_directory),
+        model_root(&state.assets_directory),
         book_ids,
     );
     // A per-book run is hidden: it is listed while it waits and runs and then forgotten, like the per-book tone task.

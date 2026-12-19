@@ -293,7 +293,7 @@ fn load_slug_map(path: &Path) -> Option<HashMap<i64, String>> {
 impl AppState {
     /// `_book_slug_map_path`: `BOOK_SLUGS_PATH` first, then the copies Flask also looks for.
     fn book_slugs_file(&self) -> Option<PathBuf> {
-        let project_root = self.static_directory.parent().and_then(Path::parent);
+        let project_root = self.assets_directory.parent();
         let beside_app_db = self.app_db.parent().map(|dir| dir.join(BOOK_SLUGS_FILE));
         [
             self.book_slugs_path.clone(),

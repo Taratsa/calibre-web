@@ -1,25 +1,15 @@
 //! The guest-accessible PDF viewer API (`GET /api/read/<id>/pdf`). Astro renders the public reader shells.
 
-use crate::{AppState, library, locale, plain, signing};
+use crate::{AppState, library, plain, signing};
 use axum::Router;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use std::sync::Arc;
 
-const TEMPLATE: &str = include_str!("templates/readpdf.html");
-const GOOGLE_BLOCK: &str = "    {% if g.google_site_verification|length > 0 %}\n      <meta name=\"google-site-verification\" content=\"{{g.google_site_verification}}\">\n    {% endif %}\n";
-// no trailing newline: the template's own newline after the include stays
-const UMAMI_BLOCK: &str = "    {% set umami_event = 'pdf-read' %}{% set umami_book_id = pdffile %}{% set umami_format = 'pdf' %}\n    {% include 'umami_reader.html' %}";
-const DOWNLOAD_OPEN: &str = "{% if current_user.role_download() %}\n";
-const DOWNLOAD_CLOSE: &str = "{% endif %}\n";
-
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/read/{book_id}/{format}", get(pdf_reader))
-        .route("/read/{book_id}/{format}/", get(pdf_reader))
-        .route("/api/read/{book_id}/pdf", get(pdf_viewer_json))
+    Router::new().route("/api/read/{book_id}/pdf", get(pdf_viewer_json))
 }
 
 /// What the Astro viewer needs for one PDF, after the same gates as the HTML shell: the signed file URL, the title, and
@@ -168,110 +158,6 @@ async fn pdf_viewer_json(
         Err(response) => *response,
     }
 }
-
-async fn pdf_reader(
-    State(state): State<Arc<AppState>>,
-    Path((book_id, format)): Path<(String, String)>,
-    uri: OriginalUri,
-    headers: HeaderMap,
-) -> Response {
-    let path = uri.0.path_and_query().map_or_else(
-        || uri.0.path().to_owned(),
-        |value| value.as_str().to_owned(),
-    );
-    // Flask's `<int:book_id>` converter accepts only ASCII digits. A trailing slash is not part of this route.
-    let plain_digits = !book_id.is_empty() && book_id.bytes().all(|byte| byte.is_ascii_digit());
-    let parsed = match book_id.parse::<i64>() {
-        Ok(id) if plain_digits && !uri.0.path().ends_with('/') => id,
-        _ => return plain::not_found(),
-    };
-    if format != "pdf" {
-        return plain::not_found();
-    }
-    let book_id = parsed;
-    let viewer = match pdf_viewer_data(&state, book_id, &path, &headers).await {
-        Ok(viewer) => viewer,
-        Err(response) => return *response,
-    };
-    let pdf_url = viewer.pdf_url;
-    let title = viewer.title;
-    let label = locale::pdf_reader_label(
-        headers
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|value| value.to_str().ok()),
-    )
-    .or_else(|| locale::pdf_reader_label(Some("en")))
-    .unwrap_or("PDF Reader");
-    // Jinja (no trim_blocks) keeps the whitespace around a block tag: the tag becomes empty but its indentation and
-    // newline stay. A false `if` leaves the text before the tag and the newline after `endif`.
-    let verification = std::env::var("GOOGLE_SITE_VERIFICATION").unwrap_or_default();
-    let verification = if verification.is_empty() {
-        "    \n".to_owned()
-    } else {
-        format!(
-            "    \n      <meta name=\"google-site-verification\" content=\"{}\">\n    \n",
-            escape_html(&verification)
-        )
-    };
-    let mut page = TEMPLATE
-        .replace(GOOGLE_BLOCK, &verification)
-        .replace("{{_('PDF Reader')}}", &escape_html(label))
-        .replace("{{title}}", &escape_html(&title))
-        .replace("{{ pdf_url }}", &pdf_url)
-        .replace("{{ book_id }}", &book_id.to_string())
-        .replace(UMAMI_BLOCK, &umami_script(book_id, &title));
-    page = replace_static_urls(page);
-    // Viewing and downloading are not role-gated: the download control is always kept.
-    page = page
-        .replace(DOWNLOAD_OPEN, "\n")
-        .replace(DOWNLOAD_CLOSE, "\n");
-    if page.contains("{{") || page.contains("{%") {
-        tracing::error!("unresolved Jinja markup in the PDF reader template");
-        return plain::internal_error();
-    }
-
-    let mut response = (StatusCode::OK, page).into_response();
-    response.headers_mut().insert(
-        HeaderName::from_static(crate::security::READER_PAGE),
-        HeaderValue::from_static("1"),
-    );
-    let out = response.headers_mut();
-    out.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    out.insert(header::VARY, HeaderValue::from_static("Cookie"));
-    out.insert(
-        HeaderName::from_static("x-robots-tag"),
-        HeaderValue::from_static("noindex"),
-    );
-    response
-}
-
-/// `url_for('static', filename=...)` for the fixed set of assets the template names.
-pub(crate) fn replace_static_urls(page: String) -> String {
-    let mut page = page;
-    for name in [
-        "favicon.ico",
-        "css/libs/viewer.css",
-        "locale/locale.json",
-        "js/libs/pdf.mjs",
-        "cmaps/",
-        "standard_fonts/",
-        "css/images/",
-        "wasm/",
-        "iccs/",
-        "js/libs/pdf.worker.mjs",
-        "js/libs/viewer.mjs",
-    ] {
-        page = page.replace(
-            &format!("{{{{ url_for('static', filename='{name}') }}}}"),
-            &format!("/static/{name}"),
-        );
-    }
-    page
-}
-
 /// `markupsafe.escape`.
 pub(crate) fn escape_html(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -286,13 +172,4 @@ pub(crate) fn escape_html(value: &str) -> String {
         }
     }
     out
-}
-
-/// `umami_reader.html` with its three `tojson` values. Jinja's `tojson` escapes `<`, `>`, `&` and `'` as `\u003c`,
-/// `\u003e`, `\u0026`, `\u0027`, so the script cannot be closed from a book title.
-fn umami_script(book_id: i64, title: &str) -> String {
-    let title = crate::pyjson::tojson(title);
-    format!(
-        "    \n    \n<script defer=\"\" src=\"https://umami.kenadera.org/script.js\" data-website-id=\"0b57aeb6-d996-4d88-89fc-59ada511cd9c\" data-performance=\"true\" data-do-not-track=\"true\" type=\"text/javascript\" data-cfasync=\"false\"></script>\n<script type=\"text/javascript\" data-cfasync=\"false\">\n  window.addEventListener('load', function () {{\n    if (window.umami && typeof window.umami.track === 'function') {{\n      window.umami.track(\"pdf-read\", {{\n        book_id: {book_id},\n        format: \"pdf\",\n        title: {title}\n      }});\n    }}\n  }});\n</script>"
-    )
 }

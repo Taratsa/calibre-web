@@ -92,9 +92,9 @@ fn fixture(embed_metadata: bool) -> Fixture {
 
     let mut state = Arc::new(AppState::new(app_db.clone(), 2));
     Arc::get_mut(&mut state).unwrap().cache_directory = dir.path().join("cache");
-    Arc::get_mut(&mut state).unwrap().static_directory = dir.path().join("static");
-    std::fs::create_dir_all(dir.path().join("static")).unwrap();
-    std::fs::write(dir.path().join("static/generic_cover.jpg"), b"generic").unwrap();
+    Arc::get_mut(&mut state).unwrap().assets_directory = dir.path().join("assets");
+    std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/generic_cover.jpg"), b"generic").unwrap();
     Arc::get_mut(&mut state).unwrap().umami_url = None;
     Arc::get_mut(&mut state).unwrap().ocr_cache_directory = dir.path().join("ocr");
     // Cards Flask has already rendered for book 8 (`cps/cover_placeholder.cache_name`): 255 px WebP (thumbnails),
@@ -688,207 +688,12 @@ async fn series_cover_stays_on_flask_while_series_thumbnails_exist() {
     assert_eq!(status, StatusCode::OK);
 }
 
-fn static_dir(f: &Fixture) -> std::path::PathBuf {
-    f._dir.path().join("static")
-}
-
-async fn static_request(
-    f: &Fixture,
-    method: &str,
-    uri: &str,
-    extra: &[(&str, &str)],
-) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::HOST, "pustaka.example");
-    for (name, value) in extra {
-        request = request.header(*name, *value);
-    }
-    let response = f
-        .app
-        .clone()
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let (parts, body) = response.into_parts();
-    (
-        parts.status,
-        parts.headers,
-        body.collect().await.unwrap().to_bytes().to_vec(),
-    )
-}
-
-#[tokio::test]
-async fn static_file_is_served_with_flasks_headers() {
-    let f = fixture(false);
-    std::fs::create_dir_all(static_dir(&f).join("css")).unwrap();
-    std::fs::write(static_dir(&f).join("css/main.css"), b"body{margin:0}").unwrap();
-
-    let (status, headers, body) =
-        static_request(&f, "GET", "/static/css/main.css?q=abc1234", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, b"body{margin:0}");
-    assert_eq!(headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
-    assert_eq!(headers[header::CONTENT_LENGTH], "14");
-    assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-    assert_eq!(headers[header::VARY], "Cookie");
-    assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
-    assert_eq!(
-        headers[header::CONTENT_DISPOSITION],
-        "inline; filename=main.css"
-    );
-    assert!(headers.contains_key(header::LAST_MODIFIED));
-    assert!(
-        headers[header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap()
-            .contains("object-src 'none'")
-    );
-
-    // HEAD: same headers, no body
-    let (status, head, body) = static_request(&f, "HEAD", "/static/css/main.css", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_empty());
-    assert_eq!(head[header::CONTENT_LENGTH], "14");
-    assert_eq!(head[header::ETAG], headers[header::ETAG]);
-}
-
-#[tokio::test]
-async fn static_conditional_and_range_requests() {
-    let f = fixture(false);
-    std::fs::write(static_dir(&f).join("app.js"), b"0123456789").unwrap();
-    let (_, headers, _) = static_request(&f, "GET", "/static/app.js", &[]).await;
-    let etag = headers[header::ETAG].to_str().unwrap().to_owned();
-    let modified = headers[header::LAST_MODIFIED].to_str().unwrap().to_owned();
-
-    // 304 by ETag and by date: no body, no Content-Type, Flask's validators kept
-    for extra in [
-        ("If-None-Match", etag.as_str()),
-        ("If-Modified-Since", modified.as_str()),
-    ] {
-        let (status, h, body) = static_request(&f, "GET", "/static/app.js", &[extra]).await;
-        assert_eq!(status, StatusCode::NOT_MODIFIED, "{extra:?}");
-        assert!(body.is_empty());
-        assert!(!h.contains_key(header::CONTENT_TYPE));
-        assert_eq!(h[header::ETAG].to_str().unwrap(), etag);
-        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
-    }
-    // a different ETag is a full 200
-    let (status, _, body) = static_request(
-        &f,
-        "GET",
-        "/static/app.js",
-        &[("If-None-Match", "\"other\"")],
-    )
-    .await;
-    assert_eq!(
-        (status, body.as_slice()),
-        (StatusCode::OK, &b"0123456789"[..])
-    );
-
-    // ranges
-    let (status, h, body) =
-        static_request(&f, "GET", "/static/app.js", &[("Range", "bytes=2-4")]).await;
-    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
-    assert_eq!(body, b"234");
-    assert_eq!(h[header::CONTENT_RANGE], "bytes 2-4/10");
-    let (_, _, body) = static_request(&f, "GET", "/static/app.js", &[("Range", "bytes=-3")]).await;
-    assert_eq!(body, b"789");
-    // If-Range with a stale validator ignores the range
-    let (status, _, body) = static_request(
-        &f,
-        "GET",
-        "/static/app.js",
-        &[("Range", "bytes=2-4"), ("If-Range", "\"stale\"")],
-    )
-    .await;
-    assert_eq!((status, body.len()), (StatusCode::OK, 10));
-    // Rust owns the range error and returns 416 with no-store.
-    let (status, _, _) =
-        static_request(&f, "GET", "/static/app.js", &[("Range", "bytes=50-")]).await;
-    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
-    let (status, _, _) =
-        static_request(&f, "GET", "/static/app.js", &[("If-Match", "\"nope\"")]).await;
-    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
-    // werkzeug answers 416 to a Range header it cannot parse, so Rust must not answer 200 for it
-    for bad in ["bytes=a-b", "items=0-1", "bytes=-0"] {
-        let (status, h, _) = static_request(&f, "GET", "/static/app.js", &[("Range", bad)]).await;
-        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE, "Range: {bad}");
-        assert_eq!(h[header::CONTENT_RANGE], "bytes */10");
-    }
-}
-
-#[tokio::test]
-async fn static_misses_and_unsafe_paths_are_not_found() {
-    let f = fixture(false);
-    std::fs::create_dir_all(static_dir(&f).join("css")).unwrap();
-    std::fs::write(static_dir(&f).join("css/main.css"), b"x").unwrap();
-    std::fs::write(static_dir(&f).join("data.unknownext"), b"x").unwrap();
-    std::fs::write(f._dir.path().join("secret.txt"), b"outside").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        f._dir.path().join("secret.txt"),
-        static_dir(&f).join("link.txt"),
-    )
-    .unwrap();
-
-    for (method, uri) in [
-        ("GET", "/static/css/missing.css"),
-        ("GET", "/static/css"),
-        ("GET", "/static/css/"),
-        ("GET", "/static/"),
-        ("GET", "/static"),
-        ("GET", "/static/data.unknownext"),
-        ("GET", "/static/../secret.txt"),
-        ("GET", "/static/css/../../secret.txt"),
-        ("GET", "/static/%2e%2e/secret.txt"),
-        ("GET", "/static/css%2f..%2f..%2fsecret.txt"),
-        ("GET", "/static/css//main.css"),
-        ("GET", "/static/link.txt"),
-        ("POST", "/static/css/main.css"),
-    ] {
-        let (status, _, body) = static_request(&f, method, uri, &[]).await;
-        let expected = if method == "POST" {
-            StatusCode::METHOD_NOT_ALLOWED
-        } else {
-            StatusCode::NOT_FOUND
-        };
-        assert_eq!(status, expected, "{method} {uri}");
-        assert!(
-            !String::from_utf8_lossy(&body).contains("outside"),
-            "{uri} leaked a file"
-        );
-    }
-}
-
 fn reader_state(f: &Fixture) {
     // the fixture's `user` rows: Guest is role 34 (anonymous + download); the PDF reader needs the viewer bit too
     Connection::open(&f.app_db)
         .unwrap()
         .execute("UPDATE user SET role = 34 | 256 WHERE id = 1", [])
         .unwrap();
-}
-
-async fn reader(
-    f: &Fixture,
-    extra: &[(&str, &str)],
-) -> (StatusCode, axum::http::HeaderMap, String) {
-    let mut request = Request::builder()
-        .uri("/read/7/pdf")
-        .header(header::HOST, "pustaka.example");
-    for (name, value) in extra {
-        request = request.header(*name, *value);
-    }
-    let response = f
-        .app
-        .clone()
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let (parts, body) = response.into_parts();
-    let text = String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned();
-    (parts.status, parts.headers, text)
 }
 
 #[tokio::test]
@@ -913,37 +718,6 @@ async fn the_pdf_viewer_data_is_gated_like_the_page_and_never_cached() {
     assert_eq!(not_digits, StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
-async fn pdf_reader_renders_the_guest_page() {
-    let f = fixture(false);
-    reader_state(&f);
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    let sig = signing::signature(KEY, 7, "pdf", &f.version);
-    let (status, headers, page) = reader(&f, &[("Accept-Language", "id-ID,id;q=0.9")]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
-    assert_eq!(headers[header::VARY], "Cookie");
-    assert_eq!(headers["x-robots-tag"], "noindex");
-    assert!(
-        page.contains("<title>Pembaca PDF | Café Müller</title>"),
-        "{page}"
-    );
-    assert!(page.contains(&format!("\"/files/7/pdf/{}/{sig}\"", f.version)));
-    // the guest has the download role in this fixture, so the toolbar keeps print and download
-    assert!(page.contains("id=\"downloadButton\"") && page.contains("id=\"printButton\""));
-    assert!(!page.contains("{{") && !page.contains("{%"));
-    assert!(
-        page.contains("id=\"backToBook\" class=\"readerLink\" href=\"/book/7/\""),
-        "{page}"
-    );
-    assert!(page.contains("id=\"downloadPdfLink\""), "{page}");
-    assert!(
-        page.contains("getElementById('downloadButton').click()"),
-        "{page}"
-    );
-    assert!(page.contains("window.umami.track(\"pdf-read\""));
-}
-
 /// Viewing and downloading are not role-gated: a visitor with no download or viewer bit still reads the PDF and gets the
 /// download control. Only login, archive and visibility decide access.
 #[tokio::test]
@@ -954,56 +728,37 @@ async fn a_visitor_without_the_download_or_viewer_role_still_reads_and_downloads
         .execute("UPDATE user SET role = 32 WHERE id = 1", [])
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    let (status, _, page) = reader(&f, &[]).await;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    assert!(page.contains("id=\"downloadPdfLink\""), "{page}");
     let (viewer, _, body) = get(&f, "/api/read/7/pdf", None).await;
     assert_eq!(viewer, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["download"], true);
 }
 
-/// The viewer bit is gone from the gate: taking it away changes nothing for reading.
+/// Invalid cookies and credentials are the anonymous visitor; a book the guest's language filter hides is not readable.
 #[tokio::test]
-async fn pdf_reader_no_longer_depends_on_the_viewer_bit() {
+async fn the_pdf_viewer_data_answers_identity_and_hidden_books() {
     let f = fixture(false);
     reader_state(&f);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    assert_eq!(reader(&f, &[]).await.0, StatusCode::OK);
-    Connection::open(&f.app_db)
-        .unwrap()
-        .execute("UPDATE user SET role = 34 WHERE id = 1", [])
-        .unwrap();
-    assert_eq!(reader(&f, &[]).await.0, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn pdf_reader_answers_identity_and_odd_cases() {
-    let f = fixture(false);
-    reader_state(&f);
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    // Invalid cookies and Authorization headers are anonymous for this public reader.
-    for extra in [
-        vec![("Cookie", "session=abc")],
-        vec![("Authorization", "Basic eDp5")],
-        vec![("Accept-Language", "id;q=\"x\"")], // falls back to the English catalog
-    ] {
-        assert_eq!(reader(&f, &extra).await.0, StatusCode::OK, "{extra:?}");
+    for (name, value) in [("Cookie", "session=abc"), ("Authorization", "Basic eDp5")] {
+        let request = Request::builder()
+            .uri("/api/read/7/pdf")
+            .header(header::HOST, "pustaka.example")
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
     }
-    assert_eq!(get(&f, "/read/99/pdf", None).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(
-        get(&f, "/read/nope/pdf", None).await.0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(get(&f, "/read/7/pdf/", None).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(get(&f, "/read/7/txt", None).await.0, StatusCode::NOT_FOUND);
-    // A book the guest's language filter hides is not readable.
     Connection::open(&f.app_db)
         .unwrap()
         .execute("UPDATE user SET default_language = 'ind' WHERE id = 1", [])
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert_eq!(reader(&f, &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get(&f, "/api/read/7/pdf", None).await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 /// The cache file name for the fixture's PDF at mtime 1_700_000_000.123456789 s, computed with CPython's

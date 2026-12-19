@@ -17,35 +17,20 @@ const TABLE: &str = include_str!("locale_table.txt");
 struct Table {
     /// `lang`, `lang_Script`, `lang_REGION`, `lang_Script_REGION` (Babel spelling) to the available locale.
     tags: HashMap<&'static str, &'static str>,
-    /// Available locale to the translated "PDF Reader".
-    labels: HashMap<&'static str, &'static str>,
 }
 
 static TABLE_DATA: LazyLock<Table> = LazyLock::new(|| {
     let mut tags = HashMap::new();
-    let mut labels = HashMap::new();
     for line in TABLE.lines() {
-        if let Some(rest) = line.strip_prefix("= ") {
-            if let Some((locale, label)) = rest.split_once(' ') {
-                labels.insert(locale, label);
-            }
-        } else if let Some((tag, locale)) = line.split_once(' ') {
+        if let Some((tag, locale)) = line.split_once(' ') {
             tags.insert(tag, locale);
         }
     }
-    Table { tags, labels }
+    Table { tags }
 });
 
 fn table() -> &'static Table {
     &TABLE_DATA
-}
-
-/// The translated "PDF Reader" for an `Accept-Language` header, or `None` when this module cannot say what Flask
-/// would pick (the caller then proxies the request to Flask).
-pub fn pdf_reader_label(accept_language: Option<&str>) -> Option<&'static str> {
-    let table = table();
-    let locale = select(accept_language)?;
-    table.labels.get(locale).copied()
 }
 
 /// The available locale Flask picks, `Some("en")` when it falls back to English.
@@ -201,7 +186,7 @@ fn is_q_syntax(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{pdf_reader_label, select};
+    use super::select;
 
     fn pick(header: &str) -> Option<&'static str> {
         select(Some(header))
@@ -241,16 +226,5 @@ mod tests {
         // `.9` is not a q value for Werkzeug, so the item is dropped and the next one decides.
         assert_eq!(pick("id;q=.9,de"), Some("de"));
         assert_eq!(pick("id;q=1.5,de"), Some("de"));
-    }
-
-    #[test]
-    fn labels_come_from_the_catalogs() {
-        assert_eq!(
-            pdf_reader_label(Some("id-ID,id;q=0.9")),
-            Some("Pembaca PDF")
-        );
-        assert_eq!(pdf_reader_label(Some("de")), Some("PDF-Reader"));
-        assert_eq!(pdf_reader_label(Some("zh-TW")), Some("PDF閱讀器"));
-        assert_eq!(pdf_reader_label(Some("en-US")), Some("PDF Reader"));
     }
 }
