@@ -54,7 +54,7 @@ fn fixture() -> Fixture {
          CREATE TABLE comments (id INTEGER PRIMARY KEY, book INTEGER, text TEXT);
          CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book INTEGER, type TEXT, val TEXT, UNIQUE(book, type));
          CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER, tag INTEGER);
+         CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER NOT NULL, tag INTEGER NOT NULL, UNIQUE(book, tag));
          CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT);
          CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INTEGER, series INTEGER);
          CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT);
@@ -223,6 +223,16 @@ fn epub_bytes_with_padding_and_description(
     description: &str,
     padding: usize,
 ) -> Vec<u8> {
+    epub_bytes_full(title, creator, description, "Uji, Unggah", padding)
+}
+
+fn epub_bytes_full(
+    title: &str,
+    creator: &str,
+    description: &str,
+    subject: &str,
+    padding: usize,
+) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buffer);
@@ -238,7 +248,7 @@ fn epub_bytes_with_padding_and_description(
             r#"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:title>{title}</dc:title><dc:creator>{creator}</dc:creator><dc:language>id</dc:language><dc:description>{description}</dc:description>
-<dc:subject>Uji, Unggah</dc:subject><dc:publisher>Penerbit Uji</dc:publisher><dc:date>2019-05-04</dc:date>
+<dc:subject>{subject}</dc:subject><dc:publisher>Penerbit Uji</dc:publisher><dc:date>2019-05-04</dc:date>
 <dc:identifier opf:scheme="ISBN">978-602-0000</dc:identifier>
 <meta name="calibre:series" content="Seri Uji"/><meta name="calibre:series_index" content="2"/>
 </metadata></package>"#
@@ -372,6 +382,53 @@ async fn an_epub_upload_creates_the_book_its_folder_its_file_and_an_audit_row() 
         )
         .unwrap();
     assert_eq!(audit, ("upload".into(), "book".into()));
+}
+
+/// The same tag in two spellings ("Majalah", "majalah", an existing "Sejarah" typed as "sejarah") is one tag row, so it
+/// is linked once. The real link table is UNIQUE(book, tag): linking it twice failed the whole upload with
+/// "UNIQUE constraint failed: books_tags_link.book, books_tags_link.tag".
+#[tokio::test]
+async fn a_tag_repeated_in_another_case_is_linked_once() {
+    let f = fixture();
+    let admin = login(&f, "adminzxc").await;
+    let done = upload(
+        &f,
+        Some(&admin),
+        "tag.epub",
+        &epub_bytes_full(
+            "Uji Tag",
+            "Doe, John",
+            "",
+            "Majalah, majalah, MAJALAH, Sejarah, sejarah",
+            0,
+        ),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let id = serde_json::from_str::<serde_json::Value>(&done.body).unwrap()["book_id"]
+        .as_i64()
+        .unwrap();
+    let conn = Connection::open(&f.metadata).unwrap();
+    let tags: Vec<String> = conn
+        .prepare("SELECT t.name FROM books_tags_link l JOIN tags t ON t.id = l.tag WHERE l.book = ?1 ORDER BY l.id")
+        .unwrap()
+        .query_map([id], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        tags,
+        ["Majalah", "Sejarah"],
+        "first spelling creates the row, an existing row keeps its name"
+    );
+    let rows: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM tags WHERE lower(name) IN ('majalah', 'sejarah')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 2, "no second row for another case");
 }
 
 #[tokio::test]

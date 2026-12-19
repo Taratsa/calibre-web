@@ -173,6 +173,9 @@ pub(crate) fn create_book(
         book: i64,
         values: &[String],
     ) -> rusqlite::Result<()> {
+        // "Majalah" and "majalah" resolve to ONE row (NOCASE), and the link tables are UNIQUE(book, x), so a row is linked
+        // once however many spellings the file's metadata carries.
+        let mut linked_ids: Vec<i64> = Vec::new();
         for value in values.iter().filter(|value| !value.is_empty()) {
             let existing: Option<i64> = tx
                 .query_row(
@@ -191,6 +194,10 @@ pub(crate) fn create_book(
                     tx.last_insert_rowid()
                 }
             };
+            if linked_ids.contains(&id) {
+                continue;
+            }
+            linked_ids.push(id);
             tx.execute(
                 &format!("INSERT INTO {link_table} (book, {link_column}) VALUES (?1, ?2)"),
                 params![book, id],
