@@ -88,8 +88,8 @@ catch-all. Tests: `tests/oai.rs`.
 
 ### Static files
 
-Public static files (CSS, JS, fonts, icons, pdf.js) live in `frontend/public/static` and `frontend/public/pdfjs`, served by
-Astro. The backend keeps only `assets/` (`ASSETS_DIR`): `translations/`, `generic_cover.jpg` and `sentiment_model/`.
+Public static files (CSS, JS, fonts, icons) live in `frontend/public/static`, served by Astro; pdf.js comes from the
+`pdfjs-dist` npm package. The backend keeps only `assets/` (`ASSETS_DIR`): `translations/`, `generic_cover.jpg` and `sentiment_model/`.
 
 ### `GET /api/read/<id>/pdf`
 

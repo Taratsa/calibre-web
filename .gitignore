@@ -79,5 +79,5 @@ rust/text_html/Cargo.lock
 # Sentence-tone model, downloaded and checksum-pinned by the Dockerfile
 run/
 
-# Vendored pdf.js dist (scripts/vendor-pdfjs.sh); the build/ rule above would hide it.
-!frontend/public/pdfjs/build/
+# pdf.js runtime assets copied from node_modules by frontend/scripts/pdfjs-assets.ts (prebuild).
+frontend/public/pdfjs/

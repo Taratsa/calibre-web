@@ -493,13 +493,17 @@ Two live search systems (plus the legacy advanced-search form):
   only `rust/backend/assets/` (`ASSETS_DIR`: `translations/`, `generic_cover.jpg`, `sentiment_model/`). `css/libs` holds
   only `normalize.css` (the rest was unreferenced). `generic_cover.jpg` exists in both places: the backend copies it into
   new book folders and serves it for unknown ids, so keep the two identical.
-- `frontend/public/pdfjs/` — stock pdf.js 6.5.438 dist for `/read/<id>/pdf` (Astro page), vendored by
-  `scripts/vendor-pdfjs.sh [version]`. One patch to upstream's `pdf.worker.mjs`: a flat page-tree fast path in
-  `Catalog.getPageDict` (the script fails if upstream's code moved). Stock pdf.js fetched every page dict of a flat
-  `/Pages` node before showing page 1: book 38302 (462 pages, 34 MB) needed 466 range requests and the whole file,
-  first page at 2.6-6.9 s with cache off; with the patch 5 requests / 0.2 MB, 1.2-1.6 s, jump to page 400 ~130 ms
-  (measured through a local proxy to production, Chromium headless; a PDF with a nested page tree is unchanged).
-  The backend's own HTML shell and its copy of pdf.js are gone (2026-12-20); `GET /api/read/<id>/pdf` is only JSON.
+- `pdfjs-dist` (npm, pinned in `frontend/package.json`) drives `/read/<id>/pdf` (Astro page `pages/read/[id]/pdf.astro`):
+  the page imports the `PDFViewer` component and bundles it with Vite; it does NOT use the stock viewer app (`viewer.mjs`,
+  its toolbars, dialogs, editors and `locale/`, none of which the npm package ships). `scripts/pdfjs-assets.ts` (the
+  `prebuild`/`predev` hook) copies the worker, cmaps, standard fonts, wasm, icc profiles and images from `node_modules` to
+  `frontend/public/pdfjs/` (generated, git-ignored) and patches the worker once: a flat page-tree fast path in
+  `Catalog.getPageDict` (the script fails if upstream's code moved). Stock pdf.js fetched every page dict of a flat `/Pages`
+  node before showing page 1: book 38302 (462 pages, 34 MB) needed 466 range requests and the whole file, first page at
+  2.6-6.9 s with cache off; with the patch 5 requests / 0.2 MB, jump to page 400 ~110 ms (Chromium headless, local Astro
+  against production data). Bump `pdfjs-dist` with `bun add --exact pdfjs-dist@<v>`; the patch applies to the new worker or
+  the build stops. `#page=N` opens that page (the gallery links use it). The backend's HTML shell and pdf.js copy are gone
+  (2026-12-20); `GET /api/read/<id>/pdf` is only JSON.
 - `frontend/src/data/` — seed output, bind-mounted read-only into `pustaka-astro` (not in the image).
 
 ## Upstream Sync

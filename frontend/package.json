@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "seed": "bun scripts/seed.ts",
+    "predev": "bun scripts/pdfjs-assets.ts",
     "dev": "bun scripts/seed.ts && astro dev",
+    "prebuild": "bun scripts/pdfjs-assets.ts",
     "build": "astro build",
     "preview": "astro preview",
     "lint": "cd .. && oxlint frontend/src frontend/scripts frontend/astro.config.ts readium-reader/src readium-reader/vite.config.mjs --ignore-pattern 'frontend/src/data/**'",
@@ -32,6 +34,7 @@
     "entities": "9.0.0",
     "markdown-it": "^15.0.3",
     "minisearch": "^7.2.0",
+    "pdfjs-dist": "6.5.438",
     "satori": "^0.64.3",
     "yaml": "^2.9.1"
   },
