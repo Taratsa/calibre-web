@@ -222,6 +222,40 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend gallery-scan [book id] [page limit]`: the admin "Scan PDFs for photographs" job from the shell.
+    // The first full pass renders every PDF page and runs the detector on it, which takes days on a CPU, so it can be
+    // stopped and rerun: a book resumes at the next page it has not finished.
+    if subcommand.as_deref() == Some("gallery-scan") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let book = args.next().and_then(|v| v.parse::<i64>().ok()).filter(|id| *id > 0);
+        let limit = args.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        let outcome = tokio::task::block_in_place(|| {
+            taratsa_backend::gallery_scan::scan(
+                &app_db,
+                &settings,
+                book,
+                limit,
+                |_, message| eprintln!("{message}"),
+                || false,
+            )
+        });
+        match outcome {
+            Ok(summary) => println!("{summary}"),
+            Err(error) => {
+                eprintln!("gallery-scan failed: {error:#}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     // `taratsa_backend fixity [all|new] [limit]`: the admin "Verify now" pass from the shell (cron, or before a backup).
     // Exit status 1 when any file is corrupt, changed or lost since its baseline, so a scheduler can alert on it.
     if subcommand.as_deref() == Some("fixity") {

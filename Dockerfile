@@ -49,11 +49,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 #   sentiment/  Horizon-Labs/multilingual-sentiment-small  Apache-2.0  ModernBERT, 3-way sentiment, ships int8 ONNX
 #   emotion_id/ StevenLimcorn/indonesian-roberta-base-emotion-classifier  MIT  RoBERTa, EmoT 5 emotions
 #   ner/        cahya/bert-base-indonesian-NER via hathappend/cahya-bert-base-indonesian-ner-onnx  MIT  BERT NER, int8
+#   rfdetr-medium.onnx  small-models-for-glam/historic-newspaper-photo-detector-rfdetr  Apache-2.0  RF-DETR-Medium, the
+#               Galeri photograph detector (134 MB, fp32; `PHOTO_MODEL_PATH` overrides the location)
 FROM python:${MODELS_PYTHON_VERSION}-slim-bookworm AS models
 ARG SENTIMENT_MODEL_REPO=Horizon-Labs/multilingual-sentiment-small
 ARG EMOTION_ID_MODEL_REPO=StevenLimcorn/indonesian-roberta-base-emotion-classifier
 ARG EMOTION_EN_MODEL_REPO=SamLowe/roberta-base-go_emotions
 ARG NER_MODEL_REPO=hathappend/cahya-bert-base-indonesian-ner-onnx
+ARG PHOTO_MODEL_REPO=small-models-for-glam/historic-newspaper-photo-detector-rfdetr
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 # Versions as measured: the exported int8 files are pinned by SHA-256 below, so a tool upgrade that changes them
 # fails the build instead of moving every book's emotions.
@@ -67,6 +70,7 @@ RUN set -e; mkdir -p /models/sentiment/onnx /models/ner/onnx /models/emotion_id 
     get "$NER_MODEL_REPO" onnx/model_quantized.onnx /models/ner/onnx/model_quantized.onnx; \
     get "$NER_MODEL_REPO" tokenizer.json /models/ner/tokenizer.json; \
     get "$NER_MODEL_REPO" config.json /models/ner/config.json; \
+    get "$PHOTO_MODEL_REPO" onnx/rfdetr-medium.onnx /models/rfdetr-medium.onnx; \
     for pair in "emotion_id $EMOTION_ID_MODEL_REPO" "emotion_en $EMOTION_EN_MODEL_REPO"; do \
       set -- $pair; \
       for f in model.safetensors tokenizer.json config.json vocab.json merges.txt tokenizer_config.json special_tokens_map.json; do \
@@ -85,7 +89,8 @@ RUN set -e; /export/bin/python /export_emotion_onnx.py /raw/emotion_id /models/e
       '90e2336a1cdacffe5d4328ab323aa9e5c33889026e4e4881323bebdeeb0e179d  emotion_en/tokenizer.json' \
       '5b8956e8743f27e4010cde307907aa8d720f5c1013e3be4fec60fa93feab9e23  ner/onnx/model_quantized.onnx' \
       '0a32aac97ad2d4a1fe0652d1db9cc8454f56bceec287808133c050a252c8046b  ner/tokenizer.json' \
-      '7a1d2b5d22e8b80da4b405f551746467396351ba153e38bdfda25786d10f0b4a  ner/config.json' | sha256sum -c -
+      '7a1d2b5d22e8b80da4b405f551746467396351ba153e38bdfda25786d10f0b4a  ner/config.json' \
+      'ca407450b3639f42700284d9fec1d0ddc4bd8385a99247d58c48f860227416d4  rfdetr-medium.onnx' | sha256sum -c -
 # ONNX Runtime, taken from the wheel that matches the `ort` crate's expectations (the crate loads it at run time).
 RUN mkdir -p /ort && cp "$(/export/bin/python -c 'import onnxruntime,os;d=os.path.join(os.path.dirname(onnxruntime.__file__),"capi");print([os.path.join(d,f) for f in os.listdir(d) if f.startswith("libonnxruntime.so.")][0])')" /ort/libonnxruntime.so
 
@@ -117,6 +122,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libmagickwand-7.q16-10 \
     imagemagick \
     ghostscript \
+    poppler-utils \
     libgl1 \
     libglx-mesa0 \
     libxdamage1 \

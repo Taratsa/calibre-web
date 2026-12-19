@@ -61,7 +61,7 @@ fn stored_fingerprint(app_db: &Path) -> Option<String> {
 }
 
 /// `?mode=ro` URI of a path, percent-encoded the way `urllib.parse.quote` does (`/` and unreserved characters stay).
-fn read_only_uri(path: &Path) -> String {
+pub(crate) fn read_only_uri(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut uri = String::from("file:");
     for byte in absolute.to_string_lossy().bytes() {

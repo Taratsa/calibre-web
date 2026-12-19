@@ -13,6 +13,6 @@ cuda = ["ort/cuda"]
 
 [dependencies]
 anyhow = "1.0.105"
-image = "0.25"
+image = { version = "0.25", default-features = false }
 ndarray = "0.16"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda"] }

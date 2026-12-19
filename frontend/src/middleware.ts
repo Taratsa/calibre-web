@@ -34,6 +34,13 @@ export const onRequest = defineMiddleware(async (context, next) => {
   if (context.url.pathname.startsWith('/read/')) {
     response.headers.set('Cache-Control', 'private, no-store');
     response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+  } else if (context.url.pathname === '/galeri' || context.url.pathname.startsWith('/galeri/')) {
+    // The gallery follows the scan and can be switched off: pages are never stored. The photo bytes under
+    // /galeri/<id>/image keep the immutable Cache-Control their route sets (an id's image never changes).
+    if (!context.url.pathname.endsWith('/image')) {
+      response.headers.set('Cache-Control', 'no-store');
+      response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+    }
   } else if (context.url.pathname === '/torrent/') {
     // The page sets its own short cache: its magnet changes with every build, so the day-long stale window is wrong.
   } else if (context.request.method === 'GET' && response.status === 200 && contentType.includes('text/html')) {

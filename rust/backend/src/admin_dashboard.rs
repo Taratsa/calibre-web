@@ -229,7 +229,7 @@ struct Job {
     label: &'static str,
 }
 
-const JOBS: [Job; 7] = [
+const JOBS: [Job; 8] = [
     Job {
         path: "/ocr/scan",
         label: "Precompute OCR cache",
@@ -257,6 +257,10 @@ const JOBS: [Job; 7] = [
     Job {
         path: "/metadata_backup",
         label: "Back up metadata",
+    },
+    Job {
+        path: "/admin/gallery/scan",
+        label: "Scan PDFs for photographs (Galeri)",
     },
 ];
 

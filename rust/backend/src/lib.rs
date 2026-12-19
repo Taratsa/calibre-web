@@ -44,6 +44,8 @@ pub mod fixity_job;
 pub mod format_upload;
 pub mod fts_index;
 pub mod fulltext;
+pub mod gallery;
+pub mod gallery_scan;
 pub mod fulltext_index;
 pub mod health;
 pub mod jobs;
@@ -287,6 +289,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::rebuild_admin::routes())
         .merge(crate::torrent_admin::routes())
         .merge(crate::torrent_public::routes())
+        .merge(crate::gallery::routes())
         .merge(crate::schedule_admin::routes())
         .merge(crate::suggest::routes())
         .merge(crate::tasks_admin::routes())

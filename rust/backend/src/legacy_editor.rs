@@ -959,6 +959,9 @@ async fn delete_format(
         }
         tx.commit().map_err(|e| e.to_string())?;
         crate::fixity::forget(&app_db, id, Some(&stored));
+        if stored.eq_ignore_ascii_case("pdf") {
+            crate::gallery::forget(&app_db, id);
+        }
         mark_duplicates_pending(&app_db);
         authdb::audit_resource(
             &app_db,

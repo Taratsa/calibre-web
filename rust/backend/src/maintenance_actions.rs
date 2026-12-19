@@ -47,6 +47,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/metadata_backup",
             post(crate::metadata_backup_job::run_handler),
         )
+        .route("/admin/gallery/scan", post(crate::gallery::scan_handler))
         .route("/reconnect", get(reconnect))
 }
 

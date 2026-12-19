@@ -50,6 +50,8 @@ isolang = "2.4.0"
 serde_yaml_ng = "0.10.0"
 text_html = { path = "../text_html" }
 taratsa_text = { path = "../taratsa_text" }
+rfdetr_photo = { path = "../rfdetr_photo", default-features = false }
+anyhow = "1.0.105"
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
 zstd = "0.14.5"
 

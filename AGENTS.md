@@ -1637,6 +1637,30 @@ Two live search systems (plus the legacy advanced-search form):
   replace, snapshot consistency, Transmission reply parsing. NOT run: the whole library (33k files, ~302 GB), the
   the admin pages in a browser, a real download from another network.
 
+### Galeri (`/galeri/`, 2026-12-19)
+- Photographs found on the pages of the library's PDFs. `rust/backend/src/gallery_scan.rs` renders each page with
+  `pdftoppm` (`poppler-utils`, 1800 px long edge), runs the RF-DETR-Medium detector (`rust/rfdetr_photo`, threshold 0.65,
+  on the shared ONNX Runtime environment `taratsa_text::onnx_environment()`, CPU, half the cores up to 4) and stores each
+  crop as lossy WebP (ImageMagick `convert`, `WEBP_QUALITY` 80, like covers) in `gallery.db` beside `app.db`. It is derived
+  data like the OCR cache: nothing is written to `library/`, deleting `gallery.db` only costs a rescan. A scan commits
+  page by page (a book resumes at its first unscanned page; a changed PDF size/mtime restarts that book), a failed book
+  does not stop the others, and a book or PDF format deleted through the Rust paths is dropped (`gallery::forget`; the
+  job also prunes books whose PDF is gone).
+- Run: dashboard button "Scan PDFs for photographs (Galeri)" (`POST /admin/gallery/scan`, queue job "Photo Gallery Scan"),
+  or `taratsa_backend gallery-scan [book id] [page limit]`. The model (`rfdetr-medium.onnx`, 134 MB, SHA-256 pinned in the
+  Dockerfile `models` stage) lands in `assets/sentiment_model/`; `PHOTO_MODEL_PATH` overrides it.
+- Measured 2026-12-19 on this host (CPU, 4 threads, copies of both databases): ~2.4-2.9 s per page for detection alone,
+  about 2.5 s per page end to end (a 23-page PDF took 69 s, a 118-page PDF 3 min 17 s), so the ~12,600 PDFs of the library
+  are weeks of CPU, not hours: scan in slices with the page limit. Two real books: 118 pages gave 0 photographs, 23
+  pages gave 2 (scores 0.87 and 0.90). NOT measured: the quality of the detections beyond those two crops (no vision
+  model was available to look at them), a GPU run, and the full library.
+- Public routes (`gallery.rs`, same visibility rule as `/files`: refused when anonymous browsing is off, a restricted column
+  or Google Drive is configured, otherwise the guest's language/tag filters): `GET /api/gallery?page=N` (24 per page, newest
+  book first), `GET /api/gallery/<id>` and `GET /api/gallery/<id>/image[?size=sm]` (WebP; `sm` is a 480 px thumbnail
+  cached in `CACHE_DIRECTORY/gallery`). Astro: `/galeri/` (grid, `?page=N`), `/galeri/<id>/` (detail with a link to
+  `/read/<book>/pdf#page=<n>`) and `/galeri/<id>/image` (proxy). Pages are `no-store`; the image proxy keeps the
+  backend's day-long cache. Only `/galeri/` is in the sitemap. No Caddy change is needed (Astro is the default route).
+
 ### Job queue and `/tasks`
 - `jobs::Queue` (`AppState::queue()`, started on first use): one worker, tasks run in order on `spawn_blocking`; a
   panic fails the task and the worker continues. `cancel()` marks a waiting task `Cancelled` (it never starts) and a

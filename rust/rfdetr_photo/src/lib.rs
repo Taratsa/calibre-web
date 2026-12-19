@@ -81,6 +81,21 @@ impl Detector {
         Ok(Self { session, provider: Provider::Cpu })
     }
 
+    /// CPU sessions on an environment the process already owns (ONNX Runtime allows one per process), with
+    /// `threads` intra-op threads so a background scan leaves cores to the web loop.
+    pub fn with_environment(
+        environment: &ort::environment::Environment,
+        onnx: impl AsRef<Path>,
+        threads: usize,
+    ) -> Result<Self> {
+        let session = Session::builder(environment)?
+            .with_intra_threads(threads.max(1))
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?
+            .commit_from_file(onnx.as_ref())
+            .with_context(|| format!("loading {}", onnx.as_ref().display()))?;
+        Ok(Self { session, provider: Provider::Cpu })
+    }
+
     /// CUDA execution provider. Requires the `cuda` feature and cuDNN 9 at runtime.
     /// Fails loudly if CUDA cannot be registered; it does not fall back to CPU.
     #[cfg(feature = "cuda")]
