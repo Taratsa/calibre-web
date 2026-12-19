@@ -15,7 +15,7 @@ reseed, an image rebuild and a container recreate. Measured on the production ho
   (`REBUILD_MAX_WAIT_SECS`), runs **at most once per 300 s** (`REBUILD_MIN_INTERVAL_SECS`), and never two at a time.
 - Skips the run when the fingerprint (mtime+size of those files) did not actually move.
 - **Refuses to run while frontend CODE is uncommitted** (`frontend/src/{pages,components,layouts,styles,utils,scripts}`,
-  `middleware.ts`, `astro.config.mjs`, `Dockerfile`) unless `REBUILD_ALLOW_DIRTY=1`. `frontend/src/data` is excluded on
+  `middleware.ts`, `astro.config.ts`, `Dockerfile`) unless `REBUILD_ALLOW_DIRTY=1`. `frontend/src/data` is excluded on
   purpose: the seed rewrites it every run, so counting it would block every rebuild after the first.
 - HTTP on `127.0.0.1:9777`: `POST /rebuild` (queue one refresh; requires `X-Frontend-Token` when `REBUILD_TOKEN` is
   set — the same header the old Python listener used), `GET /status` (running, next run, last run, log tail), `GET

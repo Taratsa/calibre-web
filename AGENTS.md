@@ -65,7 +65,7 @@ docker compose logs -f
   imports/variables, not fixed). It found a real
   bug: `utils/recent-books.ts` called `plainText` without importing it, inside a `try/catch` that returns `''`, so
   `/feed.atom` and `/rss.xml` had no `<summary>` at all. Run `check` after changing `.astro` files or `BookSummary`.
-- Images: `@astrojs/image-napi` 0.1.0 is the `astro:assets` service (`astro.config.mjs` `image.service`), and
+- Images: `@astrojs/image-napi` 0.1.0 is the `astro:assets` service (`astro.config.ts` `image.service`), and
   `src/utils/og-image.ts` renders satori SVG → PNG and WebP cover → PNG with the same engine, `@napi-rs/image`
   1.16.1, directly (sharp is no longer imported; Astro still installs it as an optional dependency, so the package
   stays in `node_modules`). Measured 2026-12-11: SVG → PNG 41.6 vs 124.4 ms, 1.98/255 RMSE (antialiasing), WebP → PNG
@@ -490,6 +490,13 @@ Two live search systems (plus the legacy advanced-search form):
 - `rust/backend/assets/static/` — served by the Rust backend (`/static/*`, `static_files.rs`); changes need an image
   rebuild.
 - `frontend/public/` — copied into the Astro build and served by the SSR container; changes need a frontend rebuild.
+- `frontend/public/pdfjs/` — stock pdf.js 6.5.438 dist for `/read/<id>/pdf` (Astro page), vendored by
+  `scripts/vendor-pdfjs.sh [version]`. One patch to upstream's `pdf.worker.mjs`: a flat page-tree fast path in
+  `Catalog.getPageDict` (the script fails if upstream's code moved). Stock pdf.js fetched every page dict of a flat
+  `/Pages` node before showing page 1: book 38302 (462 pages, 34 MB) needed 466 range requests and the whole file,
+  first page at 2.6-6.9 s with cache off; with the patch 5 requests / 0.2 MB, 1.2-1.6 s, jump to page 400 ~130 ms
+  (measured through a local proxy to production, Chromium headless; a PDF with a nested page tree is unchanged).
+  The Rust backend's `assets/static/js/libs/pdf*.mjs` is only the fallback shell's copy (`readpdf.html`).
 - `frontend/src/data/` — seed output, bind-mounted read-only into `pustaka-astro` (not in the image).
 
 ## Upstream Sync
@@ -1707,7 +1714,7 @@ Two live search systems (plus the legacy advanced-search form):
   2026-11-28 with a fake 6 s build: the crash restart came back in 5 s with `/healthz` 200, and a stop issued 3 s into a
   build waited for it ("build-done", exit 0 logged) and left no process behind
 - **It refuses to ship uncommitted frontend CODE**: `git status --porcelain` over `frontend/src/{pages,components,layouts,
-  styles,utils,scripts}`, `middleware.ts`, `astro.config.mjs`, `Dockerfile` must be empty, else the run is skipped and
+  styles,utils,scripts}`, `middleware.ts`, `astro.config.ts`, `Dockerfile` must be empty, else the run is skipped and
   `/status` says why (`REBUILD_ALLOW_DIRTY=1` overrides). `frontend/src/data` is excluded on purpose: the seed rewrites
   it every run, so counting it would block every rebuild after the first. This guard exists because `build-frontend.sh`
   builds the working tree: an automated run would otherwise publish half-finished frontend work on the next upload

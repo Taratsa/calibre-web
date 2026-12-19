@@ -398,7 +398,7 @@ const CODE_PATHS: [&str; 9] = [
     "frontend/src/utils",
     "frontend/src/scripts",
     "frontend/src/middleware.ts",
-    "frontend/astro.config.mjs",
+    "frontend/astro.config.ts",
     "frontend/Dockerfile",
 ];
 

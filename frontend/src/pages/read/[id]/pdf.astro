@@ -109,7 +109,7 @@ const citations = citationBook
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
     <title>{pageTitle}</title>
-    <link rel="stylesheet" href="/static/css/libs/viewer.css" />
+    <link rel="stylesheet" href="/pdfjs/web/viewer.css" />
     <style>
       /* pdf.js's own toolbar is hidden, not removed: the viewer binds #toolbarContainer and #pageNumber by id. */
       .toolbar { display: none !important; }
@@ -186,7 +186,7 @@ const citations = citationBook
         .rdBar .rdRight { flex: 1 1 100%; justify-content: space-between; }
       }
     </style>
-    <link rel="resource" type="application/l10n" href="/static/locale/locale.json" />
+    <link rel="resource" type="application/l10n" href="/pdfjs/web/locale/locale.json" />
   </head>
   <body tabindex="0">
     <div id="outerContainer" class="rdPanelOpen">
@@ -1090,8 +1090,8 @@ const citations = citationBook
     </div>
     <div id="printContainer"></div>
 
-    <script type="module" crossorigin="anonymous" src="/static/js/libs/pdf.mjs"></script>
-    <script type="module" define:vars={{ pdfUrl: viewer.pdf_url, cmapUrl: "/static/cmaps/", fontUrl: "/static/standard_fonts/", wasmUrl: "/static/wasm/", iccUrl: "/static/iccs/", imageUrl: "/static/css/images/", workerUrl: "/static/js/libs/pdf.worker.mjs" }}>
+    <script type="module" crossorigin="anonymous" src="/pdfjs/build/pdf.mjs"></script>
+    <script type="module" define:vars={{ pdfUrl: viewer.pdf_url, cmapUrl: "/pdfjs/web/cmaps/", fontUrl: "/pdfjs/web/standard_fonts/", wasmUrl: "/pdfjs/web/wasm/", iccUrl: "/pdfjs/web/iccs/", imageUrl: "/pdfjs/web/images/", workerUrl: "/pdfjs/build/pdf.worker.mjs" }}>
       // As the Rust shell: the options are applied on webviewerloaded, which the viewer fires before it reads them.
       window.addEventListener('webviewerloaded', function () {
         const opts = window.PDFViewerApplicationOptions;
@@ -1108,7 +1108,7 @@ const citations = citationBook
         opts.set('defaultUrl', pdfUrl);
       });
     </script>
-    <script type="module" crossorigin="anonymous" src="/static/js/libs/viewer.mjs"></script>
+    <script type="module" crossorigin="anonymous" src="/pdfjs/web/viewer.mjs"></script>
     <script is:inline define:vars={{ pdfUrl: viewer.pdf_url }}>
       // The controls drive pdf.js through its public viewer API; the built-in toolbar stays hidden but in the DOM.
       const app = () => window.PDFViewerApplication;

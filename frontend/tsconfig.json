@@ -8,6 +8,6 @@
     "allowJs": true,
     "types": ["bun", "bun-types/test-globals"]
   },
-  "include": ["src/**/*", "scripts/**/*", "astro.config.mjs"],
+  "include": ["src/**/*", "scripts/**/*", "astro.config.ts"],
   "exclude": ["node_modules", "dist"]
 }
