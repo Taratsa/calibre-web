@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
   galleryHref,
+  parseDecadeParam,
+  parseDecades,
   parseBookCounts,
   parseBookParam,
   parsePhoto,
@@ -27,6 +29,42 @@ describe('galleryHref', () => {
     expect(galleryHref(3)).toBe('/galeri/?page=3');
     expect(galleryHref(1, 12)).toBe('/galeri/?book=12');
     expect(galleryHref(2, 12)).toBe('/galeri/?book=12&page=2');
+  });
+
+  test('keeps the decade filter, including "none", on every page', () => {
+    expect(galleryHref(1, undefined, 1960)).toBe('/galeri/?decade=1960');
+    expect(galleryHref(3, undefined, 1960)).toBe('/galeri/?decade=1960&page=3');
+    expect(galleryHref(1, undefined, 'none')).toBe('/galeri/?decade=none');
+    expect(galleryHref(2, 7, 1980)).toBe('/galeri/?book=7&decade=1980&page=2');
+  });
+});
+
+describe('parseDecadeParam', () => {
+  test('accepts a decade of 1800-2029 and "none"; anything else is no filter', () => {
+    expect(parseDecadeParam('1960')).toBe(1960);
+    expect(parseDecadeParam('1800')).toBe(1800);
+    expect(parseDecadeParam('2020')).toBe(2020);
+    expect(parseDecadeParam('none')).toBe('none');
+    for (const bad of [null, '', '1965', '1790', '2030', '196', '19600', 'abc', '-1960', '0x7a0', '1960 ']) {
+      expect(parseDecadeParam(bad)).toBeUndefined();
+    }
+  });
+});
+
+describe('parseDecades', () => {
+  test('reads the counts and rejects a shape off the contract', () => {
+    expect(parseDecades({ decades: [[1950, 3], [1960, 9]], undated: 4, total: 16 })).toEqual({
+      decades: [[1950, 3], [1960, 9]],
+      undated: 4,
+      total: 16,
+    });
+    expect(parseDecades({ decades: [], undated: 0, total: 0 })?.decades).toEqual([]);
+    expect(parseDecades({ decades: [[1965, 3]], undated: 0, total: 3 })).toBeNull();
+    expect(parseDecades({ decades: [[1960, 0]], undated: 0, total: 0 })).toBeNull();
+    expect(parseDecades({ decades: [[1960]], undated: 0, total: 0 })).toBeNull();
+    expect(parseDecades({ decades: [], undated: -1, total: 0 })).toBeNull();
+    expect(parseDecades({ undated: 0, total: 0 })).toBeNull();
+    expect(parseDecades(null)).toBeNull();
   });
 });
 

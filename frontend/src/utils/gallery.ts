@@ -35,6 +35,7 @@ export function backendUrl(): string {
 }
 
 const isPositiveInt = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+const isNonNegativeInt = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 /** A backend photo record, or null when any field is not what the contract promises. */
 export function parsePhoto(raw: unknown): Photo | null {
@@ -160,9 +161,22 @@ async function getJson<T>(path: string, parse: (raw: unknown) => T | null, timeo
   }
 }
 
+/** A decade filter: the first year of the decade (1960 = 1960-1969), or `none` for books without a trusted year. */
+export type DecadeFilter = number | 'none';
+
+/** `?decade=` as a filter, or undefined when it is absent or not a decade the gallery can have (1800s-2020s). */
+export function parseDecadeParam(value: string | null): DecadeFilter | undefined {
+  if (value === 'none') return 'none';
+  if (!value || !/^(18|19|20)\d0$/.test(value)) return undefined;
+  const decade = Number(value);
+  return decade >= 1800 && decade <= 2020 ? decade : undefined;
+}
+
 export interface GalleryQuery {
   /** Only this book's photographs. */
   book?: number;
+  /** Only photographs of books published in this decade. */
+  decade?: DecadeFilter;
   /** Leave this photo out (the one the visitor is already looking at). */
   exclude?: number;
 }
@@ -170,6 +184,7 @@ export interface GalleryQuery {
 export const fetchGalleryPage = (page: number, query: GalleryQuery = {}, timeoutMs = 5000): Promise<Fetched<GalleryPage>> => {
   const params = new URLSearchParams({ page: String(page) });
   if (query.book) params.set('book', String(query.book));
+  if (query.decade !== undefined) params.set('decade', String(query.decade));
   if (query.exclude) params.set('exclude', String(query.exclude));
   return getJson(`/api/gallery?${params}`, parseGalleryPage, timeoutMs);
 };
@@ -181,10 +196,38 @@ export function parseBookParam(value: string | null): number | undefined {
   return Number.isSafeInteger(id) ? id : undefined;
 }
 
-/** The grid's URL for a page of the whole gallery, or of one book's photographs. */
-export function galleryHref(page: number, book?: number): string {
+/** How many photographs come from books of each decade (`GET /api/gallery/decades`). */
+export interface DecadeCounts {
+  /** `[first year of the decade, photo count]`, oldest first. */
+  decades: [number, number][];
+  /** Photos whose book has no trusted publication year. */
+  undated: number;
+  total: number;
+}
+
+export function parseDecades(raw: unknown): DecadeCounts | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.decades) || !isNonNegativeInt(r.undated) || !isNonNegativeInt(r.total)) return null;
+  const decades: [number, number][] = [];
+  for (const entry of r.decades) {
+    if (!Array.isArray(entry) || entry.length !== 2) return null;
+    const [decade, count] = entry as unknown[];
+    if (!Number.isSafeInteger(decade) || !isPositiveInt(count)) return null;
+    if ((decade as number) % 10 !== 0 || parseDecadeParam(String(decade)) === undefined) return null;
+    decades.push([decade as number, count as number]);
+  }
+  return { decades, undated: r.undated as number, total: r.total as number };
+}
+
+export const fetchDecades = (timeoutMs = 4000): Promise<Fetched<DecadeCounts>> =>
+  getJson('/api/gallery/decades', parseDecades, timeoutMs);
+
+/** The grid's URL for a page of the whole gallery, of one book's photographs, or of one decade's. */
+export function galleryHref(page: number, book?: number, decade?: DecadeFilter): string {
   const params = new URLSearchParams();
   if (book) params.set('book', String(book));
+  if (decade !== undefined) params.set('decade', String(decade));
   if (page > 1) params.set('page', String(page));
   const query = params.toString();
   return query ? `/galeri/?${query}` : '/galeri/';

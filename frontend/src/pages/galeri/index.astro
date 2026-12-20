@@ -3,10 +3,12 @@ import BaseLayout from '~/layouts/BaseLayout.astro';
 import GalleryGrid from '~/components/GalleryGrid.astro';
 import {
   GALLERY_PAGE_SIZE,
+  fetchDecades,
   fetchGalleryPage,
   galleryHref,
   pageWindow,
   parseBookParam,
+  parseDecadeParam,
   parsePageParam,
 } from '~/utils/gallery';
 
@@ -17,17 +19,25 @@ export const prerender = false;
 
 const requested = parsePageParam(Astro.url.searchParams.get('page'));
 const book = parseBookParam(Astro.url.searchParams.get('book'));
-const result = await fetchGalleryPage(requested, { book });
+// One book's gallery has no decade filter: a book came out in one year, so the rail would be a single row.
+const decade = book ? undefined : parseDecadeParam(Astro.url.searchParams.get('decade'));
+// The rail counts the whole gallery. A failure only hides it, the grid is the page.
+const [result, decadeResult] = await Promise.all([
+  fetchGalleryPage(requested, { book, decade }),
+  book ? Promise.resolve(null) : fetchDecades(),
+]);
 if (result.status === 'missing') return new Response(null, { status: 404 });
 if (result.status === 'unavailable') Astro.response.status = 503;
 
-const hrefFor = (target: number) => galleryHref(target, book);
+const hrefFor = (target: number) => galleryHref(target, book, decade);
+const decades = decadeResult?.status === 'ok' ? decadeResult.value : null;
+const decadeLabel = (value: number | 'none') => (value === 'none' ? 'Tanpa tahun terbit pasti' : `${value}–${value + 9}`);
 const gallery = result.status === 'ok' ? result.value : null;
 const total = gallery?.total ?? 0;
 const totalPages = Math.max(1, Math.ceil(total / GALLERY_PAGE_SIZE));
 // A page past the end answers with no items but a correct total: send the visitor to the last real page.
 if (gallery && total > 0 && requested > totalPages) return Astro.redirect(hrefFor(totalPages), 302);
-// A filter that matches nothing is a missing book, not an empty gallery.
+// A filter that matches nothing is a missing book, not an empty gallery. A decade with no photographs is just empty.
 if (gallery && book && total === 0) return new Response(null, { status: 404 });
 
 const page = requested;
@@ -43,11 +53,11 @@ const description =
 ---
 
 <BaseLayout
-  title={`${book && bookTitle ? `Galeri: ${bookTitle}` : 'Galeri foto dan gambar'}${page > 1 ? `, halaman ${page}` : ''}`}
+  title={`${book && bookTitle ? `Galeri: ${bookTitle}` : decade !== undefined ? `Galeri foto dan gambar, buku terbitan ${decade === 'none' ? 'tanpa tahun pasti' : decadeLabel(decade)}` : 'Galeri foto dan gambar'}${page > 1 ? `, halaman ${page}` : ''}`}
   description={description}
-  canonical={galleryHref(1, book)}
+  canonical={galleryHref(1, book, decade)}
   ogType="website"
-  noindex={page > 1 || !gallery || Boolean(book)}
+  noindex={page > 1 || !gallery || Boolean(book) || decade !== undefined}
 >
   <header class="gallery-head">
     <div>
@@ -61,10 +71,47 @@ const description =
     {gallery && <p class="gallery-count"><strong>{numberFormat.format(total)}</strong> gambar</p>}
   </header>
 
+  <div class:list={['gallery-layout', decades && 'has-rail']}>
+  {decades && (
+    <aside class="decade-rail" aria-labelledby="decade-rail-title">
+      <h2 id="decade-rail-title">Dekade terbit buku</h2>
+      <p class="decade-rail__summary">
+        {numberFormat.format(decades.total - decades.undated)} dari {numberFormat.format(decades.total)} gambar berasal
+        dari buku dengan tahun terbit pasti
+      </p>
+      <ul class="decade-rail__list">
+        <li>
+          <a href="/galeri/" aria-current={decade === undefined ? 'page' : undefined}>
+            <span>Semua</span>
+            <span class="decade-rail__count">{numberFormat.format(decades.total)}</span>
+          </a>
+        </li>
+        {decades.decades.map(([from, count]) => (
+          <li>
+            <a href={galleryHref(1, undefined, from)} aria-current={decade === from ? 'page' : undefined}>
+              <span>{decadeLabel(from)}</span>
+              <span class="decade-rail__count">{numberFormat.format(count)}</span>
+            </a>
+          </li>
+        ))}
+        {decades.undated > 0 && (
+          <li>
+            <a href={galleryHref(1, undefined, 'none')} aria-current={decade === 'none' ? 'page' : undefined}>
+              <span>{decadeLabel('none')}</span>
+              <span class="decade-rail__count">{numberFormat.format(decades.undated)}</span>
+            </a>
+          </li>
+        )}
+      </ul>
+    </aside>
+  )}
+  <div class="gallery-main">
   {!gallery ? (
     <p class="gallery-status" role="status">Galeri sedang tidak dapat dihubungi. Coba lagi beberapa saat lagi.</p>
   ) : items.length === 0 ? (
-    <p class="gallery-status" role="status">Belum ada foto atau gambar yang ditemukan di koleksi.</p>
+    <p class="gallery-status" role="status">
+      {decade !== undefined ? <>Tidak ada gambar untuk dekade ini. <a href="/galeri/">Lihat seluruh galeri</a></> : 'Belum ada foto atau gambar yang ditemukan di koleksi.'}
+    </p>
   ) : (
     <>
       <p class="gallery-summary" aria-live="polite">
@@ -111,6 +158,8 @@ const description =
       )}
     </>
   )}
+  </div>
+  </div>
 
   <p class="gallery-note">
     Foto pada halaman PDF dikenali oleh model otomatis, jadi sesekali ada yang terpotong atau keliru; gambar EPUB
@@ -125,6 +174,32 @@ const description =
   .gallery-head .gallery-count { padding: 0.5rem 0; font-size: 0.9rem; white-space: nowrap; }
   .gallery-count strong { color: var(--fg); }
   .gallery-summary { margin: 0 0 1rem; color: var(--muted); font-size: 0.875rem; }
+
+  /* The decade rail sits to the left of the grid (as in the Press Cuttings reference) and follows the page while the
+     grid scrolls; on a narrow screen it becomes a row of chips above the grid. */
+  .gallery-layout { display: block; }
+  .gallery-layout.has-rail { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 1.75rem; align-items: start; }
+  .gallery-main { min-width: 0; }
+  .decade-rail { position: sticky; top: calc(var(--topbar-h) + 1rem); max-height: calc(100vh - var(--topbar-h) - 2rem); overflow-y: auto; padding: 0.9rem; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-2); }
+  .decade-rail h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+  .decade-rail__summary { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.78rem; line-height: 1.4; }
+  .decade-rail__list { margin: 0.7rem 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
+  .decade-rail__list a { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 36px; padding: 0.25rem 0.1rem; border-bottom: 1px solid var(--border-subtle); color: var(--muted-strong); font-size: 0.85rem; text-decoration: none; }
+  .decade-rail__list a:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+  .decade-rail__list a[aria-current="page"] { color: var(--fg); font-weight: 600; }
+  .decade-rail__count { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+  .decade-rail a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  @media (max-width: 900px) {
+    .gallery-layout.has-rail { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+    .decade-rail { position: static; max-height: none; overflow: visible; }
+    .decade-rail__summary { display: none; }
+    .decade-rail__list { display: flex; flex-wrap: nowrap; gap: 0.4rem; margin-top: 0.5rem; padding-bottom: 0.25rem; overflow-x: auto; border-top: 0; scrollbar-width: thin; }
+    .decade-rail__list li { flex: 0 0 auto; }
+    .decade-rail__list a { min-height: 36px; padding: 0.25rem 0.7rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
+    .decade-rail__list a[aria-current="page"] { background: var(--fg); border-color: var(--fg); color: var(--inverse-fg); text-decoration: none; }
+    .decade-rail__list a[aria-current="page"] .decade-rail__count { color: inherit; }
+    .decade-rail__list a { gap: 0.4rem; white-space: nowrap; }
+  }
   .gallery-status { padding: 3rem 0; color: var(--muted); text-align: center; }
 
   .gallery-pager { display: flex; justify-content: center; margin: 2.25rem 0 1rem; }

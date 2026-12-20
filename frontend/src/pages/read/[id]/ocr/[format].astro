@@ -623,14 +623,12 @@ const ocrDescription = document && plainText
      path of the current section; the line underneath is the share of the text already scrolled past. */
   .ocr-progress {
     position: sticky;
-    top: 0;
+    /* The site top bar is sticky at every width, so this bar sits just under it. */
+    top: var(--topbar-h);
     z-index: 10;
     margin: 0 0 1rem;
     background: var(--bg);
     border-bottom: 1px solid var(--border-subtle);
-  }
-  @media (max-width: 1023px) {
-    .ocr-progress { top: var(--topbar-h); }
   }
   .ocr-progress__bar {
     position: relative;
@@ -955,7 +953,7 @@ const ocrDescription = document && plainText
   .ocr-reader__content :global(h6) {
     margin-top: 1.75rem;
     line-height: 1.3;
-    scroll-margin-top: 8rem;
+    scroll-margin-top: calc(var(--topbar-h) + 5rem);
   }
   .ocr-reader__content :global(a) {
     text-decoration: underline;
@@ -1014,9 +1012,9 @@ const ocrDescription = document && plainText
     .ocr-reader__body { grid-template-columns: minmax(0, 74ch) minmax(10rem, 1fr); gap: 1rem; }
     .ocr-reader__body--toc { grid-template-columns: minmax(10rem, 1fr) minmax(0, 74ch) minmax(10rem, 1fr); }
     .ocr-reader__toc-rail,
-    .ocr-reader__appearance { position: sticky; top: 1rem; display: block; max-height: calc(100vh - 2rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+    .ocr-reader__appearance { position: sticky; top: calc(var(--topbar-h) + 3.5rem); display: block; max-height: calc(100vh - var(--topbar-h) - 4.5rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
     .ocr-reader__text { width: 100%; }
-    .ocr-reader__toc ol { max-height: calc(100vh - 4rem); margin: 0; padding: 0; }
+    .ocr-reader__toc ol { max-height: calc(100vh - var(--topbar-h) - 6rem); margin: 0; padding: 0; }
     .ocr-reader__toc li { font-size: 0.875rem; }
     .ocr-reader__toc li a { padding-block: 0.4rem; }
     .ocr-reader__toc-mobile { display: none; }

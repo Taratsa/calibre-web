@@ -376,9 +376,9 @@ Two live search systems (plus the legacy advanced-search form):
   max). The syntax help is shared. Ranking is not merged across the
   two indexes because `weight()` scores are index-local and not comparable
 - **Search UI (shared)**: `components/SearchTabs.astro` ("Katalog" / "Di dalam teks") sits above the form on both pages and
-  carries the current `q` to the other mode, so the same words can be re-run. The sidebar box is ONE input with two
-  submit buttons ("Katalog" = form action `/search/`, also the Enter default; "Di dalam teks" = `formaction="/search/text/"`)
-  plus the "Pencarian lanjutan" link. The catalog results page links "Cari "<q>" di dalam teks"; the empty state says
+  carries the current `q` to the other mode, so the same words can be re-run. The top-bar search box is ONE input with two
+  submit buttons ("Katalog" = form action `/search/`, also the Enter default; "Di dalam teks" = `formaction="/search/text/"`;
+  the second is hidden under 480 px) and the "Pencarian lanjutan" link sits in the "Lainnya" menu. The catalog results page links "Cari "<q>" di dalam teks"; the empty state says
   the catalog only covers titles, authors and categories. The text start page shows example queries, a collapsible
   syntax help (open only before the first search) and the number of searchable books (`searchableBooks()`, one cheap
   query, start page only). Controls are at least 36-44 px high (measured at 390/820/1365); `autofocus` only on an empty
@@ -1040,9 +1040,10 @@ Two live search systems (plus the legacy advanced-search form):
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
   homepage ten), each linking to its name page, with "Semua N →" to the full list. `pages/entitas/[kind]/index.astro` is
   that full list, 100 names a page with `?page=N` (years chronological, the rest by mentions); an unknown kind is a 404.
-  The homepage section links "Lihat semua entitas →" and each column title to its kind page. The sidebar's Koleksi group
-  links `/entitas/` (after Bahasa). The Rak disclosure is CLOSED by default and opens only on a `/shelf/` page, so it cannot
-  hide the page the reader is on. `/entitas/` and the six kind pages are indexable and in the sitemap; the individual name
+  The homepage section links "Lihat semua entitas →" and each column title to its kind page. The top bar's Koleksi menu
+  links `/entitas/` (after Bahasa). The Rak, Koleksi and Lainnya menus are `<details name="topnav-menu">` (opening one closes
+  the others; Escape or a click elsewhere closes it) and a menu is marked when the page being read belongs to it.
+  `/entitas/` and the six kind pages are indexable and in the sitemap; the individual name
   pages stay `noindex,follow` (see below).
 - **Related names and decades (2026-12-18)**: `entity-index.ts` also exports `buildEntityRelated(entities, pages)`,
   which `seed.ts` writes to `src/data/entity-related.json` (`<category>/<slug>` -> up to 8
@@ -1648,6 +1649,22 @@ Two live search systems (plus the legacy advanced-search form):
   book first), `GET /api/gallery/<id>` and `GET /api/gallery/<id>/image[?size=sm]` (WebP; `sm` is a 480 px thumbnail
   cached in `CACHE_DIRECTORY/gallery`). Astro: `/galeri/` (grid, `?page=N`), `/galeri/<id>/` (detail with a link to
   `/read/<book>/pdf#page=<n>`) and `/galeri/<id>/image` (proxy). No Caddy change is needed (Astro is the default route).
+- **Top navigation (2026-12-20)**: the left sidebar is gone. `BaseLayout.astro` renders ONE sticky `.topbar` (brand, the
+  four primary links Beranda / Semua buku / Populer / Galeri, the Koleksi / Rak / Lainnya dropdowns, the search box, the
+  admin link and the theme toggle), `--topbar-h` is 3.5rem at every width and `scroll-padding-top` and the OCR reader's
+  sticky offsets use it. Under 1100 px the links and the search move into a panel that the `#nav-open` checkbox opens
+  (still no script needed to open it; the menu button is a `<label>`); the scrim sits at z-index 29, UNDER the top bar,
+  or it would cover the panel's links. Counts that the sidebar showed on "Semua buku" are not shown there any more.
+  Measured at 1365, 820 and 390 px on a local build: no horizontal overflow, the bar is 56 px tall, a dropdown opens
+  and closes with a click, Escape and an outside click, and a menu link closes the mobile panel. Not checked: a screen
+  reader, a screenshot by eye (none was available).
+- **Gallery decade rail (2026-12-20)**: `/galeri/` shows "Dekade terbit buku" to the left of the grid (sticky under the
+  top bar; one scrolling row of chips under 900 px). It filters by `?decade=1960` (the decade a book came out in, the
+  catalogue's reliable year as in `reliablePubdate`) or `?decade=none` (no trusted year). The counts come from
+  `GET /api/gallery/decades` and cover the whole gallery; `GET /api/gallery?decade=` filters and ignores a value that is
+  not a decade. Filtered views are `noindex,follow` with a canonical to themselves, are not in the sitemap and are not
+  shown on a single book's gallery. The same SQL rule lives in `gallery.rs` `reliable_year!`; keep it with `pubdate.ts`.
+  Reference: https://huggingface.co/spaces/davanstrien/press-cuttings (its "Filter by decade" aside).
 - **Gallery SEO**: every public photo page is indexable and included in the image sitemaps regardless of dimensions,
   aspect ratio or detector confidence. Guest visibility rules still apply.
   - **Sitemaps**: `/sitemap.xml` becomes an index that lists the catalogue's `/sitemaps/<n>.xml` plus

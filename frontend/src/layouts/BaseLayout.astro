@@ -16,7 +16,7 @@ export interface Props {
   ogType?: 'website' | 'book' | 'profile' | 'article';
   /** og:locale; defaults to the site language. */
   locale?: string;
-  /** Full-width page without the sidebar and top bar (the page brings its own chrome). */
+  /** Full-width page without the top bar (the page brings its own chrome). */
   bare?: boolean;
 }
 
@@ -39,15 +39,16 @@ const ogTitle = title;
 const ogDescription = description ?? defaultDescription;
 const ogImageUrl = ogImage ?? `${siteUrl}/og/home.png`;
 
-// Sidebar navigation. Counts come from the same build-time data the pages use.
+// Top navigation. Counts come from the same build-time data the pages use.
 const currentPath = cleanPath(Astro.url.pathname);
 const isActive = (href: string) => (href === '/' ? currentPath === '/' : currentPath.startsWith(href));
 const formatCount = new Intl.NumberFormat('id-ID');
 interface NavLink { href: string; label: string; count?: number }
 const primaryNav: NavLink[] = [
   { href: '/', label: 'Beranda' },
-  { href: '/page/', label: 'Semua buku', count: getAllBooks().length },
+  { href: '/page/', label: 'Semua buku' },
   { href: '/populer/', label: 'Populer' },
+  { href: '/galeri/', label: 'Galeri' },
 ];
 const collectionNav: NavLink[] = [
   { href: '/author/', label: 'Penulis', count: getAllAuthors().length },
@@ -64,11 +65,13 @@ const shelfNav: NavLink[] = getShelves().map((shelf) => ({
 }));
 const moreNav: NavLink[] = [
   { href: '/kliping/', label: 'Kliping', count: clippings.length },
-  { href: '/galeri/', label: 'Galeri' },
   { href: '/video/', label: 'Video', count: videos.length },
   { href: '/data/', label: 'Data' },
+  { href: '/search/?advanced=1', label: 'Pencarian lanjutan' },
   { href: '/about/', label: 'Tentang Kami' },
 ];
+// A dropdown is marked when the page being read belongs to it, like the sidebar marked its current link.
+const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.href.split('?')[0]));
 ---
 
 <!DOCTYPE html>
@@ -253,88 +256,78 @@ const moreNav: NavLink[] = [
         <label for="nav-open" class="menu-btn" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </label>
-      </header>
-      )}
-
-      {!bare && (
-      <aside class="sidebar" id="sidebar" aria-label="Navigasi">
-        <a href="/" class="brand" aria-label="Beranda Pustaka Taratsa">
-          <img class="logo-light" src="/logo-taratsa.webp" alt="" width="28" height="28" loading="eager" style="height:28px;width:auto;" />
-          <img class="logo-dark" src="/logo-taratsa-white.webp" alt="" width="28" height="28" loading="eager" style="height:28px;width:auto;" />
-          <span>Pustaka Taratsa</span>
-        </a>
-        <form action="/search/" method="GET" role="search" aria-label="Formulir pencarian" class="side-search">
-          <input type="search" name="q" placeholder="Cari buku, penulis, isi buku…" aria-label="Kata kunci pencarian" autocomplete="off" />
-          <div class="side-search__modes">
-            <button type="submit" class="side-search__mode side-search__mode--main">Katalog</button>
-            <button type="submit" class="side-search__mode" formaction="/search/text/" title="Cari kata di dalam isi buku">Di dalam teks</button>
-          </div>
-          <a class="side-search__advanced" href="/search/?advanced=1">Pencarian lanjutan</a>
-        </form>
-        <nav class="side-section" aria-label="Navigasi utama">
-          {primaryNav.map((link) => (
-            <a class="side-link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
-              <span>{link.label}</span>
-              {link.count !== undefined && <span class="side-link__count">{formatCount.format(link.count)}</span>}
-            </a>
-          ))}
-        </nav>
-        <nav class="side-section" aria-labelledby="side-koleksi">
-          <p class="side-label" id="side-koleksi">Koleksi</p>
-          {collectionNav.map((link) => (
-            <a class="side-link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
-              <span>{link.label}</span>
-              {link.count !== undefined && <span class="side-link__count">{formatCount.format(link.count)}</span>}
-            </a>
-          ))}
-        </nav>
-        {shelfNav.length > 0 && (
-          <nav class="side-section" aria-labelledby="side-rak">
-            <details open={isActive('/shelf/')}>
-              <summary class="side-label" id="side-rak">Rak</summary>
-              <a class="side-link" href="/shelf/">Semua rak</a>
-              {shelfNav.map((link) => (
-                <a class="side-link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
-                  <span class="side-link__text">{link.label}</span>
-                  <span class="side-link__count">{formatCount.format(link.count ?? 0)}</span>
-                </a>
-              ))}
+        <div class="topnav" id="topnav">
+          <nav class="topnav__links" aria-label="Navigasi utama">
+            {primaryNav.map((link) => (
+              <a class="topnav__link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>{link.label}</a>
+            ))}
+            <details class="topnav__menu" name="topnav-menu" data-active={groupActive(collectionNav) || undefined}>
+              <summary class="topnav__link">Koleksi</summary>
+              <div class="topnav__panel">
+                {collectionNav.map((link) => (
+                  <a class="topnav__item" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
+                    <span>{link.label}</span>
+                    {link.count !== undefined && <span class="topnav__count">{formatCount.format(link.count)}</span>}
+                  </a>
+                ))}
+              </div>
+            </details>
+            {shelfNav.length > 0 && (
+              <details class="topnav__menu" name="topnav-menu" data-active={isActive('/shelf/') || undefined}>
+                <summary class="topnav__link">Rak</summary>
+                <div class="topnav__panel">
+                  <a class="topnav__item" href="/shelf/" aria-current={currentPath === '/shelf/' ? 'page' : undefined}><span>Semua rak</span></a>
+                  {shelfNav.map((link) => (
+                    <a class="topnav__item" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
+                      <span class="topnav__text">{link.label}</span>
+                      <span class="topnav__count">{formatCount.format(link.count ?? 0)}</span>
+                    </a>
+                  ))}
+                </div>
+              </details>
+            )}
+            <details class="topnav__menu" name="topnav-menu" data-active={groupActive(moreNav) || undefined}>
+              <summary class="topnav__link">Lainnya</summary>
+              <div class="topnav__panel">
+                {moreNav.map((link) => (
+                  <a class="topnav__item" href={link.href} aria-current={isActive(link.href.split('?')[0]) && !link.href.includes('?') ? 'page' : undefined}>
+                    <span>{link.label}</span>
+                    {link.count !== undefined && <span class="topnav__count">{formatCount.format(link.count)}</span>}
+                  </a>
+                ))}
+              </div>
             </details>
           </nav>
-        )}
-        <nav class="side-section" aria-labelledby="side-lainnya">
-          <p class="side-label" id="side-lainnya">Lainnya</p>
-          {moreNav.map((link) => (
-            <a class="side-link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
-              <span>{link.label}</span>
-              {link.count !== undefined && <span class="side-link__count">{formatCount.format(link.count)}</span>}
-            </a>
-          ))}
-        </nav>
-        <div class="side-foot">
-          <a href="/admin" class="side-foot__admin" rel="nofollow" hidden>Masuk admin</a>
-          <script is:inline>
-            // The page is cached for everyone and its HTML is the same for all visitors, so the link starts hidden and
-            // is revealed here. `pustaka_staff` is a readable marker set at login and proves nothing; `/api/whoami`
-            // checks the real session, and only then does the link appear. Anonymous readers make no extra request.
-            if (/(?:^|; )pustaka_staff=1/.test(document.cookie)) {
-              fetch('/api/whoami', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-                .then(function (r) { return r.ok ? r.json() : null; })
-                .then(function (who) {
-                  if (who && (who.admin || who.edit)) {
-                    var link = document.querySelector('.side-foot__admin');
-                    if (link) link.hidden = false;
-                  }
-                })
-                .catch(function () {});
-            }
-          </script>
-          <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Ganti mode terang/gelap" title="Ganti mode terang/gelap">
-            <svg class="icon-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            <svg class="icon-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/></svg>
-          </button>
+          <form action="/search/" method="GET" role="search" aria-label="Formulir pencarian" class="topnav__search">
+            <input type="search" name="q" placeholder="Cari buku, penulis, isi buku…" aria-label="Kata kunci pencarian" autocomplete="off" />
+            <button type="submit" class="topnav__mode topnav__mode--main">Katalog</button>
+            <button type="submit" class="topnav__mode" formaction="/search/text/" title="Cari kata di dalam isi buku">Di dalam teks</button>
+          </form>
+          <div class="topnav__tools">
+            <a href="/admin" class="topnav__admin" rel="nofollow" hidden>Masuk admin</a>
+            <script is:inline>
+              // The page is cached for everyone and its HTML is the same for all visitors, so the link starts hidden and
+              // is revealed here. `pustaka_staff` is a readable marker set at login and proves nothing; `/api/whoami`
+              // checks the real session, and only then does the link appear. Anonymous readers make no extra request.
+              if (/(?:^|; )pustaka_staff=1/.test(document.cookie)) {
+                fetch('/api/whoami', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+                  .then(function (r) { return r.ok ? r.json() : null; })
+                  .then(function (who) {
+                    if (who && (who.admin || who.edit)) {
+                      var link = document.querySelector('.topnav__admin');
+                      if (link) link.hidden = false;
+                    }
+                  })
+                  .catch(function () {});
+              }
+            </script>
+            <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Ganti mode terang/gelap" title="Ganti mode terang/gelap">
+              <svg class="icon-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+              <svg class="icon-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/></svg>
+            </button>
+          </div>
         </div>
-      </aside>
+      </header>
       )}
       {!bare && <label for="nav-open" class="scrim" aria-hidden="true"></label>}
 
@@ -375,16 +368,27 @@ const moreNav: NavLink[] = [
         systemDark.addEventListener('change', sync);
         sync();
       }
-      // Close the mobile drawer after following a link or pressing Escape.
+      // Close the mobile menu after following a link or pressing Escape, and a dropdown when the visitor clicks
+      // elsewhere or presses Escape (focus then returns to its button).
       const navOpen = document.getElementById('nav-open') as HTMLInputElement | null;
+      const menus = Array.from(document.querySelectorAll<HTMLDetailsElement>('.topnav__menu'));
       if (navOpen) {
-        document.getElementById('sidebar')?.addEventListener('click', (event) => {
+        document.getElementById('topnav')?.addEventListener('click', (event) => {
           if ((event.target as HTMLElement).closest('a')) navOpen.checked = false;
         });
-        document.addEventListener('keydown', (event) => {
-          if (event.key === 'Escape') navOpen.checked = false;
-        });
       }
+      document.addEventListener('click', (event) => {
+        for (const menu of menus) if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        if (navOpen) navOpen.checked = false;
+        for (const menu of menus) {
+          if (!menu.open) continue;
+          menu.open = false;
+          menu.querySelector('summary')?.focus();
+        }
+      });
     </script>
     <script>
       import '../scripts/webmcp';
