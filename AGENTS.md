@@ -1661,10 +1661,11 @@ Two live search systems (plus the legacy advanced-search form):
     `no-store`. `/galeri/<id>/image[?size=sm]` carries `ETag: "g<id>[-sm]"` and the backend answers a conditional request
     with 304 AFTER checking that the photo is still visible (so a hidden book is a 404, not a 304); the proxy forwards
     both. `Cloudflare-CDN-Cache-Control` is no longer `no-store` there, so Cloudflare may hold a page for two minutes.
-  - **Text**: `photoDescription` adds the book's authors (up to three, then "dkk.") and a trusted year to the meta
-    description, the page shows a "Karya" row, and the JSON-LD gets `creditText`, `encodingFormat` and the book's
-    `author`/`datePublished`. A book page links to its own gallery (`Galeri (N gambar)`) from the backend's per-book
-    counts, hidden when the backend does not answer.
+  - **Text**: `photoDescription` adds the book's trusted publication year (`reliablePubdate`) to the meta description,
+    the page shows a "Terbit" row, and the JSON-LD gets `encodingFormat` and the book's `datePublished`. The book's
+    authors and publisher are NOT named: who wrote a book is not who made its pictures (decided 2026-12-20). A book
+    page links to its own gallery (`Galeri (N gambar)`) from the backend's per-book counts, hidden when the backend
+    does not answer.
 
 - **EPUB images (2026-12-20)**: `gallery.db` is schema version 2 (`PRAGMA user_version`; `gallery::migrate` upgrades a
   first-release file in one transaction and KEEPS photo ids, which are public URLs): `scans` is keyed `(book, format)` and

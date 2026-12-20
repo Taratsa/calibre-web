@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  bookCredit,
   galleryHref,
   parseBookCounts,
   parseBookParam,
@@ -50,39 +49,20 @@ describe('parsePhoto', () => {
   });
 });
 
-describe('bookCredit', () => {
-  const none = { authors: [], year: null, publisher: null };
-
-  test('names up to three authors, then "dkk.", with the year', () => {
-    expect(bookCredit({ ...none, authors: ['Tan Malaka'], year: '1948' })).toBe('karya Tan Malaka (1948)');
-    expect(bookCredit({ ...none, authors: ['A', 'B'] })).toBe('karya A dan B');
-    expect(bookCredit({ ...none, authors: ['A', 'B', 'C'], year: '1950' })).toBe('karya A, B dan C (1950)');
-    expect(bookCredit({ ...none, authors: ['A', 'B', 'C', 'D'] })).toBe('karya A, B dan C dkk.');
-  });
-
-  test('falls back to the year alone, or to nothing, and ignores blank names', () => {
-    expect(bookCredit({ ...none, year: '1965' })).toBe('terbit 1965');
-    expect(bookCredit(none)).toBe('');
-    expect(bookCredit({ ...none, authors: ['  ', ''] })).toBe('');
-  });
-});
-
 describe('photoDescription', () => {
-  const context = { authors: ['Tan Malaka'], year: '1948', publisher: null };
-
-  test('says where the photo is and whose book it is, without an author caption', () => {
-    expect(photoDescription({ ...pdf, format: 'pdf', alt: '' }, context)).toBe(
-      'Foto dari halaman 12 buku “Majalah Tempo” karya Tan Malaka (1948) di koleksi Pustaka Taratsa, ukuran 900×600 piksel.',
+  test('says where the photo is and when the book came out, without naming its author', () => {
+    expect(photoDescription({ ...pdf, format: 'pdf', alt: '' }, '1948')).toBe(
+      'Foto dari halaman 12 buku “Majalah Tempo” terbit 1948 di koleksi Pustaka Taratsa, ukuran 900×600 piksel.',
     );
   });
 
   test('leads with the author caption when there is one and drops the size', () => {
-    const text = photoDescription({ ...pdf, format: 'epub', page: 4, alt: 'Peta Jawa' }, context);
-    expect(text).toBe('Peta Jawa (gambar ke-4 buku “Majalah Tempo” karya Tan Malaka (1948), Pustaka Taratsa).');
+    const text = photoDescription({ ...pdf, format: 'epub', page: 4, alt: 'Peta Jawa' }, '1948');
+    expect(text).toBe('Peta Jawa (gambar ke-4 buku “Majalah Tempo” terbit 1948, Pustaka Taratsa).');
   });
 
-  test('is still a sentence for a book the catalogue does not know', () => {
-    expect(photoDescription({ ...pdf, format: 'pdf', alt: '' }, { authors: [], year: null, publisher: null })).toBe(
+  test('is still a sentence for a book without a trusted year', () => {
+    expect(photoDescription({ ...pdf, format: 'pdf', alt: '' }, null)).toBe(
       'Foto dari halaman 12 buku “Majalah Tempo” di koleksi Pustaka Taratsa, ukuran 900×600 piksel.',
     );
   });

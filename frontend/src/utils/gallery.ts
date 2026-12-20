@@ -88,31 +88,16 @@ export function photoAlt(photo: Pick<Photo, 'format' | 'page' | 'title' | 'alt'>
     : `Foto dari halaman ${photo.page} buku ${title}`;
 }
 
-/** What the catalogue says about a photo's book; every field is optional text for the credit line. */
-export interface BookContext {
-  authors: string[];
-  /** A trusted four-digit year (`reliablePubdate`), or null. */
-  year: string | null;
-  publisher: string | null;
-}
-
-/** "karya A, B dan C (1998)": up to three names, then "dkk."; just the year when no author is known; else "". */
-export function bookCredit(context: BookContext): string {
-  const names = context.authors.map(normalizeText).filter(Boolean);
-  const year = context.year ? ` (${context.year})` : '';
-  if (names.length === 0) return context.year ? `terbit ${context.year}` : '';
-  const shown = names.slice(0, 3);
-  const list = shown.length > 1 ? `${shown.slice(0, -1).join(', ')} dan ${shown[shown.length - 1]}` : shown[0];
-  return `karya ${list}${names.length > 3 ? ' dkk.' : ''}${year}`;
-}
-
-/** The meta description of a photo's page: where it sits, whose book it is and, when known, the author's own caption. */
+/**
+ * The meta description of a photo's page: where it sits, which book and when it came out (`year`: a trusted four-digit
+ * year from `reliablePubdate`, or null) and, when known, the author's own caption. The book's author is not named: who
+ * wrote the book is not who made the picture.
+ */
 export function photoDescription(
   photo: Pick<Photo, 'format' | 'page' | 'title' | 'alt' | 'width' | 'height'>,
-  context: BookContext,
+  year: string | null,
 ): string {
-  const credit = bookCredit(context);
-  const book = `buku “${normalizeText(photo.title)}”${credit ? ` ${credit}` : ''}`;
+  const book = `buku “${normalizeText(photo.title)}”${year ? ` terbit ${year}` : ''}`;
   const own = clipText(photo.alt, 150);
   if (own) return `${own} (${photoPlace(photo)} ${book}, Pustaka Taratsa).`;
   const what = photo.format === 'epub' ? `Gambar ke-${photo.page}` : `Foto dari halaman ${photo.page}`;
