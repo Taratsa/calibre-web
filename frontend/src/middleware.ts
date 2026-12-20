@@ -1,6 +1,19 @@
 import { defineMiddleware } from 'astro:middleware';
+import { createHash } from 'node:crypto';
 
 const HTML_CACHE_CONTROL = 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400, stale-if-error=604800';
+// The gallery follows the scan and can be switched off, so unlike the catalogue it gets no stale window: a copy older
+// than two minutes is revalidated, and the ETag makes that a 304 when nothing changed.
+const GALLERY_CACHE_CONTROL = 'public, max-age=0, s-maxage=120, must-revalidate';
+
+/** True when an `If-None-Match` header names `etag` (weak or strong, a list, or `*`). */
+function etagMatches(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  return header.split(',').some((part) => {
+    const value = part.trim();
+    return value === '*' || value.replace(/^W\//, '') === etag;
+  });
+}
 // Keep homepage discovery in sync with BaseLayout.astro.
 const HOME_LINK_HEADER = [
   '</.well-known/api-catalog>; rel="api-catalog"',
@@ -41,12 +54,27 @@ export const onRequest = defineMiddleware(async (context, next) => {
     response.headers.set('Cache-Control', 'private, no-store');
     response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
   } else if (context.url.pathname === '/galeri' || context.url.pathname.startsWith('/galeri/')) {
-    // The gallery follows the scan and can be switched off: pages are never stored. The photo bytes under
-    // /galeri/<id>/image keep the immutable Cache-Control their route sets (an id's image never changes).
-    if (!context.url.pathname.endsWith('/image')) {
-      response.headers.set('Cache-Control', 'no-store');
-      response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+    // The photo bytes under /galeri/<id>/image keep the Cache-Control and ETag their route sets (an id's image never
+    // changes). A gallery page that rendered (200) is cached briefly and revalidated by a hash of its body; anything
+    // else (a 404, a 503 while the backend is down, a redirect) is never stored.
+    if (context.url.pathname.endsWith('/image')) return response;
+    if (context.request.method === 'GET' && response.status === 200 && contentType.includes('text/html')) {
+      const body = await response.text();
+      const etag = `"${createHash('sha1').update(body).digest('base64url')}"`;
+      const headers = new Headers(response.headers);
+      headers.set('ETag', etag);
+      headers.set('Cache-Control', GALLERY_CACHE_CONTROL);
+      headers.delete('Cloudflare-CDN-Cache-Control');
+      if (etagMatches(context.request.headers.get('if-none-match'), etag)) {
+        headers.delete('Content-Length');
+        headers.delete('Content-Type');
+        return new Response(null, { status: 304, headers });
+      }
+      headers.delete('Content-Length');
+      return new Response(body, { status: 200, headers });
     }
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
   } else if (context.url.pathname === '/torrent/') {
     // The page sets its own short cache: its magnet changes with every build, so the day-long stale window is wrong.
   } else if (context.request.method === 'GET' && response.status === 200 && contentType.includes('text/html')) {

@@ -21,6 +21,12 @@ export interface Photo {
   format: PhotoFormat;
   /** The EPUB author's own alt text or figure caption; always "" for a PDF. Untrusted text: never `set:html`. */
   alt: string;
+  /**
+   * Worth a search result of its own (the backend's `indexable!` rule: at least 160,000 pixels, short side 200, at most
+   * 5:1, detector score 0.8 or none). A page for any other photo is `noindex` and out of the sitemap. A backend that
+   * does not send the field is read as indexable, so a rollback cannot silently noindex the whole gallery.
+   */
+  indexable: boolean;
 }
 
 export interface GalleryPage {
@@ -56,6 +62,7 @@ export function parsePhoto(raw: unknown): Photo | null {
     score: r.score === null ? null : Math.min(1, Math.max(0, r.score as number)),
     format: r.format === 'epub' ? 'epub' : 'pdf',
     alt: normalizeText((r.alt as string | undefined) ?? ''),
+    indexable: r.indexable !== false,
   };
 }
 
@@ -86,6 +93,37 @@ export function photoAlt(photo: Pick<Photo, 'format' | 'page' | 'title' | 'alt'>
   return photo.format === 'epub'
     ? `Gambar ke-${photo.page} dari buku ${title}`
     : `Foto dari halaman ${photo.page} buku ${title}`;
+}
+
+/** What the catalogue says about a photo's book; every field is optional text for the credit line. */
+export interface BookContext {
+  authors: string[];
+  /** A trusted four-digit year (`reliablePubdate`), or null. */
+  year: string | null;
+  publisher: string | null;
+}
+
+/** "karya A, B dan C (1998)": up to three names, then "dkk."; just the year when no author is known; else "". */
+export function bookCredit(context: BookContext): string {
+  const names = context.authors.map(normalizeText).filter(Boolean);
+  const year = context.year ? ` (${context.year})` : '';
+  if (names.length === 0) return context.year ? `terbit ${context.year}` : '';
+  const shown = names.slice(0, 3);
+  const list = shown.length > 1 ? `${shown.slice(0, -1).join(', ')} dan ${shown[shown.length - 1]}` : shown[0];
+  return `karya ${list}${names.length > 3 ? ' dkk.' : ''}${year}`;
+}
+
+/** The meta description of a photo's page: where it sits, whose book it is and, when known, the author's own caption. */
+export function photoDescription(
+  photo: Pick<Photo, 'format' | 'page' | 'title' | 'alt' | 'width' | 'height'>,
+  context: BookContext,
+): string {
+  const credit = bookCredit(context);
+  const book = `buku “${normalizeText(photo.title)}”${credit ? ` ${credit}` : ''}`;
+  const own = clipText(photo.alt, 150);
+  if (own) return `${own} (${photoPlace(photo)} ${book}, Pustaka Taratsa).`;
+  const what = photo.format === 'epub' ? `Gambar ke-${photo.page}` : `Foto dari halaman ${photo.page}`;
+  return `${what} ${book} di koleksi Pustaka Taratsa, ukuran ${photo.width}×${photo.height} piksel.`;
 }
 
 export function parseGalleryPage(raw: unknown): GalleryPage | null {
@@ -173,6 +211,70 @@ export function galleryHref(page: number, book?: number): string {
   const query = params.toString();
   return query ? `/galeri/?${query}` : '/galeri/';
 }
+
+/** One photo of the sitemap listing (`GET /api/gallery/sitemap`): no image bytes, only what an entry needs. */
+export interface SitemapPhoto {
+  id: number;
+  book: number;
+  page: number;
+  format: PhotoFormat;
+  width: number;
+  height: number;
+  alt: string;
+  title: string;
+}
+
+export interface SitemapPage {
+  total: number;
+  pageSize: number;
+  items: SitemapPhoto[];
+}
+
+export function parseSitemapPage(raw: unknown): SitemapPage | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (!Number.isSafeInteger(r.total) || !isPositiveInt(r.page_size) || !Array.isArray(r.items)) return null;
+  const items: SitemapPhoto[] = [];
+  for (const entry of r.items) {
+    if (typeof entry !== 'object' || entry === null) return null;
+    const e = entry as Record<string, unknown>;
+    if (!isPositiveInt(e.id) || !isPositiveInt(e.book) || !isPositiveInt(e.page)) return null;
+    if (!isPositiveInt(e.width) || !isPositiveInt(e.height)) return null;
+    if (e.format !== 'pdf' && e.format !== 'epub') return null;
+    if (typeof e.alt !== 'string' || typeof e.title !== 'string') return null;
+    items.push({
+      id: e.id, book: e.book, page: e.page, format: e.format, width: e.width, height: e.height,
+      alt: normalizeText(e.alt), title: normalizeText(e.title) || `Buku #${e.book}`,
+    });
+  }
+  return { total: r.total as number, pageSize: r.page_size, items };
+}
+
+export const fetchSitemapPage = (page: number, timeoutMs = 30000): Promise<Fetched<SitemapPage>> =>
+  getJson(`/api/gallery/sitemap?page=${page}`, parseSitemapPage, timeoutMs);
+
+/** Every visible book with a photograph and how many it has, plus how many photos the sitemap will list. */
+export interface BookCounts {
+  /** book id -> number of photos, all of them (the book's own gallery shows the weak ones too). */
+  counts: Map<number, number>;
+  indexable: number;
+  sitemapPageSize: number;
+}
+
+export function parseBookCounts(raw: unknown): BookCounts | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.books) || !Number.isSafeInteger(r.indexable) || !isPositiveInt(r.sitemap_page_size)) return null;
+  const counts = new Map<number, number>();
+  for (const pair of r.books) {
+    if (!Array.isArray(pair) || !isPositiveInt(pair[0]) || !isPositiveInt(pair[1])) return null;
+    counts.set(pair[0], pair[1]);
+  }
+  return { counts, indexable: r.indexable as number, sitemapPageSize: r.sitemap_page_size };
+}
+
+export const fetchBookCounts = (timeoutMs = 5000): Promise<Fetched<BookCounts>> =>
+  getJson('/api/gallery/books', parseBookCounts, timeoutMs);
 
 export const fetchPhoto = (id: number, timeoutMs = 5000): Promise<Fetched<Photo>> =>
   getJson(`/api/gallery/${id}`, parsePhoto, timeoutMs);

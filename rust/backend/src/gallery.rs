@@ -10,7 +10,7 @@ use crate::AppState;
 use crate::jobs::{Ctx, Job};
 use axum::Router;
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -301,6 +301,8 @@ pub async fn scan_handler(
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/gallery", get(list))
+        .route("/api/gallery/sitemap", get(sitemap))
+        .route("/api/gallery/books", get(books))
         .route("/api/gallery/{id}", get(one))
         .route("/api/gallery/{id}/image", get(image))
 }
@@ -384,12 +386,26 @@ fn photo_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
         "score": row.get::<_, Option<f64>>(6)?,
         "format": row.get::<_, String>(7)?,
         "alt": row.get::<_, String>(8)?,
+        "indexable": row.get::<_, bool>(9)?,
     }))
 }
 
-const SELECT: &str =
-    "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt
-    FROM main.photos p JOIN calibre.books b ON b.id = p.book";
+/// A photo worth a search result of its own: big enough to be a picture (not an ornament or a sliver), not an
+/// uncertain detection, and not a strip. The rest stay reachable from the grid and the book but are `noindex` and out
+/// of the sitemap, because hundreds of near-identical thin pages dilute the ones that matter. Keep the three
+/// thresholds in step with `frontend/src/utils/gallery.ts` (`photoText`) and AGENTS.md.
+macro_rules! indexable {
+    () => {
+        "(p.width * p.height >= 160000 AND min(p.width, p.height) >= 200 \
+         AND max(p.width, p.height) <= 5 * min(p.width, p.height) AND (p.score IS NULL OR p.score >= 0.8))"
+    };
+}
+
+const SELECT: &str = concat!(
+    "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt, ",
+    indexable!(),
+    " FROM main.photos p JOIN calibre.books b ON b.id = p.book"
+);
 
 fn json_ok(value: serde_json::Value) -> Response {
     let mut response = (StatusCode::OK, value.to_string()).into_response();
@@ -470,6 +486,97 @@ async fn list(
     }
 }
 
+/// Photos of a sitemap page: a few MB of JSON and XML per request, and far under Google's 50,000-URL cap.
+const SITEMAP_PAGE: i64 = 10_000;
+
+/// `GET /api/gallery/sitemap?page=N`: the photos worth indexing (see `indexable!`), oldest id first so a page never
+/// changes once full, as `{total, items: [{id, book, page, format, width, height, alt, title}]}` with no image bytes.
+async fn sitemap(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (settings, filter, values) = match guest(&state).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let page = query
+        .get("page")
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|page| *page >= 1)
+        .unwrap_or(1);
+    let app_db = state.app_db.clone();
+    let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
+        let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
+            return Ok(json!({"total": 0, "items": []}));
+        };
+        let from = concat!(" FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE ", indexable!());
+        let total: i64 = conn.query_row(
+            &format!("SELECT count(*){from}{filter}"),
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )?;
+        let mut params = values;
+        params.push(SITEMAP_PAGE.into());
+        params.push(((page - 1).saturating_mul(SITEMAP_PAGE)).into());
+        let mut statement = conn.prepare(&format!(
+            "SELECT p.id, p.book, p.page, p.format, p.width, p.height, p.alt, b.title{from}{filter} ORDER BY p.id LIMIT ? OFFSET ?"
+        ))?;
+        let items = statement
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?, "book": row.get::<_, i64>(1)?, "page": row.get::<_, i64>(2)?,
+                    "format": row.get::<_, String>(3)?, "width": row.get::<_, i64>(4)?,
+                    "height": row.get::<_, i64>(5)?, "alt": row.get::<_, String>(6)?,
+                    "title": row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"total": total, "page_size": SITEMAP_PAGE, "items": items}))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => json_ok(value),
+        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+
+/// `GET /api/gallery/books`: `{books: [[book id, photo count], ...]}` for every visible book with a photo, so the book
+/// page can link to its own gallery without a request per page view. A few thousand pairs; cached for a minute.
+async fn books(State(state): State<Arc<AppState>>) -> Response {
+    let (settings, filter, values) = match guest(&state).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let app_db = state.app_db.clone();
+    let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
+        let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
+            return Ok(json!({"books": [], "indexable": 0, "sitemap_page_size": SITEMAP_PAGE}));
+        };
+        let indexable: i64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE {}{filter}",
+                indexable!()
+            ),
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )?;
+        let mut statement = conn.prepare(&format!(
+            "SELECT p.book, count(*) FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE 1 = 1{filter} GROUP BY p.book ORDER BY p.book"
+        ))?;
+        let books = statement
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok(json!([row.get::<_, i64>(0)?, row.get::<_, i64>(1)?]))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"books": books, "indexable": indexable, "sitemap_page_size": SITEMAP_PAGE}))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => json_ok(value),
+        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+
 async fn one(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Response {
     let (settings, filter, values) = match guest(&state).await {
         Ok(value) => value,
@@ -502,12 +609,17 @@ async fn image(
     State(state): State<Arc<AppState>>,
     UrlPath(id): UrlPath<i64>,
     Query(query): Query<HashMap<String, String>>,
+    request_headers: HeaderMap,
 ) -> Response {
     let (settings, filter, values) = match guest(&state).await {
         Ok(value) => value,
         Err(response) => return response,
     };
     let small = query.get("size").is_some_and(|size| size == "sm");
+    // A row never changes for an id, so the id and the size name the bytes. The validator only saves the transfer: the
+    // photo is still looked up (without its blob) so a book hidden since the first fetch answers 404, not 304.
+    let etag = format!("\"g{id}{}\"", if small { "-sm" } else { "" });
+    let unchanged = crate::cover::conditional_not_modified(&request_headers, &etag, None).is_some();
     let app_db = state.app_db.clone();
     let cache = state.cache_directory.join("gallery");
     let result = tokio::task::spawn_blocking(move || -> Result<Option<Vec<u8>>, String> {
@@ -516,10 +628,12 @@ async fn image(
         };
         let mut params: Vec<rusqlite::types::Value> = vec![id.into()];
         params.extend(values);
+        // An empty body stands for "visible, and the client already has it".
+        let column = if unchanged { "x''" } else { "p.image" };
         let bytes: Option<Vec<u8>> = conn
             .query_row(
                 &format!(
-                    "SELECT p.image FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE p.id = ?{filter} LIMIT 1"
+                    "SELECT {column} FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE p.id = ?{filter} LIMIT 1"
                 ),
                 rusqlite::params_from_iter(params.iter()),
                 |row| row.get(0),
@@ -527,16 +641,27 @@ async fn image(
             .optional()
             .map_err(|e| e.to_string())?;
         match bytes {
-            Some(bytes) if small => thumbnail(&cache, id, &bytes).map(Some),
+            Some(bytes) if small && !unchanged => thumbnail(&cache, id, &bytes).map(Some),
             other => Ok(other),
         }
     })
     .await;
     match result {
+        Ok(Ok(Some(_))) if unchanged => {
+            let mut response = StatusCode::NOT_MODIFIED.into_response();
+            let headers = response.headers_mut();
+            headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400, s-maxage=86400"),
+            );
+            response
+        }
         Ok(Ok(Some(bytes))) => {
             let mut response = (StatusCode::OK, bytes).into_response();
             let headers = response.headers_mut();
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+            headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
             // The row never changes for an id (a rescan inserts new ids), so the bytes are immutable.
             headers.insert(
                 header::CACHE_CONTROL,

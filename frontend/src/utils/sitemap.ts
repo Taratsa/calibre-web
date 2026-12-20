@@ -172,9 +172,10 @@ export function getCachedSitemapXml(): string[] {
   return cachedSitemapXml;
 }
 
-export function renderSitemapIndex(chunkCount: number): string {
-  const entries = Array.from({ length: chunkCount }, (_, index) =>
-    `<sitemap><loc>${escapeXml(new URL(`/sitemaps/${index}.xml`, SITE_URL).href)}</loc></sitemap>`
-  ).join('');
+/** The index of sitemap files: the catalogue's numbered chunks, then any `extraPaths` (the gallery's, built live). */
+export function renderSitemapIndex(chunkCount: number, extraPaths: string[] = []): string {
+  const entries = [...Array.from({ length: chunkCount }, (_, index) => `/sitemaps/${index}.xml`), ...extraPaths]
+    .map((path) => `<sitemap><loc>${escapeXml(new URL(path, SITE_URL).href)}</loc></sitemap>`)
+    .join('');
   return `${XML_HEADER}<sitemapindex xmlns="${SITEMAP_NAMESPACE}">${entries}</sitemapindex>\n`;
 }

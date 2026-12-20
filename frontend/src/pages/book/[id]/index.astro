@@ -13,6 +13,7 @@ import { bookByPathSegment, bookPath } from '~/utils/book-url';
 import { descriptionToPlain } from '~/utils/description';
 import { reliablePubdate } from '~/utils/pubdate';
 import { bookCitations } from '~/utils/citation';
+import { fetchBookCounts, galleryHref } from '~/utils/gallery';
 
 const { id } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
@@ -159,6 +160,12 @@ const emotionNames: Record<string, string> = {
 const measure = Boolean(sentenceTone);
 const modelEmotions = (sentenceTone?.emotions ?? []).map(([code, share]) => `${emotionNames[code] ?? code} ${Math.round(share * 100)}%`);
 
+// The book's own photographs. This page is edge-cached for minutes, so one short request to the backend (a few
+// thousand ids and counts, cached a minute there) is cheap, and a failure only hides the link.
+const galleryCounts = await fetchBookCounts(1500);
+const galleryPhotos = galleryCounts.status === 'ok' ? galleryCounts.value.counts.get(book.id) ?? 0 : 0;
+const galleryNumber = new Intl.NumberFormat('id-ID');
+
 // "Buku serupa": ids from the corpus rebuild, resolved against the live catalog (a book removed since is dropped).
 const booksById = new Map(getAllBooks().map(b => [b.id, b]));
 const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(otherId) ?? []);
@@ -188,6 +195,9 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
         {[...ocrUrls.entries()].map(([format, link]) => (
           <a href={link.href} target="_blank" rel="noopener noreferrer">{link.label}</a>
         ))}
+        {galleryPhotos > 0 && (
+          <a href={galleryHref(1, book.id)}>Galeri ({galleryNumber.format(galleryPhotos)} gambar)</a>
+        )}
         <a id="staff-edit" class="staff-edit" href={`/admin/book/${book.id}`} rel="nofollow" hidden>Sunting buku</a>
         <script is:inline>
           // The page is cached for everyone, so the link is revealed here, and only for people who logged in as staff

@@ -12,9 +12,8 @@ import {
 
 export const prerender = false;
 
-// The list changes with every scan and the whole feature can be switched off: never cached, like the API behind it.
-Astro.response.headers.set('Cache-Control', 'no-store');
-Astro.response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+// The list changes with every scan and the whole feature can be switched off. middleware.ts caches a rendered page
+// for two minutes and revalidates it by ETag; a 404, 503 or redirect is never stored.
 
 const requested = parsePageParam(Astro.url.searchParams.get('page'));
 const book = parseBookParam(Astro.url.searchParams.get('book'));

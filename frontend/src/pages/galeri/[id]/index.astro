@@ -1,24 +1,27 @@
 ---
+import { decodeHTML } from 'entities';
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import { getAllBooks } from '~/data';
 import { bookPath } from '~/utils/book-url';
+import { reliablePubdate } from '~/utils/pubdate';
 import { jsonLdText } from '~/utils/jsonld';
 import GalleryGrid from '~/components/GalleryGrid.astro';
 import {
   GALLERY_PAGE_SIZE,
+  bookCredit,
   clipText,
   fetchGalleryPage,
   fetchPhoto,
   galleryHref,
   photoAlt,
+  photoDescription,
   photoImagePath,
   photoPath,
 } from '~/utils/gallery';
 
 export const prerender = false;
 
-Astro.response.headers.set('Cache-Control', 'no-store');
-Astro.response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+// Caching is decided in middleware.ts: a rendered page is revalidated by ETag, anything else is never stored.
 
 const idParam = Astro.params.id ?? '';
 if (!/^[1-9]\d{0,15}$/.test(idParam)) return new Response(null, { status: 404 });
@@ -44,10 +47,17 @@ let jsonLd = '';
 let heading = 'Foto tidak tersedia';
 let metaDescription: string | undefined;
 let imageAlt = '';
+let creator: { '@type': 'Person'; name: string }[] = [];
+let credit = '';
 const isEpub = photo?.format === 'epub';
 if (photo) {
   // A book the seeded catalogue does not know yet (added since the last reseed) is reached by its id, which redirects.
   const known = getAllBooks().find((book) => book.id === photo.book);
+  const year = known ? reliablePubdate(known)?.slice(0, 4) ?? null : null;
+  const authors = known ? known.authors.map((author) => decodeHTML(author.name).replace(/\|/g, ',')) : [];
+  const context = { authors, year, publisher: known?.publisher ? decodeHTML(known.publisher.name) : null };
+  credit = bookCredit(context);
+  creator = authors.slice(0, 5).map((name) => ({ '@type': 'Person', name }));
   bookHref = known ? `${bookPath(known)}/` : `/book/${photo.book}/`;
   // pdf.js reads `#page=N` as the page to open; an EPUB image has a position in the book, not a page.
   readerHref = isEpub ? `/read/${photo.book}/epub` : `/read/${photo.book}/pdf#page=${photo.page}`;
@@ -56,11 +66,7 @@ if (photo) {
   heading = isEpub ? `Gambar ke-${photo.page}: ${photo.title}` : `Foto dari halaman ${photo.page}: ${photo.title}`;
   imageAlt = photoAlt(photo);
   const caption = clipText(photo.alt, 500);
-  metaDescription = caption
-    ? `${clipText(photo.alt, 150)} (${isEpub ? `gambar ke-${photo.page}` : `halaman ${photo.page}`} buku “${photo.title}”, Pustaka Taratsa).`
-    : isEpub
-      ? `Gambar ke-${photo.page} dari buku “${photo.title}” di koleksi Pustaka Taratsa, ukuran ${photo.width}×${photo.height} piksel.`
-      : `Foto dari halaman ${photo.page} buku “${photo.title}” di koleksi Pustaka Taratsa, ukuran ${photo.width}×${photo.height} piksel.`;
+  metaDescription = photoDescription(photo, context);
   jsonLd = jsonLdText({
     '@context': 'https://schema.org',
     '@type': 'ImageObject',
@@ -71,7 +77,15 @@ if (photo) {
     thumbnailUrl: `${SITE}${photoImagePath(photo.id, 'sm')}`,
     width: photo.width,
     height: photo.height,
-    isPartOf: { '@type': 'Book', name: photo.title, url: `${SITE}${bookHref}` },
+    encodingFormat: 'image/webp',
+    creditText: credit ? `${photo.title}, ${credit}` : photo.title,
+    isPartOf: {
+      '@type': 'Book',
+      name: photo.title,
+      url: `${SITE}${bookHref}`,
+      ...(creator.length > 0 ? { author: creator } : {}),
+      ...(year ? { datePublished: year } : {}),
+    },
   });
 }
 ---
@@ -85,7 +99,7 @@ if (photo) {
   ogImageWidth={photo?.width}
   ogImageHeight={photo?.height}
   ogType="website"
-  noindex={!photo}
+  noindex={!photo || !photo.indexable}
 >
   {photo && <Fragment slot="head"><script type="application/ld+json" set:html={jsonLd} /></Fragment>}
 
@@ -118,6 +132,7 @@ if (photo) {
         </p>
         <dl class="photo-facts">
           <div><dt>Buku</dt><dd><a href={bookHref}>{photo.title}</a></dd></div>
+          {credit && <div><dt>Karya</dt><dd>{credit.replace(/^(karya|terbit) /, '')}</dd></div>}
           <div><dt>{isEpub ? 'Gambar ke' : 'Halaman'}</dt><dd>{numberFormat.format(photo.page)}</dd></div>
           <div><dt>Ukuran</dt><dd>{numberFormat.format(photo.width)} × {numberFormat.format(photo.height)} piksel</dd></div>
           {photo.score !== null && <div><dt>Keyakinan deteksi</dt><dd>{Math.round(photo.score * 100)}%</dd></div>}
