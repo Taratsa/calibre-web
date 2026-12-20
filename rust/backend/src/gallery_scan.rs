@@ -1,7 +1,7 @@
 //! Galeri scan: finds photographs on the pages of the library's PDFs with the RF-DETR detector and stores each one as
 //! a lossy WebP crop in the gallery database (`crate::gallery`).
 //!
-//! A page is rendered by `pdftoppm -singlefile -scale-to 1800` (no output prefix, so the PNM comes back on stdout),
+//! A page is read from a `pdftoppm -scale-to 1800` stream (one process per remaining PDF range),
 //! run through [`rfdetr_photo::Detector`] at [`THRESHOLD`], and the crops plus the page counter are written in one
 //! transaction. A page with no photograph is still counted, so a re-run resumes at the first page not yet looked at.
 //! `scans.done` is that counter (pages 1..=done are finished); `scans.source` is the file identity, and a changed
@@ -12,14 +12,14 @@ use crate::settings::Settings;
 use anyhow::{Context, Result, anyhow, bail};
 use image::RgbImage;
 use rusqlite::{OptionalExtension, params};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Detector score threshold.
 const THRESHOLD: f32 = 0.65;
 /// Long side of the rendered page, in pixels.
-const PAGE_SCALE: &str = "1800";
+const PAGE_SCALE: u32 = 1800;
 /// An EPUB image smaller than this on its short side, or with fewer pixels, is an ornament or icon.
 const MIN_SHORT_EDGE: u32 = 240;
 const MIN_PIXELS: u64 = 100_000;
@@ -230,6 +230,16 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             Kind::Epub => Some(zip::ZipArchive::new(std::fs::File::open(&file.path)?)?),
             Kind::Pdf => None,
         };
+        let mut renderer = if file.kind == Kind::Pdf {
+            let last = if self.limit == 0 {
+                pages
+            } else {
+                pages.min(done.saturating_add_unsigned((self.limit - self.pages) as u64))
+            };
+            Some(PageStream::start(&file.path, done + 1, last)?)
+        } else {
+            None
+        };
         while done < pages {
             if (self.cancelled)() || (self.limit > 0 && self.pages >= self.limit) {
                 break;
@@ -266,9 +276,15 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
                     self.epub_crops(archive, image)
                         .with_context(|| format!("image {unit} ({})", image.member))?
                 }
-                _ => self
-                    .page_crops(&file.path, unit)
-                    .with_context(|| format!("page {unit}"))?,
+                _ => {
+                    let image = renderer
+                        .as_mut()
+                        .expect("PDF renderer")
+                        .read(unit)
+                        .with_context(|| format!("page {unit}"))?;
+                    let detections = self.detector()?.detect(&image, THRESHOLD)?;
+                    crops_of(&image, detections)?
+                }
             };
             self.busy += started.elapsed();
             let tx = conn.transaction()?;
@@ -306,9 +322,12 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
                 .ok()
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-            let threads = std::thread::available_parallelism()
-                .map_or(1, |count| count.get() / 2)
-                .clamp(1, 4);
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            let threads = std::env::var("PHOTO_THREADS")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or_else(|| (cores / 2).min(4))
+                .clamp(1, cores);
             let environment = taratsa_text::onnx_environment().map_err(anyhow::Error::msg);
             let detector = environment.and_then(|environment| {
                 rfdetr_photo::Detector::with_environment(environment, &model, threads)
@@ -362,12 +381,6 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             alt: image.alt.clone(),
             image: encode_webp(rgb.as_raw(), width, height).context("encoding EPUB image")?,
         }])
-    }
-
-    fn page_crops(&mut self, pdf: &Path, page: i64) -> Result<Vec<Crop>> {
-        let image = render_page(pdf, page)?;
-        let detections = self.detector()?.detect(&image, THRESHOLD)?;
-        crops_of(&image, detections)
     }
 }
 
@@ -547,31 +560,58 @@ fn page_count(pdf: &Path) -> Result<i64> {
         .ok_or_else(|| anyhow!("{} has no readable page count", pdf.display()))
 }
 
-fn render_page(pdf: &Path, page: i64) -> Result<RgbImage> {
-    let page_arg = page.to_string();
-    let output = Command::new("pdftoppm")
-        .args([
-            "-f",
-            &page_arg,
-            "-l",
-            &page_arg,
-            "-singlefile",
-            "-scale-to",
-            PAGE_SCALE,
-        ])
-        .arg(pdf)
-        .output()
-        .context("running pdftoppm")?;
-    if !output.status.success() {
-        bail!(
-            "pdftoppm failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    parse_ppm(&output.stdout)
+/// Poppler renders the next page during inference. The stdout pipe provides backpressure
+/// without a thread or an unbounded image queue. Never wait with unread output on cancellation.
+struct PageStream {
+    child: std::process::Child,
+    output: BufReader<std::process::ChildStdout>,
+    last: i64,
 }
 
-/// Binary PNM (`P6`, 8 bit) as `pdftoppm` writes it.
+impl PageStream {
+    fn start(pdf: &Path, first: i64, last: i64) -> Result<Self> {
+        let mut child = Command::new("pdftoppm")
+            .args([
+                "-f",
+                &first.to_string(),
+                "-l",
+                &last.to_string(),
+                "-scale-to",
+                &PAGE_SCALE.to_string(),
+            ])
+            .arg(pdf)
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("running pdftoppm")?;
+        let output = BufReader::new(child.stdout.take().expect("piped stdout"));
+        Ok(Self {
+            child,
+            output,
+            last,
+        })
+    }
+
+    fn read(&mut self, page: i64) -> Result<RgbImage> {
+        let image = read_ppm(&mut self.output)?;
+        if page == self.last {
+            if !self.output.fill_buf()?.is_empty() {
+                bail!("unexpected data after last PDF page");
+            }
+            let status = self.child.wait()?;
+            if !status.success() {
+                bail!("pdftoppm failed: {status}");
+            }
+        }
+        Ok(image)
+    }
+}
+
+impl Drop for PageStream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 /// Lossy WebP of raw 8-bit RGB samples through ImageMagick (the `image` crate only writes lossless WebP).
 fn encode_webp(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let mut child = Command::new("convert")
@@ -623,52 +663,50 @@ fn encode_webp(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     Ok(webp)
 }
 
-fn parse_ppm(data: &[u8]) -> Result<RgbImage> {
-    fn token(data: &[u8], at: &mut usize) -> Result<usize> {
+/// Read exactly one binary P6 frame. Even whitespace and '#' are pixels after the maxval separator.
+fn read_ppm(input: &mut impl BufRead) -> Result<RgbImage> {
+    fn number(input: &mut impl BufRead) -> Result<u32> {
+        let mut value: Option<u32> = None;
         loop {
-            match data.get(*at) {
-                Some(b'#') => {
-                    while data.get(*at).is_some_and(|byte| *byte != b'\n') {
-                        *at += 1;
+            let mut byte = [0];
+            input.read_exact(&mut byte)?;
+            match byte[0] {
+                b'0'..=b'9' => {
+                    value = Some(
+                        value
+                            .unwrap_or(0)
+                            .checked_mul(10)
+                            .and_then(|v| v.checked_add(u32::from(byte[0] - b'0')))
+                            .context("PNM size overflow")?,
+                    );
+                }
+                b'#' if value.is_none() => {
+                    input.skip_until(b'\n')?;
+                }
+                b if b.is_ascii_whitespace() => {
+                    if let Some(n) = value {
+                        return Ok(n);
                     }
                 }
-                Some(byte) if byte.is_ascii_whitespace() => *at += 1,
-                _ => break,
+                _ => bail!("bad PNM header"),
             }
         }
-        let start = *at;
-        while data.get(*at).is_some_and(u8::is_ascii_digit) {
-            *at += 1;
-        }
-        std::str::from_utf8(&data[start..*at])?
-            .parse()
-            .map_err(|_| anyhow!("bad PNM header"))
     }
-    if !data.starts_with(b"P6") {
+    let mut magic = [0; 2];
+    input.read_exact(&mut magic)?;
+    if &magic != b"P6" {
         bail!("pdftoppm did not return a P6 image");
     }
-    let mut at = 2;
-    let width = token(data, &mut at)?;
-    let height = token(data, &mut at)?;
-    let maxval = token(data, &mut at)?;
-    if maxval != 255 || width == 0 || height == 0 {
+    let width = number(input)?;
+    let height = number(input)?;
+    let maxval = number(input)?;
+    // Poppler rounds fractional pixels up, including floating-point noise at the long edge.
+    if maxval != 255 || width == 0 || height == 0 || width.max(height) > PAGE_SCALE + 1 {
         bail!("unsupported PNM {width}x{height} maxval {maxval}");
     }
-    // One whitespace byte separates the header from the samples.
-    let start = at + 1;
-    let length = width
-        .checked_mul(height)
-        .and_then(|pixels| pixels.checked_mul(3))
-        .ok_or_else(|| anyhow!("PNM size overflow"))?;
-    let samples = data
-        .get(start..start + length)
-        .ok_or_else(|| anyhow!("truncated PNM"))?;
-    RgbImage::from_raw(
-        u32::try_from(width)?,
-        u32::try_from(height)?,
-        samples.to_vec(),
-    )
-    .ok_or_else(|| anyhow!("PNM size mismatch"))
+    let mut image = RgbImage::new(width, height);
+    input.read_exact(image.as_mut()).context("truncated PNM")?;
+    Ok(image)
 }
 
 #[cfg(test)]
@@ -699,9 +737,15 @@ mod tests {
     fn pnm_pages_parse_with_comments_and_reject_truncation() {
         let mut data = b"P6\n# c\n2 1\n255\n".to_vec();
         data.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
-        assert_eq!(parse_ppm(&data).unwrap().dimensions(), (2, 1));
+        data.extend_from_slice(b"P6\n1 1\n255\n\n# ");
+        let mut stream = BufReader::with_capacity(3, data.as_slice());
+        assert_eq!(read_ppm(&mut stream).unwrap().dimensions(), (2, 1));
+        assert_eq!(read_ppm(&mut stream).unwrap().as_raw(), b"\n# ");
         data.pop();
-        assert!(parse_ppm(&data).is_err());
+        let mut stream = data.as_slice();
+        assert_eq!(read_ppm(&mut stream).unwrap().as_raw(), &[1, 2, 3, 4, 5, 6]);
+        assert!(read_ppm(&mut stream).is_err());
+        assert!(read_ppm(&mut &b"P6\n999999 1\n255\n"[..]).is_err());
     }
 
     #[test]

@@ -86,6 +86,13 @@ defaults to `redaksi@taratsa.id`. Responses are `text/xml; charset=utf-8` and `p
 characters are removed. Caddy must route `/oai` and `/oai/*` to `calibre-web-automated:8084` before the Astro
 catch-all. Tests: `tests/oai.rs`.
 
+### Photo scan
+
+`taratsa_backend gallery-scan [book id] [page limit]` resumes from `gallery.db` beside `app.db`.
+Each completed page and its photos are saved together. Do not run a CLI scan and a dashboard scan
+at the same time. `PHOTO_THREADS` controls CPU inference threads (default half the available cores,
+at most four by default). An explicit setting can use all cores in the scanner's CPU affinity mask.
+
 ### Read-only operator API
 
 `GET /api/admin/v1/{health,tasks,queue,users,audit,ocr,entities,gallery,fixity,library}` (`src/admin_api.rs`) answer
