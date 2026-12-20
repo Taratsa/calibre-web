@@ -66,6 +66,27 @@ struct Run<'a, P: Fn(f64, String), C: Fn() -> bool> {
     pages: usize,
     photos: usize,
     skipped: usize,
+    /// Time spent rendering and detecting (not waiting on the database), the base of the speed shown.
+    busy: std::time::Duration,
+}
+
+/// `3.42 pages/s`, or nothing before a page has been timed.
+fn speed(pages: usize, busy: std::time::Duration) -> Option<String> {
+    let seconds = busy.as_secs_f64();
+    (pages > 0 && seconds > 0.0).then(|| format!("{:.2} pages/s", pages as f64 / seconds))
+}
+
+/// `4m12s`, `1h05m`, `37s`.
+fn clock(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs_f64().round() as u64;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h{minutes:02}m")
+    } else if minutes > 0 {
+        format!("{minutes}m{seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
 }
 
 /// Scan the PDFs and EPUBs of one book (`book`) or of the whole library for photographs and illustrations. `limit` caps the pages newly processed
@@ -94,6 +115,7 @@ pub fn scan(
         pages: 0,
         photos: 0,
         skipped: 0,
+        busy: std::time::Duration::ZERO,
     };
     let total = books.len();
     let mut failures = Vec::new();
@@ -119,6 +141,12 @@ pub fn scan(
         "{} page(s) or image(s) scanned, {} photo(s) found, {} file(s) already complete",
         run.pages, run.photos, run.skipped
     );
+    if let Some(rate) = speed(run.pages, run.busy) {
+        summary.push_str(&format!(
+            ", detection speed {rate} over {}",
+            clock(run.busy)
+        ));
+    }
     if let Some(reason) = stopped {
         summary.push_str(&format!(", stopped: {reason}"));
     }
@@ -216,19 +244,25 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
                 Kind::Pdf => "page",
                 Kind::Epub => "image",
             };
+            let rate = speed(self.pages, self.busy)
+                .map(|rate| format!(", {rate}"))
+                .unwrap_or_default();
             (self.progress)(
                 fraction.min(0.999),
                 format!(
-                    "Book {} {format} {what} {unit}/{pages} ({} photo(s) so far)",
+                    "Book {} {format} {what} {unit}/{pages} ({} photo(s) so far{rate})",
                     file.id, self.photos
                 ),
             );
+            let started = std::time::Instant::now();
             let crops = match (&epub_images, archive.as_mut()) {
                 (Some(images), Some(archive)) => {
                     let image = usize::try_from(unit - 1)
                         .ok()
                         .and_then(|at| images.get(at))
-                        .ok_or_else(|| anyhow!("the EPUB lists {} images, not {unit}", images.len()))?;
+                        .ok_or_else(|| {
+                            anyhow!("the EPUB lists {} images, not {unit}", images.len())
+                        })?;
                     self.epub_crops(archive, image)
                         .with_context(|| format!("image {unit} ({})", image.member))?
                 }
@@ -236,13 +270,21 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
                     .page_crops(&file.path, unit)
                     .with_context(|| format!("page {unit}"))?,
             };
+            self.busy += started.elapsed();
             let tx = conn.transaction()?;
             for crop in &crops {
                 tx.execute(
                     "INSERT INTO photos (book, format, page, width, height, score, alt, image)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
-                        file.id, format, unit, crop.width, crop.height, crop.score, crop.alt, crop.image
+                        file.id,
+                        format,
+                        unit,
+                        crop.width,
+                        crop.height,
+                        crop.score,
+                        crop.alt,
+                        crop.image
                     ],
                 )?;
             }
@@ -300,7 +342,9 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         }
         let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
         let (width, height) = reader.into_dimensions()?;
-        if !illustration_size(width, height) || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        if !illustration_size(width, height)
+            || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+        {
             return Ok(Vec::new());
         }
         let decoded = image::load_from_memory(&bytes)?;
@@ -357,7 +401,9 @@ fn crops_of(page: &RgbImage, detections: Vec<(f32, f32, f32, f32, f32)>) -> Resu
 /// shown on a page is at least 240 px on its short side).
 fn illustration_size(width: u32, height: u32) -> bool {
     let (short, long) = (width.min(height), width.max(height));
-    short >= MIN_SHORT_EDGE && u64::from(width) * u64::from(height) >= MIN_PIXELS && long <= short * MAX_ASPECT
+    short >= MIN_SHORT_EDGE
+        && u64::from(width) * u64::from(height) >= MIN_PIXELS
+        && long <= short * MAX_ASPECT
 }
 
 /// Transparent pixels become white, as they would on the reader's page.
@@ -443,7 +489,11 @@ fn sources(settings: &Settings, book: Option<i64>) -> Result<Vec<Source>> {
     Ok(rows
         .into_iter()
         .map(|(id, folder, name, format)| {
-            let kind = if format == "EPUB" { Kind::Epub } else { Kind::Pdf };
+            let kind = if format == "EPUB" {
+                Kind::Epub
+            } else {
+                Kind::Pdf
+            };
             Source {
                 id,
                 kind,
@@ -670,20 +720,50 @@ mod tests {
     fn paper_white_scans_are_pages_and_photographs_are_not() {
         let paper = RgbImage::from_pixel(1100, 1500, image::Rgb([250, 250, 246]));
         assert!(looks_like_a_text_page(&paper));
-        let photo = RgbImage::from_fn(1100, 1500, |x, y| image::Rgb([(x % 200) as u8, (y % 180) as u8, 90]));
+        let photo = RgbImage::from_fn(1100, 1500, |x, y| {
+            image::Rgb([(x % 200) as u8, (y % 180) as u8, 90])
+        });
         assert!(!looks_like_a_text_page(&photo));
         // A small white image (a diagram) is never sent to the detector.
-        assert!(!looks_like_a_text_page(&RgbImage::from_pixel(800, 600, image::Rgb([255, 255, 255]))));
+        assert!(!looks_like_a_text_page(&RgbImage::from_pixel(
+            800,
+            600,
+            image::Rgb([255, 255, 255])
+        )));
     }
 
     #[test]
     fn transparent_pixels_flatten_to_white_and_big_images_shrink_in_proportion() {
-        let rgba = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 0])));
+        let rgba = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            1,
+            image::Rgba([10, 20, 30, 0]),
+        ));
         assert_eq!(flatten_on_white(&rgba).get_pixel(0, 0).0, [255, 255, 255]);
-        let solid = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 255])));
+        let solid = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            1,
+            image::Rgba([10, 20, 30, 255]),
+        ));
         assert_eq!(flatten_on_white(&solid).get_pixel(0, 0).0, [10, 20, 30]);
         let big = fit_within(RgbImage::new(3600, 1800), 1800);
         assert_eq!(big.dimensions(), (1800, 900));
-        assert_eq!(fit_within(RgbImage::new(640, 436), 1800).dimensions(), (640, 436));
+        assert_eq!(
+            fit_within(RgbImage::new(640, 436), 1800).dimensions(),
+            (640, 436)
+        );
+    }
+
+    #[test]
+    fn detection_speed_is_pages_over_busy_time_and_waits_for_a_timed_page() {
+        use std::time::Duration;
+        assert_eq!(speed(0, Duration::ZERO), None);
+        assert_eq!(speed(5, Duration::ZERO), None);
+        assert_eq!(
+            speed(10, Duration::from_secs(4)).as_deref(),
+            Some("2.50 pages/s")
+        );
+        assert_eq!(clock(Duration::from_millis(252_000)), "4m12s");
+        assert_eq!(clock(Duration::from_secs(3_900)), "1h05m");
     }
 }

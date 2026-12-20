@@ -228,7 +228,10 @@ async fn main() {
     if subcommand.as_deref() == Some("gallery-scan") {
         let app_db =
             PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
-        let book = args.next().and_then(|v| v.parse::<i64>().ok()).filter(|id| *id > 0);
+        let book = args
+            .next()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|id| *id > 0);
         let limit = args.next().and_then(|v| v.parse().ok()).unwrap_or(0);
         let settings = match taratsa_backend::settings::load(&app_db) {
             Ok(settings) => settings,

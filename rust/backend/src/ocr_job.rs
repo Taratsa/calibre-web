@@ -329,10 +329,10 @@ fn prioritize_scan(rows: &mut [ScanRow], config: &Config) {
 }
 
 /// How many newly processed files, and how many skipped or failed ones, the task message names before "+N more".
-const NEW_LISTED: usize = 10;
-const PROBLEMS_LISTED: usize = 5;
+const NEW_LISTED: usize = 3;
+const PROBLEMS_LISTED: usize = 3;
 /// A file name is cut to this many characters in the message.
-const NAME_CHARS: usize = 60;
+const NAME_CHARS: usize = 40;
 
 /// One file this run extracted (it was not in the cache).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,8 +360,9 @@ struct Summary {
     done: usize,
     cached: usize,
     extracted: Vec<Extracted>,
-    /// Server time of the PDFs extracted in this run (an EPUB's time is local parsing and is left out).
+    /// Server time of PDFs that actually routed pages through OCR (EPUB parsing is local).
     pdf_server_ms: i64,
+    ocr_server_ms: i64,
     skipped: Vec<Problem>,
     failed: Vec<Problem>,
 }
@@ -373,6 +374,9 @@ impl Summary {
             ocr_extract::Source::Extracted => {
                 if row.format == "PDF" {
                     self.pdf_server_ms += scanned.processing_time_ms;
+                    if scanned.pages_routed_to_ocr > 0 {
+                        self.ocr_server_ms += scanned.processing_time_ms;
+                    }
                 }
                 self.extracted.push(Extracted {
                     book: row.book,
@@ -383,6 +387,17 @@ impl Summary {
                 });
             }
         }
+    }
+
+    fn ocr_pages_per_second(&self) -> Option<f64> {
+        let ocr_pages: i64 = self
+            .extracted
+            .iter()
+            .filter(|file| file.format == "PDF")
+            .map(|file| file.ocr_pages)
+            .sum();
+        (ocr_pages > 0 && self.ocr_server_ms > 0)
+            .then(|| ocr_pages as f64 * 1000.0 / self.ocr_server_ms as f64)
     }
 
     fn problem(row: &ScanRow, error: &OcrError) -> Problem {
@@ -410,11 +425,7 @@ impl Summary {
             self.total
         ));
         if new > 0 {
-            out.push_str(". New: ");
-            out.push_str(&list(
-                self.extracted.iter().map(Extracted::describe),
-                NEW_LISTED,
-            ));
+            // The speed comes before the file lists: a reader that clips the message keeps the numbers.
             let pdfs = self.extracted.iter().filter(|file| file.format == "PDF");
             let (pages, ocr_pages) = pdfs.fold((0, 0), |(pages, ocr), file| {
                 (pages + file.pages, ocr + file.ocr_pages)
@@ -424,7 +435,15 @@ impl Summary {
                     ". PDF pages: {pages} ({ocr_pages} by OCR), {} server time",
                     duration(self.pdf_server_ms)
                 ));
+                if let Some(rate) = self.ocr_pages_per_second() {
+                    out.push_str(&format!(", OCR speed: {rate:.2} pages/s"));
+                }
             }
+            out.push_str(". New: ");
+            out.push_str(&list(
+                self.extracted.iter().map(Extracted::describe),
+                NEW_LISTED,
+            ));
         }
         for (label, problems) in [("Skipped", &self.skipped), ("Failed", &self.failed)] {
             if !problems.is_empty() {
@@ -582,8 +601,14 @@ pub fn run_scan(
                 summary.done
             )));
         }
+        // EPUBs and text-layer PDFs never reach OCR, so until the first OCR'd PDF finishes there is no rate to show.
+        let rate = summary
+            .ocr_pages_per_second()
+            .map(|rate| format!("{rate:.2} pages/s"))
+            .unwrap_or_else(|| "waiting for the first OCR'd PDF".to_owned());
+        let rate = format!(", OCR speed: {rate}");
         notify(format!(
-            "Scanning {}: {} ({} of {total}, {} new so far)",
+            "Scanning {}: {} ({} of {total}, {} new so far{rate})",
             row.format,
             row.name,
             index + 1,
@@ -870,11 +895,36 @@ mod tests {
             ),
             "{message}"
         );
-        // Five skipped files are named; the other ten are counted.
-        assert!(message.contains("+10 more"), "{message}");
+        // Three skipped files are named; the other twelve are counted.
+        assert!(message.contains("+12 more"), "{message}");
         assert!(!message.contains("New:"), "{message}");
     }
 
+    #[test]
+    fn ocr_rate_excludes_text_layer_pages_and_epubs() {
+        let mut summary = Summary {
+            pdf_server_ms: 40_000,
+            ocr_server_ms: 10_000,
+            ..Summary::default()
+        };
+        summary.extracted.push(extracted(1, "PDF", "ocr", 20, 10));
+        summary
+            .extracted
+            .push(extracted(2, "PDF", "text layer", 100, 0));
+        summary.extracted.push(extracted(3, "EPUB", "epub", 500, 0));
+
+        assert_eq!(summary.ocr_pages_per_second(), Some(1.0));
+    }
+
+    #[test]
+    fn ocr_rate_is_unavailable_without_ocr_pages_or_server_time() {
+        assert_eq!(Summary::default().ocr_pages_per_second(), None);
+        let mut summary = Summary::default();
+        summary
+            .extracted
+            .push(extracted(1, "PDF", "text layer", 10, 0));
+        assert_eq!(summary.ocr_pages_per_second(), None);
+    }
     #[test]
     fn new_files_are_listed_with_pages_and_the_list_is_capped() {
         let mut summary = Summary {
@@ -882,6 +932,7 @@ mod tests {
             done: 30,
             cached: 18,
             pdf_server_ms: 252_000,
+            ocr_server_ms: 252_000,
             ..Summary::default()
         };
         summary
@@ -902,13 +953,18 @@ mod tests {
             message.contains("#7 PDF \"Laporan\", 120 p; #8 EPUB \"Novel\"; "),
             "{message}"
         );
-        // Ten are named, the other two are counted.
-        assert!(message.contains("; +2 more"), "{message}");
+        // Three are named, the other nine are counted.
+        assert!(message.contains("; +9 more"), "{message}");
         // Pages and server time cover the PDFs only: an EPUB's time is local parsing.
         assert!(
             message.contains("PDF pages: 120 (100 by OCR), 4m12s server time"),
             "{message}"
         );
+        assert!(
+            message.contains("4m12s server time, OCR speed: 0.40 pages/s. New: "),
+            "{message}"
+        );
+        assert!(message.find("OCR speed").unwrap() < message.find("New: ").unwrap());
     }
 
     #[test]
