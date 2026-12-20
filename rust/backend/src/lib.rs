@@ -4,6 +4,7 @@
 
 pub mod accept;
 pub mod admin;
+pub mod admin_api;
 pub mod admin_dashboard;
 pub mod analysis;
 pub mod analysis_job;
@@ -267,6 +268,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::profile::routes())
         .merge(crate::twofa::routes())
         .merge(crate::authors_admin::routes())
+        .merge(crate::admin_api::routes())
         .merge(crate::admin_dashboard::routes())
         .merge(crate::users_admin::routes())
         .merge(crate::audit_admin::routes())

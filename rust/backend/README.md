@@ -86,6 +86,16 @@ defaults to `redaksi@taratsa.id`. Responses are `text/xml; charset=utf-8` and `p
 characters are removed. Caddy must route `/oai` and `/oai/*` to `calibre-web-automated:8084` before the Astro
 catch-all. Tests: `tests/oai.rs`.
 
+### Read-only operator API
+
+`GET /api/admin/v1/{health,tasks,queue,users,audit,ocr,entities,gallery,fixity,library}` (`src/admin_api.rs`) answer
+JSON for an operator or an agent that cannot hold a browser session. Set `ADMIN_API_TOKEN` (32+ characters) and send
+`Authorization: Bearer <token>`; without the variable every route is 404. GET only (other methods: 405 once
+authenticated), every database is opened read-only, no secret is returned (no hashes, 2FA data, sessions or keys), 10
+failed attempts a minute per socket address lock that address out (429). Caddy does not route the prefix: call it from
+the Docker network or `docker exec calibre-web-automated curl -H "Authorization: Bearer $ADMIN_API_TOKEN"
+http://127.0.0.1:8084/api/admin/v1/tasks?status=running`. Lists take `?limit=` (cap 500).
+
 ### Administration dashboard
 
 Route `/admin`, `/admin/` and `/admin/view` to Astro, not Rust. Astro forwards the session cookie to
