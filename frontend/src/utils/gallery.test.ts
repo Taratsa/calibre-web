@@ -129,7 +129,7 @@ describe('the sitemap listing', () => {
     expect(galleryChunkCount(1, 10000)).toBe(1);
     expect(galleryChunkCount(10000, 10000)).toBe(1);
     expect(galleryChunkCount(10001, 10000)).toBe(2);
-    expect(galleryChunkPath(3)).toBe('/sitemaps/galeri-3.xml');
+    expect(galleryChunkPath(3)).toBe('/sitemaps/galeri/3.xml');
   });
 });
 

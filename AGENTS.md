@@ -1656,7 +1656,7 @@ Two live search systems (plus the legacy advanced-search form):
   0.8 or a crop under 160,000 pixels is common on scanned pages). Change a threshold in `indexable!` only: the
   frontend reads the flag, not the numbers.
   - **Sitemaps**: `/sitemap.xml` becomes an index that lists the catalogue's `/sitemaps/<n>.xml` plus
-    `/sitemaps/galeri-<n>.xml`, one per 10,000 indexable photos (`GET /api/gallery/sitemap?page=N`, oldest id first, so a
+    `/sitemaps/galeri/<n>.xml`, one per 10,000 indexable photos (`GET /api/gallery/sitemap?page=N`, oldest id first, so a
     full page never changes; `GET /api/gallery/books` gives the count that decides how many files exist). Each entry has
     `<image:image>` with location, caption and title. They are fetched live, not seeded: a scan adds photos for days.
     When the backend is down `/sitemap.xml` is the catalogue alone, never an error. Not checked: Search Console accepting

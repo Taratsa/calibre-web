@@ -2,6 +2,7 @@
 import { decodeHTML } from 'entities';
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import { getAllBooks } from '~/data';
+import { isUnknownAuthor } from '~/utils/authors';
 import { bookPath } from '~/utils/book-url';
 import { reliablePubdate } from '~/utils/pubdate';
 import { jsonLdText } from '~/utils/jsonld';
@@ -54,7 +55,10 @@ if (photo) {
   // A book the seeded catalogue does not know yet (added since the last reseed) is reached by its id, which redirects.
   const known = getAllBooks().find((book) => book.id === photo.book);
   const year = known ? reliablePubdate(known)?.slice(0, 4) ?? null : null;
-  const authors = known ? known.authors.map((author) => decodeHTML(author.name).replace(/\|/g, ',')) : [];
+  // Calibre's "Unknown" / "Tidak diketahui" say nothing about who made the book, so they are not credited.
+  const authors = known
+    ? known.authors.filter((author) => !isUnknownAuthor(author.name)).map((author) => decodeHTML(author.name).replace(/\|/g, ','))
+    : [];
   const context = { authors, year, publisher: known?.publisher ? decodeHTML(known.publisher.name) : null };
   credit = bookCredit(context);
   creator = authors.slice(0, 5).map((name) => ({ '@type': 'Person', name }));

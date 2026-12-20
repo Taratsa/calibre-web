@@ -1,4 +1,4 @@
-// The gallery's own sitemaps: one `/sitemaps/galeri-<n>.xml` per `sitemap_page_size` photos worth indexing (the
+// The gallery's own sitemaps: one `/sitemaps/galeri/<n>.xml` per `sitemap_page_size` photos worth indexing (the
 // backend's `indexable!` rule), each entry a photo page with its image (`<image:image>`: location, caption, title).
 // They are built from the live backend on request, not from the reseeded snapshot, because a scan adds photos for days
 // between reseeds. `/sitemap.xml` lists them beside the catalogue's chunks.
@@ -19,7 +19,7 @@ function escapeXml(value: string): string {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '');
 }
 
-export const galleryChunkPath = (n: number): string => `/sitemaps/galeri-${n}.xml`;
+export const galleryChunkPath = (n: number): string => `/sitemaps/galeri/${n}.xml`;
 
 /** How many gallery sitemap files `indexable` photos need at `pageSize` each; none when there is nothing to list. */
 export const galleryChunkCount = (indexable: number, pageSize: number): number =>
