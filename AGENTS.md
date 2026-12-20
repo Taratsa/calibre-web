@@ -50,10 +50,21 @@ docker compose logs -f
   request (`books/<id>.json`, `clippings/`, `video-transcripts/`), but the memoised snapshots (`readDataJson`) only after
   a restart, so `build-frontend.sh` still recreates the container. The seed writes by temporary file + rename and leaves
   byte-identical files alone (a second seed with no change moved 3 files in 6 s; the first moved 35 in 33 s).
-- The Astro build and SSR runtime are Bun, not Node: `frontend/Dockerfile` uses `oven/bun:canary-slim` (Bun 1.5.0 at
-  2026-12-18) for both stages, runs `bun run build`, and starts `bun ./dist/server/entry.mjs` (the Node adapter's
-  standalone output runs unchanged on Bun; the compose healthcheck is `bun -e` too). Node is only needed on the host
-  for npm lockfile maintenance.
+- The Astro build and SSR runtime are Bun, not Node: `frontend/Dockerfile` is pinned to `oven/bun:1.5.0-slim` (the host
+  Bun is 1.5.0 too; raise both together) and runs `bun run build`. **The server is compiled ahead of time** (2026-12-20,
+  Bun 1.5 `bun compile`, documented by Bun as experimental): the `aot` stage runs `bun compile ./dist/server/entry.mjs
+  --asset dist/client --outfile /app/server-aot` and the runtime stage holds only that executable (no `node_modules`,
+  no `dist`); the Bun image stays the base because the compose healthcheck is `bun -e`. Measured against the previous
+  interpreted image, same 1,400-request mix (book, search, OCR text, OG, entity pages; 8 workers; two runs each): CPU
+  14 s against 17-28 s, peak RSS 515 MB against 711-744 MB, p99 187-203 ms against 226-249 ms; the image went from 669 to
+  413 MB and the build takes ~22 s. 36 routes compared with production (HTML, feeds, sitemaps, `.torrent`, pdf.js, three
+  OG PNGs through `@napi-rs/image`) were byte-identical, headers included; live container RSS 287 MB after a restart
+  (877 MB before, after hours of traffic, so not a like-for-like figure). A type error or an unresolvable import now
+  fails the image build. The build warns about the `@napi-rs/image` native loader and non-constant `require()`s; they
+  work, but a code path nobody requested could throw at run time, so check `docker logs pustaka-astro` after a deploy.
+  Roll back with the previous tag (`pustaka-astro:pre-aot-20261220` is the interpreted image) or a runtime stage that
+  copies `dist` plus a production `node_modules` and starts `bun ./dist/server/entry.mjs`. Node is only needed on the
+  host for npm lockfile maintenance.
 - **Type check: `bun run check`** (`astro check`, in `frontend/`; exit 1 on any error, so it is usable in CI). It
   type-checks `.astro` files, which `tsc` and Oxlint do not, and runs `astro sync` first. `astro check` refuses
   TypeScript 7 ("does not currently support TypeScript 7.0") and `@astrojs/check` 0.9.12 accepts only `^5 || ^6`, so
