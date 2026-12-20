@@ -123,7 +123,7 @@ mod tests {
             content_security_policy(
                 "https://www.googletagmanager.com,https://www.google-analytics.com/,https://umami.kenadera.org,https://static.cloudflareinsights.com/"
             ),
-            "default-src https://www.googletagmanager.com https://www.google-analytics.com/ https://umami.kenadera.org https://static.cloudflareinsights.com/ 'self' 'unsafe-inline' 'unsafe-eval'; font-src 'self' data:; img-src 'self' data:; object-src 'none';"
+            "default-src https://www.googletagmanager.com https://www.google-analytics.com/ https://umami.kenadera.org https://static.cloudflareinsights.com/ 'self' 'unsafe-inline' 'unsafe-eval'; font-src 'self' data:; img-src 'self' data:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self';"
         );
     }
 

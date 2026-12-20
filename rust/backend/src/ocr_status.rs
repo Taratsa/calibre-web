@@ -572,7 +572,7 @@ mod tests {
         };
         assert_eq!(
             cache_file_name(&epub),
-            "7-98e365e43e2ebe86d93d6fbff51129eb5f78864fcc9dc51a4f3ff0c6236794fb.json"
+            "7-52e8b6ef0185033aabb22973e7c40226dae43721a039c8af83496357b406af38.json"
         );
         let pdf = CacheKey {
             book_id: 7,

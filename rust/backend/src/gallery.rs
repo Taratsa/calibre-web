@@ -157,7 +157,9 @@ pub fn prune(app_db: &Path, metadata_db: &Path) -> Result<usize, String> {
             .prepare("SELECT book, lower(format) FROM data WHERE upper(format) IN ('PDF', 'EPUB')")
             .map_err(|e| e.to_string())?;
         statement
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| e.to_string())?
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?
@@ -168,7 +170,9 @@ pub fn prune(app_db: &Path, metadata_db: &Path) -> Result<usize, String> {
             .prepare("SELECT book, format FROM scans")
             .map_err(|e| e.to_string())?;
         statement
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?
@@ -206,6 +210,12 @@ impl Job for GalleryScan {
     }
 
     fn cancellable(&self) -> bool {
+        true
+    }
+
+    /// It writes only the `photos` and `scans` tables, which no other task touches, and reads the library files
+    /// read-only, so with more than one worker it may overlap the OCR, analysis, tone and entity jobs.
+    fn parallel_safe(&self) -> bool {
         true
     }
 
@@ -377,7 +387,8 @@ fn photo_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
     }))
 }
 
-const SELECT: &str = "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt
+const SELECT: &str =
+    "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt
     FROM main.photos p JOIN calibre.books b ON b.id = p.book";
 
 fn json_ok(value: serde_json::Value) -> Response {
@@ -577,13 +588,7 @@ fn resize_webp(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut child = Command::new("convert")
         .args(["webp:-", "-filter", "Lanczos", "-resize"])
         .arg(format!("{THUMB_EDGE}x{THUMB_EDGE}>"))
-        .args([
-            "-colorspace",
-            "sRGB",
-            "-quality",
-            WEBP_QUALITY,
-            "webp:-",
-        ])
+        .args(["-colorspace", "sRGB", "-quality", WEBP_QUALITY, "webp:-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -606,6 +611,19 @@ fn resize_webp(bytes: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scan queued behind a running OCR scan waited until it ended (`Photo Gallery Scan` stayed "Waiting" for hours)
+    /// because a job is exclusive unless it says otherwise.
+    #[test]
+    fn the_scan_may_run_beside_other_parallel_safe_tasks() {
+        let job = GalleryScan {
+            app_db: PathBuf::new(),
+            settings: crate::settings::Settings::default(),
+            book: None,
+            limit: 0,
+        };
+        assert!(job.parallel_safe());
+    }
 
     fn insert(conn: &Connection, book: i64, format: &str) {
         conn.execute(
@@ -674,15 +692,27 @@ mod tests {
             .prepare("SELECT id, format, page, score, alt, image FROM photos ORDER BY id")
             .unwrap()
             .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
             })
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(rows[0], (3, "pdf".into(), 2, Some(0.8), String::new(), vec![1, 2]));
+        assert_eq!(
+            rows[0],
+            (3, "pdf".into(), 2, Some(0.8), String::new(), vec![1, 2])
+        );
         assert_eq!(rows[1].0, 9);
         let scan: (String, i64) = conn
-            .query_row("SELECT format, done FROM scans WHERE book = 7", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row("SELECT format, done FROM scans WHERE book = 7", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .unwrap();
         assert_eq!(scan, ("pdf".into(), 4));
         // The next photo continues after the highest old id, and a second open changes nothing.
