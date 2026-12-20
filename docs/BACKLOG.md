@@ -96,6 +96,56 @@ labels AND disgust/surprise ranked above chance on BRIGHTER. Otherwise keep the 
 **Time:** GPU fine-tune is minutes to an hour; on this CPU box it would have been about 4-7 hours, which is why it
 moved to the GPU machine. Integration here is about 40 minutes plus the pass restart.
 
+## Validate the 3000 px cap of the lossy PDF compression against OCR
+
+**Status (2026-12-19):** `LOSSY_MAX_EDGE_PX` (3000, `rust/backend/src/pdf_audit.rs`) came from one book (28549, PSNR only), so
+the "Also shrink large page images" option (`lossy=1`) has no OCR evidence behind it. The replace mode deletes the original
+and there is no off-host backup, so a bad cap is unrecoverable. Compression itself is in
+[`AGENTS.md`](../AGENTS.md) ("PDF compression audit and compression").
+
+**What was measured** (TurboOCR at `100.73.167.16:8020`, the app's request parameters, Ghostscript 10.05.1 with the exact
+`gs_command` flags, long-edge caps 4000/3500/3000/2500/2048 px, original OCR run twice = identical, so differences are
+compression):
+- 4 born-digital documents rasterized to ~4200 px JPEG (known text): word recall 87.9% original, 87.8% at 3000, 87.6% at
+  2500, 87.1% at 2048, 87.6% at 1500. Clean pages lose almost nothing.
+- 21 newspaper pages (JPEG/JPX, 3172-7380 px, 12 titles). The embedded text layer was the only reference and is weak: on 13
+  of 21 pages even the original OCR agrees under 25% with it. On the 8 usable pages, mean change in word F1 vs the layer was
+  -0.3 (4000), +0.4 (3000), +0.9 (2500), +2.3 (2048) points, but single pages moved 5-7 points either way at 3000 px and
+  below. **Inconclusive**: neither "3000 is safe" nor "3000 is too aggressive" is shown.
+- The one dense 1914 newspaper (21731) fell from 89.9% to 40.7% overlap with its own original OCR between 3000 and 1500 px.
+- Sizes: at 3000 px a page is ~68% of the original, but 100-137% for small 75 ppi JPX scans (Ghostscript re-encodes them
+  larger). `compress_pdf` already refuses a result that is not smaller, so this is a no-op, not a regression.
+- TurboOCR `autorotate` flipped a page's orientation in 7 of 87 compressed runs (e.g. 30870 lost 18 points at 3500 and 3000
+  px because it was read sideways). That is OCR instability, not compression, but a replaced PDF can inherit it.
+
+**To finish**
+1. Pick 10-20 newspaper pages across the three size bands (3000-3700, 4400-4800, 6000-7400 px) and hand-correct their text
+   (a human, not the embedded layer). Ground truth is what is missing.
+2. Re-run the sweep at 3000, 3500, 4000 px and the original with the app's TurboOCR parameters, ONE request at a time, and
+   score CER/WER against the corrected text. Decide the acceptable loss first (for example mean CER +0.5 points, no page
+   over +2).
+3. Keep `LOSSY_MAX_EDGE_PX` or change it; put the numbers in `AGENTS.md` and delete this item. Consider showing the OCR
+   risk on the button, or refusing lossy for newspapers, if the dense pages degrade.
+
+**Gotcha found on the way:** two concurrent `/ocr/stream` requests made 16 of 108 large-page requests fail with
+`PDF_RENDER_FAILED`; every one passed when retried alone. `OCR_LOCK` in `ocr_extract.rs` already serialises requests inside
+the backend, so keep that when adding a second OCR worker (the queue's `OcrScan` is `parallel_safe` only against other task
+kinds, never against itself, but a shell `ocr-scan` or a reader request is a second caller outside that rule).
+
+## Parallel queue workers: not yet built or deployed
+
+**Status (2026-12-19):** the code is written (`jobs.rs` `Queue::set_workers`/`parallel_safe`, `queue_admin.rs`
+`POST /admin/queue-workers`, dashboard select "Tasks running at once", tests in `jobs::tests`) but uncommitted and not in an
+image. The tree does not compile because of someone else's pending change: `rust/backend/src/analysis_job.rs:527` calls
+`Builder::with_stopwords(stopwords, language_words)` with two arguments while `rust/taratsa_text/src/corpus.rs` takes one.
+In a scratch copy with that one call patched, `jobs::` and `admin_dashboard::` pass (17 tests, 40 of 40 runs).
+
+**To finish:** finish the `taratsa_text`/`analysis_job` change, then `cargo fmt --check && cargo clippy --release
+--all-targets && cargo test --release` in `rust/backend`, build the image, set the dashboard value to 2, and watch a real
+OCR scan beside a corpus rebuild. Not measured: contention between the OCR scan and a corpus rebuild on this disk, and
+whether Manticore and the NER host tolerate two jobs. Default stays 1, so shipping it changes nothing until the setting is
+raised. Document the setting in `AGENTS.md` ("Job queue and `/tasks`") when it ships.
+
 ## Related open items
 
 - **Sentence-tone pass is running** (started 2026-11-26 17:3x, about 22 hours at ~970 books/hour, tone version 5).
