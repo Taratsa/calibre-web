@@ -4,7 +4,7 @@ import { renderGallerySitemap } from '~/utils/gallery-sitemap';
 
 export const prerender = false;
 
-// `/sitemaps/galeri/<n>.xml`: the n-th page of photos worth indexing. Photos are listed by id, so a full page never changes.
+// `/sitemaps/galeri/<n>.xml`: the n-th page of public photos, ordered by id.
 export const GET: APIRoute = async ({ params }) => {
   const chunk = params.chunk ?? '';
   if (!/^(0|[1-9]\d{0,5})$/.test(chunk)) return new Response(null, { status: 404 });

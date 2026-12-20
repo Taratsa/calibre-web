@@ -103,7 +103,7 @@ if (photo) {
   ogImageWidth={photo?.width}
   ogImageHeight={photo?.height}
   ogType="website"
-  noindex={!photo || !photo.indexable}
+  noindex={!photo}
 >
   {photo && <Fragment slot="head"><script type="application/ld+json" set:html={jsonLd} /></Fragment>}
 

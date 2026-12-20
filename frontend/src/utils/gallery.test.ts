@@ -50,15 +50,6 @@ describe('parsePhoto', () => {
   });
 });
 
-describe('indexable', () => {
-  // The numbers are in gallery.rs `indexable!`; this only pins how the page reads the flag it is given.
-  test('is read from the backend, and a backend that does not send it is read as indexable', () => {
-    expect(parsePhoto({ ...pdf, indexable: false })?.indexable).toBe(false);
-    expect(parsePhoto({ ...pdf, indexable: true })?.indexable).toBe(true);
-    expect(parsePhoto(pdf)?.indexable).toBe(true);
-  });
-});
-
 describe('bookCredit', () => {
   const none = { authors: [], year: null, publisher: null };
 
@@ -135,9 +126,9 @@ describe('the sitemap listing', () => {
 
 describe('parseBookCounts', () => {
   test('maps each book to its photo count', () => {
-    const parsed = parseBookCounts({ books: [[1, 5], [2, 3]], indexable: 6, sitemap_page_size: 10000 });
+    const parsed = parseBookCounts({ books: [[1, 5], [2, 3]], indexable: 8, sitemap_page_size: 10000 });
     expect(parsed?.counts.get(2)).toBe(3);
-    expect(parsed?.indexable).toBe(6);
+    expect(parsed?.indexable).toBe(8);
     expect(parseBookCounts({ books: [[1, 0]], indexable: 0, sitemap_page_size: 10000 })).toBeNull();
     expect(parseBookCounts({ books: [], indexable: 'x', sitemap_page_size: 10000 })).toBeNull();
   });

@@ -386,26 +386,11 @@ fn photo_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
         "score": row.get::<_, Option<f64>>(6)?,
         "format": row.get::<_, String>(7)?,
         "alt": row.get::<_, String>(8)?,
-        "indexable": row.get::<_, bool>(9)?,
     }))
 }
 
-/// A photo worth a search result of its own: big enough to be a picture (not an ornament or a sliver), not an
-/// uncertain detection, and not a strip. The rest stay reachable from the grid and the book but are `noindex` and out
-/// of the sitemap, because hundreds of near-identical thin pages dilute the ones that matter. Keep the three
-/// thresholds in step with `frontend/src/utils/gallery.ts` (`photoText`) and AGENTS.md.
-macro_rules! indexable {
-    () => {
-        "(p.width * p.height >= 160000 AND min(p.width, p.height) >= 200 \
-         AND max(p.width, p.height) <= 5 * min(p.width, p.height) AND (p.score IS NULL OR p.score >= 0.8))"
-    };
-}
-
-const SELECT: &str = concat!(
-    "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt, ",
-    indexable!(),
-    " FROM main.photos p JOIN calibre.books b ON b.id = p.book"
-);
+const SELECT: &str = "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt
+    FROM main.photos p JOIN calibre.books b ON b.id = p.book";
 
 fn json_ok(value: serde_json::Value) -> Response {
     let mut response = (StatusCode::OK, value.to_string()).into_response();
@@ -489,8 +474,7 @@ async fn list(
 /// Photos of a sitemap page: a few MB of JSON and XML per request, and far under Google's 50,000-URL cap.
 const SITEMAP_PAGE: i64 = 10_000;
 
-/// `GET /api/gallery/sitemap?page=N`: the photos worth indexing (see `indexable!`), oldest id first so a page never
-/// changes once full, as `{total, items: [{id, book, page, format, width, height, alt, title}]}` with no image bytes.
+/// `GET /api/gallery/sitemap?page=N`: every guest-visible photo, oldest id first, without image bytes.
 async fn sitemap(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HashMap<String, String>>,
@@ -509,7 +493,7 @@ async fn sitemap(
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
             return Ok(json!({"total": 0, "items": []}));
         };
-        let from = concat!(" FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE ", indexable!());
+        let from = " FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE 1 = 1";
         let total: i64 = conn.query_row(
             &format!("SELECT count(*){from}{filter}"),
             rusqlite::params_from_iter(values.iter()),
@@ -552,20 +536,15 @@ async fn books(State(state): State<Arc<AppState>>) -> Response {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
             return Ok(json!({"books": [], "indexable": 0, "sitemap_page_size": SITEMAP_PAGE}));
         };
-        let indexable: i64 = conn.query_row(
-            &format!(
-                "SELECT count(*) FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE {}{filter}",
-                indexable!()
-            ),
-            rusqlite::params_from_iter(values.iter()),
-            |row| row.get(0),
-        )?;
+        let mut indexable = 0i64;
         let mut statement = conn.prepare(&format!(
             "SELECT p.book, count(*) FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE 1 = 1{filter} GROUP BY p.book ORDER BY p.book"
         ))?;
         let books = statement
             .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                Ok(json!([row.get::<_, i64>(0)?, row.get::<_, i64>(1)?]))
+                let count: i64 = row.get(1)?;
+                indexable += count;
+                Ok(json!([row.get::<_, i64>(0)?, count]))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"books": books, "indexable": indexable, "sitemap_page_size": SITEMAP_PAGE}))

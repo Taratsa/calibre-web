@@ -1648,13 +1648,8 @@ Two live search systems (plus the legacy advanced-search form):
   book first), `GET /api/gallery/<id>` and `GET /api/gallery/<id>/image[?size=sm]` (WebP; `sm` is a 480 px thumbnail
   cached in `CACHE_DIRECTORY/gallery`). Astro: `/galeri/` (grid, `?page=N`), `/galeri/<id>/` (detail with a link to
   `/read/<book>/pdf#page=<n>`) and `/galeri/<id>/image` (proxy). No Caddy change is needed (Astro is the default route).
-- **Gallery SEO (2026-12-20)**: a photo is *indexable* when it has at least 160,000 pixels, a short side of 200 px, an
-  aspect of at most 5:1 and a detector score of 0.8 or none (a whole EPUB image). The rule lives ONCE in
-  `gallery::indexable!` (SQL) and reaches the page as `indexable` on every photo record; `/galeri/<id>/` is
-  `noindex,follow` otherwise and the photo stays in the grid and the book's own gallery. Measured 2026-12-20 while the
-  scan was running: 9,609 of 10,846 photos qualify (EPUB 9,119 of 9,887; PDF 490 of 959, because a detector score under
-  0.8 or a crop under 160,000 pixels is common on scanned pages). Change a threshold in `indexable!` only: the
-  frontend reads the flag, not the numbers.
+- **Gallery SEO**: every public photo page is indexable and included in the image sitemaps regardless of dimensions,
+  aspect ratio or detector confidence. Guest visibility rules still apply.
   - **Sitemaps**: `/sitemap.xml` becomes an index that lists the catalogue's `/sitemaps/<n>.xml` plus
     `/sitemaps/galeri/<n>.xml`, one per 10,000 indexable photos (`GET /api/gallery/sitemap?page=N`, oldest id first, so a
     full page never changes; `GET /api/gallery/books` gives the count that decides how many files exist). Each entry has

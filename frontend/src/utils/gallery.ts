@@ -21,12 +21,6 @@ export interface Photo {
   format: PhotoFormat;
   /** The EPUB author's own alt text or figure caption; always "" for a PDF. Untrusted text: never `set:html`. */
   alt: string;
-  /**
-   * Worth a search result of its own (the backend's `indexable!` rule: at least 160,000 pixels, short side 200, at most
-   * 5:1, detector score 0.8 or none). A page for any other photo is `noindex` and out of the sitemap. A backend that
-   * does not send the field is read as indexable, so a rollback cannot silently noindex the whole gallery.
-   */
-  indexable: boolean;
 }
 
 export interface GalleryPage {
@@ -62,7 +56,6 @@ export function parsePhoto(raw: unknown): Photo | null {
     score: r.score === null ? null : Math.min(1, Math.max(0, r.score as number)),
     format: r.format === 'epub' ? 'epub' : 'pdf',
     alt: normalizeText((r.alt as string | undefined) ?? ''),
-    indexable: r.indexable !== false,
   };
 }
 

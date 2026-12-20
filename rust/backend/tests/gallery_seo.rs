@@ -37,7 +37,7 @@ fn json(bytes: &[u8]) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn only_sizeable_confident_photos_are_indexable_and_the_image_has_validators() {
+async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
         dir.path().join(".key"),
@@ -76,19 +76,19 @@ async fn only_sizeable_confident_photos_are_indexable_and_the_image_has_validato
         )
         .unwrap();
 
-    // (book, format, page, width, height, score, indexable?)
+    // Include low-confidence detections, small images and narrow strips.
     let photos = [
-        (1, "pdf", 1, 800, 600, Some(0.95), true), // 1: a good photo
-        (1, "pdf", 2, 800, 600, Some(0.79), false), // 2: score just under the bar
-        (1, "pdf", 3, 800, 600, Some(0.80), true), // 3: score exactly on it
-        (1, "epub", 4, 399, 400, None, false),     // 4: 159,600 px, under the area bar
-        (1, "epub", 5, 400, 400, None, true),      // 5: exactly 160,000 px, a whole EPUB image
-        (2, "epub", 1, 1000, 200, None, true),     // 6: 5:1 exactly, area 200k: the widest allowed
-        (2, "epub", 2, 2000, 300, None, false),    // 7: 6.7:1, a strip
-        (2, "pdf", 7, 1000, 199, Some(0.9), false), // 8: short side under 200
+        (1, "pdf", 1, 800, 600, Some(0.95)),
+        (1, "pdf", 2, 800, 600, Some(0.79)),
+        (1, "pdf", 3, 800, 600, Some(0.80)),
+        (1, "epub", 4, 399, 400, None),
+        (1, "epub", 5, 400, 400, None),
+        (2, "epub", 1, 1000, 200, None),
+        (2, "epub", 2, 2000, 300, None),
+        (2, "pdf", 7, 1000, 199, Some(0.9)),
     ];
     let store = gallery::open(&app_db).unwrap();
-    for (book, format, page, width, height, score, _) in photos {
+    for (book, format, page, width, height, score) in photos {
         store
             .execute(
                 "INSERT INTO photos (book, format, page, width, height, score, alt, image) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7)",
@@ -103,30 +103,7 @@ async fn only_sizeable_confident_photos_are_indexable_and_the_image_has_validato
         Some(b"gallery-seo-test-secret-key-0123456789".to_vec());
     let app = router(state);
 
-    // The list tells the page whether to index each photo, by the same rule as the sitemap.
-    let (status, _, body) = get(&app, "/api/gallery?page=1", None).await;
-    assert_eq!(status, StatusCode::OK);
-    let list = json(&body);
-    let mut flags: Vec<(i64, bool)> = list["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| {
-            (
-                item["id"].as_i64().unwrap(),
-                item["indexable"].as_bool().unwrap(),
-            )
-        })
-        .collect();
-    flags.sort();
-    let expected: Vec<(i64, bool)> = photos
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (i as i64 + 1, p.6))
-        .collect();
-    assert_eq!(flags, expected);
-
-    // The sitemap lists exactly the indexable ones, oldest id first, with what an entry needs and no image bytes.
+    let want: Vec<i64> = (1..=photos.len() as i64).collect();
     let (status, _, body) = get(&app, "/api/gallery/sitemap?page=1", None).await;
     assert_eq!(status, StatusCode::OK);
     let sitemap = json(&body);
@@ -135,11 +112,6 @@ async fn only_sizeable_confident_photos_are_indexable_and_the_image_has_validato
         .unwrap()
         .iter()
         .map(|i| i["id"].as_i64().unwrap())
-        .collect();
-    let want: Vec<i64> = expected
-        .iter()
-        .filter(|(_, ok)| *ok)
-        .map(|(id, _)| *id)
         .collect();
     assert_eq!(ids, want);
     assert_eq!(sitemap["total"], want.len() as i64);

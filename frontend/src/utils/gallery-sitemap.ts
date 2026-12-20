@@ -1,5 +1,4 @@
-// The gallery's own sitemaps: one `/sitemaps/galeri/<n>.xml` per `sitemap_page_size` photos worth indexing (the
-// backend's `indexable!` rule), each entry a photo page with its image (`<image:image>`: location, caption, title).
+// Gallery sitemaps list every public photo page with its image, caption and title.
 // They are built from the live backend on request, not from the reseeded snapshot, because a scan adds photos for days
 // between reseeds. `/sitemap.xml` lists them beside the catalogue's chunks.
 import { photoAlt, photoImagePath, photoPath, type SitemapPhoto } from './gallery';
