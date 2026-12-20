@@ -705,6 +705,10 @@ impl Job for TextAnalysis {
         "Text analysis".to_owned()
     }
 
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
         ctx.message("Building corpus statistics");
         let entries = load_entries(&self.metadata_db, None, true)?;

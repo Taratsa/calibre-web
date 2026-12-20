@@ -596,6 +596,10 @@ impl Job for EntityExtraction {
         "Entity extraction".to_owned()
     }
 
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn cancellable(&self) -> bool {
         true
     }

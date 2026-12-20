@@ -587,48 +587,62 @@ async fn the_rebuild_button_drops_the_request_file_that_rebuildd_watches() {
         finished.contains("Frontend rebuilt and recreated"),
         "{finished}"
     );
+}
 
-    // The dashboard reaches the handler by a POST form carrying the CSRF token (a plain link was a GET, answered 405),
-    // and shows the outcome the redirect carries.
-    let dashboard = request(
+#[tokio::test]
+async fn dashboard_limits_private_data_and_issues_a_session_bound_worker_form() {
+    let f = fixture();
+    let path = "/api/admin/dashboard";
+    let guest = request(&f, "GET", path, None, None).await;
+    assert_eq!(guest.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(guest.headers[header::CACHE_CONTROL], "private, no-store");
+    let login = request(&f, "GET", "/login", None, None).await;
+    let other = request(
         &f,
-        "GET",
-        "/admin/view?rebuild=queued",
-        Some(&session),
-        None,
+        "POST",
+        "/login",
+        login.cookie().as_deref(),
+        Some(format!(
+            "username=hermes&password=correct+horse&csrf_token={}",
+            login.csrf()
+        )),
     )
     .await;
-    assert_eq!(dashboard.status, StatusCode::OK);
+    let limited = request(&f, "GET", path, other.cookie().as_deref(), None).await;
+    let account: serde_json::Value = serde_json::from_str(&limited.body).unwrap();
+    assert_eq!(account["name"], "hermes");
+    assert_eq!(account["admin"], false);
+    assert!(account.get("dashboard").is_none());
+    assert!(!limited.body.contains("a@example.org"));
+    let (session, _) = sign_in(&f, "adminzxc").await;
+    let full = request(&f, "GET", path, Some(&session), None).await;
+    assert_eq!(full.headers["cloudflare-cdn-cache-control"], "no-store");
+    assert_eq!(full.headers[header::CACHE_CONTROL], "private, no-store");
+    let body: serde_json::Value = serde_json::from_str(&full.body).unwrap();
+    let data = &body["dashboard"];
     assert!(
-        dashboard
-            .body
-            .contains("<form method=\"post\" action=\"/admin/rebuild\">"),
-        "the rebuild control must be a POST form"
+        data["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["email"] == "a@example.org")
     );
-    // The token embeds a timestamp, so it is not compared with the one sign-in minted: it must be present and non-empty.
-    let marker = "name=\"csrf_token\" value=\"";
-    let at = dashboard
-        .body
-        .find(marker)
-        .expect("the form carries a csrf_token");
-    assert!(
-        !dashboard.body[at + marker.len()..].starts_with('"'),
-        "the csrf_token must not be empty"
-    );
-    assert!(!dashboard.body.contains("href=\"/admin/rebuild\""));
-    for job in [
-        "/ocr/scan",
-        "/analysis/run",
-        "/sentiment/run",
-        "/fulltext/run",
-        "/ajax/updateThumbnails",
-        "/metadata_backup",
-    ] {
-        assert!(
-            dashboard.body.contains(&format!("hx-post=\"{job}\"")),
-            "{job} needs a button that POSTs"
-        );
+    let token = data["csrf"].as_str().unwrap();
+    for (csrf, workers, expected) in [("bad", 2, "csrf"), (token, 0, "error"), (token, 2, "saved")]
+    {
+        let result = request(
+            &f,
+            "POST",
+            "/admin/queue-workers",
+            Some(&session),
+            Some(format!("csrf_token={csrf}&workers={workers}")),
+        )
+        .await;
+        assert_eq!(result.location(), format!("/admin/view?workers={expected}"));
     }
-    assert!(!dashboard.body.contains("data-action="));
-    assert!(dashboard.body.contains("Frontend rebuild requested"));
+    let updated = request(&f, "GET", path, Some(&session), None).await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&updated.body).unwrap()["dashboard"]["workers"],
+        2
+    );
 }

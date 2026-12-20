@@ -1,0 +1,90 @@
+---
+import AdminLayout from '~/layouts/AdminLayout.astro';
+import { dashboard } from '~/utils/admin-dashboard';
+const account = await dashboard(Astro.request);
+if (account instanceof Response) return account;
+if (!account.dashboard) return new Response(account.locale.startsWith('en') ? 'Only administrators can view the dashboard.' : 'Hanya administrator yang dapat melihat dasbor.', { status: 403 });
+const { users, workers, max_workers, csrf, torrent } = account.dashboard;
+const jobs = [
+  ['/ocr/scan', 'Precompute OCR cache'], ['/analysis/run', 'Compute text analysis'],
+  ['/sentiment/run', 'Compute sentence tone'], ['/admin/entities/run', 'Extract entity mentions'],
+  ['/fulltext/run', 'Rebuild full-text index'], ['/ajax/updateThumbnails', 'Refresh thumbnail cache'],
+  ['/metadata_backup', 'Back up metadata'], ['/admin/gallery/scan', 'Scan for photographs (Galeri)'],
+];
+const config = [
+  ['/admin/config', 'Basic Configuration'], ['/admin/dbconfig', 'Database Configuration'],
+  ['/admin/viewconfig', 'UI Configuration'], ['/admin/mailsettings', 'Email Settings'],
+  ['/admin/scheduledtasks', 'Scheduled Tasks'],
+];
+const management = [
+  ['/admin/books', 'Manage Books'], ['/duplicates', 'Duplicates'], ['/admin/authors', 'Authors'],
+  ['/admin/clippings', 'Clippings'], ['/admin/audit_log', 'Audit Log'], ['/admin/logfile', 'Logs'],
+];
+const query = Astro.url.searchParams;
+const notice = new Map([
+  ['rebuild=queued', "Frontend rebuild requested; it starts after the daemon's next check."],
+  ['rebuild=error', 'The rebuild request could not be written.'],
+  ['rebuild=csrf', 'The rebuild request was refused: the form expired. Try again.'],
+  ['workers=saved', 'Parallel task limit saved.'], ['workers=error', 'The parallel task limit could not be saved.'],
+  ['workers=csrf', 'The parallel task limit was refused: the form expired. Try again.'],
+  ['done=user-deleted', 'User deleted.'],
+]);
+const message = [...notice].find(([key]) => { const [name, value] = key.split('='); return query.get(name) === value; })?.[1];
+const file = torrent?.entry;
+const size = (n: number) => n >= 1e12 ? `${(n / 1e12).toFixed(2)} TB` : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${(n / 1e6).toFixed(1)} MB`;
+---
+<AdminLayout account={account}>
+  {message && <p role="status">{message}</p>}
+  {query.has('error') && <p role="alert">{query.get('error')}</p>}
+  <h1 class="plain-title">Administration</h1>
+  <p class="plain-subtitle">Manage users, library settings, and background work.</p>
+  <section class="plain-section">
+    <h2>Users</h2>
+    <div class="plain-table-wrap"><table>
+      <thead><tr><th>Username</th><th>Email</th><th>Downloads</th><th>Admin</th><th>Upload</th></tr></thead>
+      <tbody>{users.map(user => <tr>
+        <td><a href={`/admin/user/${user.id}`}>{user.name}</a></td><td>{user.email}</td><td>{user.downloads}</td>
+        <td>{user.role & 1 ? 'On' : 'Off'}</td><td>{user.role & 4 ? 'On' : 'Off'}</td>
+      </tr>)}</tbody>
+    </table></div>
+    <p><a class="button" href="/admin/user/new">Add New User</a></p>
+  </section>
+  <section class="plain-section">
+    <h2>Configuration</h2>
+    <p class="plain-links">{config.map(([href, label]) => <a class="button" href={href}>{label}</a>)}</p>
+  </section>
+  <section class="plain-section">
+    <h2>Library jobs</h2>
+    <div class="plain-links">{jobs.map(([path, label]) => <span>
+      <button type="button" data-job={path}>{label}</button> <output aria-live="polite"></output>
+    </span>)}</div>
+    <p class="plain-links"><a class="button" href="/tasks">View Tasks</a><a class="button" href="/admin/pdf-audit">PDF Compression Audit</a><a class="button" href="/admin/fixity">Checksums</a></p>
+    <form method="post" action="/admin/rebuild">
+      <input type="hidden" name="csrf_token" value={csrf} />
+      <button type="submit">Reseed and Rebuild Frontend</button>
+    </form>
+    <form method="post" action="/admin/queue-workers">
+      <input type="hidden" name="csrf_token" value={csrf} />
+      <label>Tasks running at once <select name="workers">
+        {Array.from({length: max_workers}, (_, i) => <option value={i+1} selected={workers === i+1}>{i+1}</option>)}
+      </select></label> <button type="submit">Save</button>
+      <small> OCR scan, text analysis, sentence tone and entity extraction can overlap (one of each kind); every other task still runs alone.</small>
+    </form>
+  </section>
+  <section class="plain-section">
+    <h2>Torrents</h2>
+    {file ? <div class="plain-table-wrap"><table>
+      <thead><tr><th>Torrent</th><th>Created (UTC)</th><th>Files</th><th>Size</th><th>Pieces</th><th>Seeder</th><th>Info hash</th><th>Link</th></tr></thead>
+      <tbody><tr><td><a href={`/admin/torrent/file/${encodeURIComponent(file.torrent_file)}`}>{file.name}</a></td>
+        <td>{file.created}</td><td>{file.files}</td><td>{size(file.bytes)}</td><td>{file.pieces} x {file.piece_length / 1048576} MiB</td>
+        <td>{torrent?.state}</td><td><code>{file.infohash}</code></td><td>{file.magnet.startsWith('magnet:?') && <a href={file.magnet}>magnet</a>}</td>
+      </tr></tbody>
+    </table></div> : <p>No torrent has been built yet.</p>}
+    <p><a class="button" href="/admin/torrent">Manage Torrents</a></p>
+  </section>
+  <section class="plain-section">
+    <h2>Administration</h2>
+    <p class="plain-links">{management.map(([href, label]) => <a class="button" href={href}>{label}</a>)}</p>
+  </section>
+  <script is:inline src="/static/js/dashboard.js" defer></script>
+</AdminLayout>

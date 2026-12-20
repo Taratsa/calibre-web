@@ -44,9 +44,9 @@ pub mod fixity_job;
 pub mod format_upload;
 pub mod fts_index;
 pub mod fulltext;
+pub mod fulltext_index;
 pub mod gallery;
 pub mod gallery_scan;
-pub mod fulltext_index;
 pub mod health;
 pub mod jobs;
 pub mod legacy;
@@ -83,6 +83,7 @@ pub mod pdf_audit;
 pub mod plain;
 pub mod profile;
 pub mod pyjson;
+pub mod queue_admin;
 pub mod random;
 pub mod ratelimit;
 pub mod reader;
@@ -286,6 +287,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::duplicates_resolve::routes())
         .merge(crate::mail_admin::routes())
         .merge(crate::rebuild_admin::routes())
+        .merge(crate::queue_admin::routes())
         .merge(crate::torrent_admin::routes())
         .merge(crate::torrent_public::routes())
         .merge(crate::gallery::routes())

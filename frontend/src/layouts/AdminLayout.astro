@@ -1,0 +1,50 @@
+---
+import type { Account } from '~/utils/admin-dashboard';
+interface Props { account: Account }
+const { account } = Astro.props;
+const { instance, name, locale, admin, edit, dashboard } = account;
+const english = locale.startsWith('en');
+const t = (en: string, id: string) => english ? en : id;
+---
+<!doctype html>
+<html lang={english ? 'en' : 'id'}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>{instance} | Administration</title>
+    <link rel="icon" type="image/png" href="/static/favicon.png" />
+    <link rel="stylesheet" href="/static/plain.css" />
+  </head>
+  <body>
+    <header class="plain-header">
+      <a class="plain-brand" href="/"><img src="/static/logo-taratsa.png" alt="" /><span>{instance}</span></a>
+      <nav class="plain-nav" aria-label="Main navigation">
+        {dashboard && <label class="plain-upload-control"><span class="button">{t('Upload','Unggah')}</span>
+          <input id="plain-upload" type="file" name="btn-upload" accept={dashboard.upload_formats.split(',').map(x => x.trim()).filter(Boolean).map(x => x.startsWith('.') ? x : `.${x}`).join(',')} multiple hidden />
+        </label>}
+        <a href="/search/">{t('Search', 'Cari')}</a><a href="/tasks">{t('Tasks','Tugas')}</a>
+        {admin && <a href="/admin/view">Admin</a>}
+        {edit && <a href="/admin/books">{t('Manage Books','Kelola Buku')}</a>}
+        <a href="/me">{name}</a><a href="/logout">{t('Logout','Keluar')}</a>
+      </nav>
+    </header>
+    <main class="plain-wrap">
+      <div class="plain-page">
+        <slot />
+        {dashboard && <section id="plain-upload-panel" class="plain-upload-panel" aria-labelledby="plain-upload-title" hidden
+          data-url="/upload/books" data-token={dashboard.csrf} data-waiting={t('Waiting','Menunggu')}
+          data-processing={t('Upload done, processing, please wait...', 'Unggahan terkirim, sedang diproses...')}
+          data-failed={t('Error','Gagal')} data-done={t('Upload done','Unggahan selesai')} data-of={t('of','dari')} data-uploaded={t('uploaded','terunggah')}>
+          <h2 id="plain-upload-title">{t('Uploading...','Mengunggah...')}</h2>
+          <ul id="plain-upload-list" class="plain-upload-list"></ul>
+          <p id="plain-upload-summary" class="plain-muted" role="status" aria-live="polite"></p>
+          <div class="plain-actions"><button type="button" id="plain-upload-close" hidden>{t('Close','Tutup')}</button></div>
+          <script is:inline src="/static/js/upload.js" defer></script>
+        </section>}
+      </div>
+      <footer class="plain-footer">{instance}</footer>
+    </main>
+  </body>
+</html>

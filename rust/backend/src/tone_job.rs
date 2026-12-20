@@ -192,6 +192,10 @@ impl Job for SentenceTone {
         "Sentence tone".to_owned()
     }
 
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     /// The per-book button's task is tiny and hidden; only the library pass has controls.
     fn cancellable(&self) -> bool {
         self.book_ids.is_none()

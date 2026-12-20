@@ -8,13 +8,21 @@
 //! `Ended` at once and raises the flag the task polls with [`Ctx::cancelled`].
 //!
 //! Tasks run on `spawn_blocking`. A restart does not resume jobs.
+//!
+//! One task at a time is the default. An administrator may raise the number of workers (`Queue::set_workers`, stored in
+//! app.db): a task then starts beside the running ones only when it says it is [`Job::parallel_safe`] and so are all
+//! running tasks, and never beside another task of the same kind. Any other task still runs alone. Start order stays
+//! first come, first served: a task that has to wait for room holds the ones behind it.
 
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
+
+/// The most tasks the administrator may allow at once.
+pub const MAX_WORKERS: usize = 3;
 
 use rusqlite::{Connection, params};
 
@@ -49,6 +57,11 @@ pub trait Job: Send + 'static {
     }
     /// Does this task support checkpoint-and-resume pause? Paused tasks must return from `run` promptly.
     fn pausable(&self) -> bool {
+        false
+    }
+    /// May this task run beside other tasks when more than one worker is allowed? True only for work that touches
+    /// no state another task of a different kind writes (the OCR cache, the analysis stores, ...). Default: no.
+    fn parallel_safe(&self) -> bool {
         false
     }
     /// The work. `Err` becomes the task's error text and the `Fail` status.
@@ -149,6 +162,19 @@ struct Shared {
     next: AtomicU64,
     database: Option<PathBuf>,
     persistence: Mutex<()>,
+    /// How many tasks may run at once (1 = strictly one at a time).
+    workers: AtomicUsize,
+    running: Mutex<Running>,
+    /// Wakes the dispatcher when room appears: a task ended, the limit rose, a waiting task was cancelled or paused.
+    wake: Notify,
+}
+
+/// The tasks the dispatcher has started and not yet seen end.
+#[derive(Default)]
+struct Running {
+    names: Vec<String>,
+    /// A task that is not parallel-safe is running; it is always alone.
+    exclusive: bool,
 }
 
 /// A writer can hold `app.db` for seconds (a duplicate scan chunk, a bulk write) and SQLite's default 5 s wait gave up:
@@ -217,6 +243,36 @@ impl Shared {
         }
     }
 
+    /// Take a slot for a task of this kind if the rules allow it now.
+    fn try_begin(&self, safe: bool, name: &str) -> bool {
+        let mut running = self.running.lock().expect("running lock");
+        let allowed = if running.names.is_empty() {
+            true
+        } else {
+            let limit = self.workers.load(Ordering::SeqCst).max(1);
+            safe && !running.exclusive
+                && running.names.len() < limit
+                && !running.names.iter().any(|running| running == name)
+        };
+        if allowed {
+            running.names.push(name.to_owned());
+            running.exclusive = !safe;
+        }
+        allowed
+    }
+
+    fn end(&self, name: &str) {
+        let mut running = self.running.lock().expect("running lock");
+        if let Some(at) = running.names.iter().position(|running| running == name) {
+            running.names.swap_remove(at);
+        }
+        if running.names.is_empty() {
+            running.exclusive = false;
+        }
+        drop(running);
+        self.wake.notify_one();
+    }
+
     fn allocate(&self) -> u64 {
         let _guard = self.persistence.lock().expect("task persistence lock");
         let num = self.next.fetch_add(1, Ordering::SeqCst);
@@ -238,7 +294,8 @@ impl Shared {
 
 fn init_history(path: &Path) -> rusqlite::Result<(Vec<Record>, u64)> {
     let db = Connection::open(path)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS task_history (id INTEGER PRIMARY KEY, user TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL, status INTEGER NOT NULL, progress REAL NOT NULL, error TEXT, added TEXT NOT NULL, started TEXT, ended TEXT, scheduled INTEGER NOT NULL);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS job_queue_settings (id INTEGER PRIMARY KEY CHECK (id = 1), workers INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS task_history (id INTEGER PRIMARY KEY, user TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL, status INTEGER NOT NULL, progress REAL NOT NULL, error TEXT, added TEXT NOT NULL, started TEXT, ended TEXT, scheduled INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS task_history_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), next_id INTEGER NOT NULL);
         INSERT OR IGNORE INTO task_history_sequence (id, next_id) VALUES (1, 1);")?;
     db.execute("UPDATE task_history SET status = 1, error = 'Interrupted by backend restart', ended = ?1 WHERE status IN (0, 2)", [Utc::now().to_rfc3339()])?;
@@ -297,6 +354,27 @@ fn init_history(path: &Path) -> rusqlite::Result<(Vec<Record>, u64)> {
     Ok((records, next as u64))
 }
 
+fn read_workers(path: &Path) -> Option<usize> {
+    let db = Connection::open(path).ok()?;
+    let workers: i64 = db
+        .query_row(
+            "SELECT workers FROM job_queue_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    Some((workers.max(1) as usize).min(MAX_WORKERS))
+}
+
+fn save_workers(path: &Path, workers: usize) -> rusqlite::Result<()> {
+    let db = open_history(path)?;
+    db.execute(
+        "INSERT INTO job_queue_settings (id, workers) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET workers = excluded.workers",
+        [workers as i64],
+    )?;
+    Ok(())
+}
+
 fn save_view(path: &Path, view: &TaskView) -> rusqlite::Result<()> {
     let db = open_history(path)?;
     db.execute("INSERT INTO task_history (id, user, name, message, status, progress, error, added, started, ended, scheduled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(id) DO UPDATE SET user=excluded.user, name=excluded.name, message=excluded.message, status=excluded.status, progress=excluded.progress, error=excluded.error, added=excluded.added, started=excluded.started, ended=excluded.ended, scheduled=excluded.scheduled", params![view.num as i64, view.user, view.name, view.message, view.stat as i64, view.progress, view.error, view.added.to_rfc3339(), view.started.map(|v| v.to_rfc3339()), view.ended.map(|v| v.to_rfc3339()), view.scheduled])?;
@@ -344,15 +422,36 @@ impl Queue {
             },
             None => (None, Vec::new(), 1),
         };
+        let workers = database.as_deref().and_then(read_workers).unwrap_or(1);
         let shared = Arc::new(Shared {
             records: Mutex::new(records),
             next: AtomicU64::new(next),
             database,
             persistence: Mutex::new(()),
+            workers: AtomicUsize::new(workers),
+            running: Mutex::new(Running::default()),
+            wake: Notify::new(),
         });
         let (sender, receiver) = mpsc::unbounded_channel();
         tokio::spawn(worker(shared.clone(), receiver, sender.downgrade()));
         Self { shared, sender }
+    }
+
+    /// How many tasks may run at once.
+    pub fn workers(&self) -> usize {
+        self.shared.workers.load(Ordering::SeqCst).max(1)
+    }
+
+    /// Allow `count` tasks at once (clamped to `1..=MAX_WORKERS`) and remember it across restarts. Returns the value
+    /// in force. Lowering it never stops a running task; it only holds back the next start.
+    pub fn set_workers(&self, count: usize) -> Result<usize, String> {
+        let count = count.clamp(1, MAX_WORKERS);
+        if let Some(path) = &self.shared.database {
+            save_workers(path, count).map_err(|error| error.to_string())?;
+        }
+        self.shared.workers.store(count, Ordering::SeqCst);
+        self.shared.wake.notify_one();
+        Ok(count)
     }
 
     /// `WorkerThread.add`. `user` is `None` for system tasks, who are listed as "System".
@@ -472,6 +571,7 @@ impl Queue {
                 return false;
             }
             record.cancel.store(true, Ordering::SeqCst);
+            self.shared.wake.notify_one();
             record.stat = if record.stat == Stat::Waiting {
                 Stat::Cancelled
             } else {
@@ -500,6 +600,7 @@ impl Queue {
         }
         record.pause.store(true, Ordering::SeqCst);
         record.pause_requested = true;
+        self.shared.wake.notify_one();
         true
     }
 
@@ -576,19 +677,24 @@ enum Start {
     Skip,
 }
 
+type Parked = Arc<Mutex<HashMap<u64, Entry>>>;
+
+/// The dispatcher: takes entries in order, waits until the rules let one start, and runs it on its own task so the
+/// next entry can be considered while it runs.
 async fn worker(
     shared: Arc<Shared>,
     mut receiver: mpsc::UnboundedReceiver<Command>,
     requeue: mpsc::WeakUnboundedSender<Command>,
 ) {
-    // Paused jobs wait here, not on the worker: the queue keeps running other tasks meanwhile.
-    let mut parked: HashMap<u64, Entry> = HashMap::new();
+    // Paused jobs wait here, not in a worker: the queue keeps running other tasks meanwhile.
+    let parked: Parked = Arc::new(Mutex::new(HashMap::new()));
     while let Some(command) = receiver.recv().await {
         let entry = match command {
             Command::Run(entry) => entry,
             Command::Resume(num) => {
                 // A resumed task goes to the back of the queue; a cancelled one is skipped when it comes up.
-                if let Some(entry) = parked.remove(&num)
+                let entry = parked.lock().expect("parked lock").remove(&num);
+                if let Some(entry) = entry
                     && let Some(sender) = requeue.upgrade()
                 {
                     let _ = sender.send(Command::Run(entry));
@@ -596,38 +702,116 @@ async fn worker(
                 continue;
             }
         };
+        let (safe, name) = (entry.job.parallel_safe(), entry.job.name());
+        let num = entry.num;
+        // Decide what to do with the entry; a task that must wait for room stays `Waiting` meanwhile.
+        let go = loop {
+            // `Park` is decided here but done after the loop, where `entry` may be moved.
+            // Cancelled while it waited: it never starts. Paused while it waited: it is parked without running.
+            let state = shared
+                .with(num, |record| {
+                    if record.stat != Stat::Waiting {
+                        Start::Skip
+                    } else if record.pause.load(Ordering::SeqCst) {
+                        record.pause.store(false, Ordering::SeqCst);
+                        record.paused = true;
+                        record.pause_requested = false;
+                        Start::Park
+                    } else {
+                        Start::Go
+                    }
+                })
+                .unwrap_or(Start::Skip);
+            match state {
+                Start::Go => {
+                    if shared.try_begin(safe, &name) {
+                        let marked = shared
+                            .with(num, |record| {
+                                if record.stat != Stat::Waiting {
+                                    return false;
+                                }
+                                record.stat = Stat::Started;
+                                if record.started.is_none() {
+                                    record.started = Some(Utc::now());
+                                }
+                                true
+                            })
+                            .unwrap_or(false);
+                        if marked {
+                            break Start::Go;
+                        }
+                        // Cancelled between the check and the start: give the slot back.
+                        shared.end(&name);
+                        break Start::Skip;
+                    }
+                    shared.wake.notified().await;
+                }
+                Start::Park => {
+                    break Start::Park;
+                }
+                Start::Skip => {
+                    shared.clean();
+                    break Start::Skip;
+                }
+            }
+        };
+        match go {
+            Start::Go => {}
+            Start::Park => {
+                parked.lock().expect("parked lock").insert(num, entry);
+                continue;
+            }
+            Start::Skip => continue,
+        }
         let Entry {
             num,
             job,
             cancel,
             pause,
         } = entry;
-        // Cancelled while it waited: it never starts. Paused while it waited: it is parked without running.
-        let start = shared
-            .with(num, |record| {
-                if record.stat != Stat::Waiting {
-                    Start::Skip
-                } else if record.pause.load(Ordering::SeqCst) {
-                    record.pause.store(false, Ordering::SeqCst);
-                    record.paused = true;
-                    record.pause_requested = false;
-                    Start::Park
-                } else {
-                    record.stat = Stat::Started;
-                    if record.started.is_none() {
-                        record.started = Some(Utc::now());
+        shared.persist(num);
+        let ctx = Ctx {
+            shared: shared.clone(),
+            num,
+            cancel: cancel.clone(),
+            pause: pause.clone(),
+        };
+        let (shared, parked) = (shared.clone(), parked.clone());
+        tokio::spawn(async move {
+            let outcome = tokio::task::spawn_blocking(move || job.run_resumable(&ctx)).await;
+            finish(&shared, &parked, num, cancel, pause, outcome);
+            shared.end(&name);
+        });
+    }
+}
+
+/// Record how a task ended (or park it, when it paused) and persist the result.
+fn finish(
+    shared: &Arc<Shared>,
+    parked: &Parked,
+    num: u64,
+    cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+    outcome: Result<JobResult, tokio::task::JoinError>,
+) {
+    let result = match outcome {
+        Ok(JobResult::Completed(result)) => result,
+        Ok(JobResult::Paused(job)) => {
+            // A cancel that arrived while the job was checkpointing wins: the job is dropped, not parked.
+            let park = shared
+                .with(num, |record| {
+                    if record.stat == Stat::Started && !record.cancel.load(Ordering::SeqCst) {
+                        record.pause.store(false, Ordering::SeqCst);
+                        record.paused = true;
+                        record.pause_requested = false;
+                        true
+                    } else {
+                        false
                     }
-                    Start::Go
-                }
-            })
-            .unwrap_or(Start::Skip);
-        match start {
-            Start::Skip => {
-                shared.clean();
-                continue;
-            }
-            Start::Park => {
-                parked.insert(
+                })
+                .unwrap_or(false);
+            if park {
+                parked.lock().expect("parked lock").insert(
                     num,
                     Entry {
                         num,
@@ -636,76 +820,37 @@ async fn worker(
                         pause,
                     },
                 );
-                continue;
             }
-            Start::Go => {}
+            shared.clean();
+            return;
         }
-        shared.persist(num);
-        let ctx = Ctx {
-            shared: shared.clone(),
-            num,
-            cancel: cancel.clone(),
-            pause: pause.clone(),
-        };
-        let outcome = tokio::task::spawn_blocking(move || job.run_resumable(&ctx)).await;
-        let result = match outcome {
-            Ok(JobResult::Completed(result)) => result,
-            Ok(JobResult::Paused(job)) => {
-                // A cancel that arrived while the job was checkpointing wins: the job is dropped, not parked.
-                let park = shared
-                    .with(num, |record| {
-                        if record.stat == Stat::Started && !record.cancel.load(Ordering::SeqCst) {
-                            record.pause.store(false, Ordering::SeqCst);
-                            record.paused = true;
-                            record.pause_requested = false;
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if park {
-                    parked.insert(
-                        num,
-                        Entry {
-                            num,
-                            job,
-                            cancel,
-                            pause,
-                        },
-                    );
+        Err(join) => Err(if join.is_panic() {
+            "the task panicked".to_owned()
+        } else {
+            join.to_string()
+        }),
+    };
+    shared.with(num, |record| {
+        record.ended = Some(Utc::now());
+        record.pause_requested = false;
+        record.paused = false;
+        // A cancel already moved a running task to `Ended`; the result of the work does not undo that.
+        if record.stat == Stat::Started {
+            match &result {
+                Ok(()) => {
+                    record.stat = Stat::Success;
+                    record.progress = 1.0;
                 }
-                shared.clean();
-                continue;
-            }
-            Err(join) => Err(if join.is_panic() {
-                "the task panicked".to_owned()
-            } else {
-                join.to_string()
-            }),
-        };
-        shared.with(num, |record| {
-            record.ended = Some(Utc::now());
-            record.pause_requested = false;
-            record.paused = false;
-            // A cancel already moved a running task to `Ended`; the result of the work does not undo that.
-            if record.stat == Stat::Started {
-                match &result {
-                    Ok(()) => {
-                        record.stat = Stat::Success;
-                        record.progress = 1.0;
-                    }
-                    Err(error) => {
-                        record.stat = Stat::Fail;
-                        record.progress = 1.0;
-                        record.error = Some(error.clone());
-                    }
+                Err(error) => {
+                    record.stat = Stat::Fail;
+                    record.progress = 1.0;
+                    record.error = Some(error.clone());
                 }
             }
-        });
-        shared.persist(num);
-        shared.clean();
-    }
+        }
+    });
+    shared.persist(num);
+    shared.clean();
 }
 
 #[cfg(test)]
@@ -1113,6 +1258,13 @@ mod tests {
             false,
         );
         until(&queue, |tasks| tasks[0].stat == Stat::Started).await;
+        // `Started` is set before the job's thread runs; wait for its first step so the pause lands part way.
+        for _ in 0..400 {
+            if done.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert!(queue.pause(counting));
         assert!(!queue.pause(counting), "a second request is refused");
         until(&queue, |tasks| tasks[0].paused).await;
@@ -1190,6 +1342,74 @@ mod tests {
         );
         assert_eq!(queue.tasks()[2].stat, Stat::Cancelled);
         assert!(!queue.resume(doomed));
+    }
+
+    /// A parallel-safe `Waits` with its own kind name.
+    struct Safe {
+        kind: &'static str,
+        release: Arc<AtomicBool>,
+    }
+
+    impl Job for Safe {
+        fn name(&self) -> String {
+            self.kind.to_owned()
+        }
+        fn parallel_safe(&self) -> bool {
+            true
+        }
+        fn run(self: Box<Self>, _: &Ctx) -> Result<(), String> {
+            while !self.release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn parallel_safe_tasks_of_different_kinds_overlap_only_when_allowed() {
+        let release = Arc::new(AtomicBool::new(false));
+        let safe = |kind| Safe {
+            kind,
+            release: release.clone(),
+        };
+        // One worker (the default): strictly one at a time.
+        let queue = Queue::start();
+        let a = queue.add(None, safe("a"), false);
+        let b = queue.add(None, safe("b"), false);
+        until(&queue, |tasks| tasks[0].stat == Stat::Started).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(queue.tasks()[1].stat, Stat::Waiting, "one worker: b waits");
+        // Raising the limit lets b start beside a.
+        assert_eq!(queue.set_workers(2).unwrap(), 2);
+        until(&queue, |tasks| tasks[1].stat == Stat::Started).await;
+        assert_eq!(queue.tasks()[0].stat, Stat::Started);
+        // The same kind never overlaps itself, and a task that is not parallel-safe waits for an empty queue.
+        let again = queue.add(None, safe("a"), false);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let alone = queue.add(None, steps("alone", &order, Ok(())), false);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let tasks = queue.tasks();
+        let stat = |num| tasks.iter().find(|t| t.num == num).unwrap().stat;
+        assert_eq!(stat(again), Stat::Waiting, "same kind as a running task");
+        assert_eq!(stat(alone), Stat::Waiting, "not parallel-safe runs alone");
+        assert!(order.lock().unwrap().is_empty());
+        release.store(true, Ordering::SeqCst);
+        until(&queue, |tasks| tasks.iter().all(|t| t.stat.dead())).await;
+        assert_eq!(*order.lock().unwrap(), ["alone"]);
+        let _ = (a, b);
+    }
+
+    #[tokio::test]
+    async fn the_worker_limit_is_clamped_and_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let queue = Queue::start_persistent(path.clone());
+        assert_eq!(queue.workers(), 1);
+        assert_eq!(queue.set_workers(99).unwrap(), MAX_WORKERS);
+        assert_eq!(queue.set_workers(0).unwrap(), 1);
+        assert_eq!(queue.set_workers(2).unwrap(), 2);
+        let restarted = Queue::start_persistent(path);
+        assert_eq!(restarted.workers(), 2);
     }
 
     #[tokio::test]

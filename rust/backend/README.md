@@ -86,6 +86,14 @@ defaults to `redaksi@taratsa.id`. Responses are `text/xml; charset=utf-8` and `p
 characters are removed. Caddy must route `/oai` and `/oai/*` to `calibre-web-automated:8084` before the Astro
 catch-all. Tests: `tests/oai.rs`.
 
+### Administration dashboard
+
+Route `/admin`, `/admin/` and `/admin/view` to Astro, not Rust. Astro forwards the session cookie to
+`GET /api/admin/dashboard` on `BACKEND_URL`. Anonymous requests return 401 to Astro; signed-in non-admins
+receive only their own navigation details. The private administrator response includes users, the newest torrent,
+queue limits and the session CSRF token. Keep `/admin/alive`, `/admin/queue-workers` and other actions on Rust.
+The worker limit defaults to one; only different kinds of parallel-safe jobs can overlap.
+
 ### Static files
 
 Public static files (CSS, JS, fonts, icons) live in `frontend/public/static`, served by Astro; pdf.js comes from the

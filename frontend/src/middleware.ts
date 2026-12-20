@@ -31,7 +31,13 @@ export const onRequest = defineMiddleware(async (context, next) => {
   }
   if (csp) response.headers.set('Content-Security-Policy', csp);
   const contentType = response.headers.get('Content-Type') || '';
-  if (context.url.pathname.startsWith('/read/')) {
+  if (context.url.pathname === '/admin' || context.url.pathname.startsWith('/admin/')) {
+    response.headers.set('Cache-Control', 'private, no-store');
+    response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+    response.headers.set('X-Robots-Tag', 'noindex');
+    response.headers.append('Vary', 'Cookie, Accept-Language');
+    response.headers.set('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'");
+  } else if (context.url.pathname.startsWith('/read/')) {
     response.headers.set('Cache-Control', 'private, no-store');
     response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
   } else if (context.url.pathname === '/galeri' || context.url.pathname.startsWith('/galeri/')) {

@@ -113,7 +113,7 @@ pub fn entries(app_db: &std::path::Path) -> Vec<Entry> {
     list
 }
 
-fn seeding_cell(seeder: &Seeder, hash: &str) -> String {
+pub(crate) fn seeding_cell(seeder: &Seeder, hash: &str) -> String {
     match seeder {
         Seeder::NotConfigured => "seeder not configured".to_owned(),
         Seeder::Unreachable(_) => "seeder unreachable".to_owned(),

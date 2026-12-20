@@ -1,0 +1,16 @@
+---
+import AdminLayout from '~/layouts/AdminLayout.astro';
+import { dashboard } from '~/utils/admin-dashboard';
+const account = await dashboard(Astro.request);
+if (account instanceof Response) return account;
+if (account.admin) return Astro.redirect('/admin/view', 303);
+---
+<AdminLayout account={account}>
+  <h1 class="plain-title">Administration</h1>
+  <p>{account.name}, you do not have administrator access.</p>
+  <ul>
+    <li><a href="/tasks">Tasks</a></li>
+    <li><a href="/me">Profile</a></li>
+    {account.edit && <><li><a href="/admin/books">Manage Books</a></li><li><a href="/duplicates">Duplicates</a></li></>}
+  </ul>
+</AdminLayout>
