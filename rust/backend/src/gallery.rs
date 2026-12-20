@@ -303,6 +303,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/gallery", get(list))
         .route("/api/gallery/sitemap", get(sitemap))
         .route("/api/gallery/books", get(books))
+        .route("/api/gallery/decades", get(decades))
         .route("/api/gallery/{id}", get(one))
         .route("/api/gallery/{id}/image", get(image))
 }
@@ -389,8 +390,23 @@ fn photo_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
     }))
 }
 
-const SELECT: &str = "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt
+const SELECT: &str =
+    "SELECT p.id, p.book, b.title, p.page, p.width, p.height, p.score, p.format, p.alt
     FROM main.photos p JOIN calibre.books b ON b.id = p.book";
+
+/// The year a book was published when the catalogue can be trusted on it, else NULL: the same rule as
+/// `frontend/src/utils/pubdate.ts` `reliablePubdate` (Calibre fills `pubdate` with the import date when a book has none,
+/// so a date within 31 days of `timestamp`, or after it, is a placeholder) restricted to 1800..2029 like the corpus
+/// decades. Keep the two in step.
+macro_rules! reliable_year {
+    () => {
+        "(CASE WHEN b.pubdate IS NOT NULL AND substr(b.pubdate, 1, 10) <> '0101-01-01' \
+              AND julianday(substr(b.pubdate, 1, 10)) IS NOT NULL \
+              AND COALESCE(julianday(substr(b.timestamp, 1, 10)) - julianday(substr(b.pubdate, 1, 10)) > 31, 1) \
+              AND CAST(substr(b.pubdate, 1, 4) AS INTEGER) BETWEEN 1800 AND 2029 \
+         THEN CAST(substr(b.pubdate, 1, 4) AS INTEGER) END)"
+    };
+}
 
 fn json_ok(value: serde_json::Value) -> Response {
     let mut response = (StatusCode::OK, value.to_string()).into_response();
@@ -433,6 +449,17 @@ async fn list(
             .filter(|value| *value >= 1)
     };
     let (book, exclude) = (positive("book"), positive("exclude"));
+    // `?decade=1960` keeps the photographs of books published in 1960-1969, `?decade=none` those whose book has no
+    // trustworthy year. Anything else is ignored, like `page`.
+    let decade = match query.get("decade").map(String::as_str) {
+        Some("none") => Some(None),
+        Some(value) => value
+            .parse::<i64>()
+            .ok()
+            .filter(|decade| (1800..=2020).contains(decade) && decade % 10 == 0)
+            .map(Some),
+        None => None,
+    };
     let app_db = state.app_db.clone();
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
@@ -447,6 +474,14 @@ async fn list(
         if let Some(exclude) = exclude {
             filter.push_str(" AND p.id <> ?");
             values.push(exclude.into());
+        }
+        match decade {
+            Some(Some(decade)) => {
+                filter.push_str(concat!(" AND ", reliable_year!(), " / 10 * 10 = ?"));
+                values.push(decade.into());
+            }
+            Some(None) => filter.push_str(concat!(" AND ", reliable_year!(), " IS NULL")),
+            None => {}
         }
         let total: i64 = conn.query_row(
             &format!("SELECT count(*) FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE 1 = 1{}", filter),
@@ -516,6 +551,41 @@ async fn sitemap(
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"total": total, "page_size": SITEMAP_PAGE, "items": items}))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => json_ok(value),
+        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+
+/// `GET /api/gallery/decades`: how many visible photographs come from books of each decade, as
+/// `{decades: [[1960, n], ...] (oldest first), undated: n, total: n}`. The counts cover the whole gallery, not the
+/// page being looked at. Cached for a minute like the other aggregate routes.
+async fn decades(State(state): State<Arc<AppState>>) -> Response {
+    let (settings, filter, values) = match guest(&state).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let app_db = state.app_db.clone();
+    let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
+        let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
+            return Ok(json!({"decades": [], "undated": 0, "total": 0}));
+        };
+        let mut statement = conn.prepare(&format!(
+            "SELECT {} / 10 * 10 AS decade, count(*) FROM main.photos p JOIN calibre.books b ON b.id = p.book \
+             WHERE 1 = 1{filter} GROUP BY decade ORDER BY decade",
+            reliable_year!()
+        ))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let undated = rows.iter().filter(|(d, _)| d.is_none()).map(|(_, n)| n).sum::<i64>();
+        let dated: Vec<_> = rows.iter().filter_map(|(d, n)| d.map(|d| json!([d, n]))).collect();
+        let total = rows.iter().map(|(_, n)| n).sum::<i64>();
+        Ok(json!({"decades": dated, "undated": undated, "total": total}))
     })
     .await;
     match result {

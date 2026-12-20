@@ -71,8 +71,12 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
     Connection::open(dir.path().join("library/metadata.db"))
         .unwrap()
         .execute_batch(
-            "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT);
-             INSERT INTO books VALUES (1, 'Buku Satu'), (2, 'Buku Dua');",
+            "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, pubdate TEXT, timestamp TEXT);
+             INSERT INTO books VALUES
+               (1, 'Buku Satu', '1965-03-01 00:00:00+00:00', '2026-11-23 10:00:00+00:00'),
+               (2, 'Buku Dua', '2026-11-20 00:00:00+00:00', '2026-11-23 10:00:00+00:00'),
+               (3, 'Buku Tiga', '1989-12-31 00:00:00+00:00', '2026-11-23 10:00:00+00:00'),
+               (4, 'Buku Empat', NULL, NULL);",
         )
         .unwrap();
 
@@ -86,6 +90,8 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
         (2, "epub", 1, 1000, 200, None),
         (2, "epub", 2, 2000, 300, None),
         (2, "pdf", 7, 1000, 199, Some(0.9)),
+        (3, "pdf", 1, 800, 600, Some(0.9)),
+        (4, "pdf", 1, 800, 600, Some(0.9)),
     ];
     let store = gallery::open(&app_db).unwrap();
     for (book, format, page, width, height, score) in photos {
@@ -123,7 +129,10 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
 
     // Every book with a photo, counting all of them (the book's own gallery shows the weak ones too).
     let (_, _, body) = get(&app, "/api/gallery/books", None).await;
-    assert_eq!(json(&body)["books"], serde_json::json!([[1, 5], [2, 3]]));
+    assert_eq!(
+        json(&body)["books"],
+        serde_json::json!([[1, 5], [2, 3], [3, 1], [4, 1]])
+    );
     assert_eq!(json(&body)["indexable"], want.len() as i64);
     let (_, _, body) = get(&app, "/api/gallery/sitemap?page=1", None).await;
     assert!(
@@ -132,6 +141,60 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
             .unwrap()
             .iter()
             .any(|i| i["width"] == 1000 && i["height"] == 200)
+    );
+
+    // Books grouped by the decade they came out. Book 2's date is the import placeholder (3 days before its
+    // `timestamp`) and book 4 has none, so both are "undated".
+    let (status, headers, body) = get(&app, "/api/gallery/decades", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("max-age")
+    );
+    assert_eq!(
+        json(&body),
+        serde_json::json!({"decades": [[1960, 5], [1980, 1]], "undated": 4, "total": 10})
+    );
+    let total_of = |uri: String| {
+        let app = app.clone();
+        async move {
+            let (status, _, body) = get(&app, &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            let list = json(&body);
+            let ids: Vec<i64> = list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_i64().unwrap())
+                .collect();
+            (list["total"].as_i64().unwrap(), ids)
+        }
+    };
+    // The list narrows to a decade (1960-1969 includes the 1965 book only), to the undated ones, and ignores a value
+    // that is not a decade, so a typo never empties the gallery.
+    let (total, ids) = total_of("/api/gallery?decade=1960".into()).await;
+    assert_eq!((total, ids.len()), (5, 5));
+    assert!(ids.iter().all(|id| (1..=5).contains(id)));
+    assert_eq!(total_of("/api/gallery?decade=1980".into()).await.0, 1);
+    assert_eq!(total_of("/api/gallery?decade=1970".into()).await.0, 0);
+    assert_eq!(total_of("/api/gallery?decade=none".into()).await.0, 4);
+    for ignored in ["1965", "abc", "1790", "2030", ""] {
+        assert_eq!(
+            total_of(format!("/api/gallery?decade={ignored}")).await.0,
+            10,
+            "decade={ignored:?}"
+        );
+    }
+    // A decade combines with a book and still pages.
+    assert_eq!(
+        total_of("/api/gallery?decade=1960&book=2".into()).await.0,
+        0
+    );
+    assert_eq!(
+        total_of("/api/gallery?decade=1960&book=1".into()).await.0,
+        5
     );
 
     // The image carries a validator, and a repeat with it is a 304 with no body.
