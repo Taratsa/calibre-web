@@ -33,7 +33,7 @@ declare global {
 const SECTIONS: Record<string, { path: string; description: string }> = {
   home: { path: '/', description: 'Beranda: buku terbaru' },
   all_books: { path: '/page/', description: 'Koleksi: semua buku' },
-  popular: { path: '/populer/', description: 'Buku paling banyak diunduh' },
+  popular: { path: '/page/?urut=unduh-banyak', description: 'Buku paling banyak diunduh' },
   authors: { path: '/author/', description: 'Daftar penulis' },
   series: { path: '/series/', description: 'Daftar seri' },
   publishers: { path: '/publisher/', description: 'Daftar penerbit' },

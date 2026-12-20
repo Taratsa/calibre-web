@@ -36,7 +36,7 @@ In \`/search/?q=\` a quoted phrase matches whole words in order inside one field
 - [Publishers](${SITE}/publisher/)
 - [Languages](${SITE}/language/)
 - [Formats](${SITE}/formats/)
-- [Most downloaded](${SITE}/populer/)
+- [Most downloaded](${SITE}/page/?urut=unduh-banyak)
 - [Named entities](${SITE}/entitas/): People, organisations, places, events, laws and years found in the book text by a model. Rough, and not checked against labelled data.
 - [Clippings](${SITE}/kliping/): Transcribed newspaper and newsletter clippings.
 - [Gallery](${SITE}/galeri/): Photographs detected automatically on the pages of the PDFs, and images taken from the EPUBs, paginated with \`?page=N\` (24 per page); \`?book=<id>\` limits it to one book. Each page \`/galeri/<id>/\` links to its book and to the PDF reader at that page (or the EPUB reader), and shows the EPUB author's alt text or caption when there is one. PDF detection is automatic and can be wrong.

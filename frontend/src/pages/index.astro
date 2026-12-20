@@ -37,7 +37,7 @@ const formatCount = new Intl.NumberFormat('id-ID');
     <section aria-labelledby="home-populer">
       <div class="section-head">
         <h2 id="home-populer">Buku Terpopuler</h2>
-        <a href="/populer/">Lihat semua →</a>
+        <a href="/page/?urut=unduh-banyak">Lihat semua →</a>
       </div>
       <div class="popular-scroll" role="region" aria-labelledby="home-populer" tabindex="0">
         <BookGrid books={topPopular} level={3} />
@@ -48,7 +48,7 @@ const formatCount = new Intl.NumberFormat('id-ID');
   <section aria-labelledby="home-terbaru">
     <div class="section-head">
       <h2 id="home-terbaru">Daftar Terbaru</h2>
-      {totalPages > 1 && <a href="/page/2/">Telusuri semua {formatCount.format(total)} buku →</a>}
+      {totalPages > 1 && <a href="/page/">Telusuri semua {formatCount.format(total)} buku →</a>}
     </div>
     <div class="popular-scroll" role="region" aria-labelledby="home-terbaru" tabindex="0">
       <BookGrid books={items} level={3} />

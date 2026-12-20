@@ -1,34 +1,15 @@
 ---
-import BaseLayout from '~/layouts/BaseLayout.astro';
-import BookGrid from '~/components/BookGrid.astro';
-import BrowseLayout from '~/components/BrowseLayout.astro';
-import Pagination from '~/components/Pagination.astro';
-import { getAllBooks, paginate } from '~/data';
+import { PAGE_SIZE, getAllBooks } from '~/data';
+import { DEFAULT_KOLEKSI_SORT, koleksiHref } from '~/utils/koleksi';
 
-
+// `/page/<n>/` is the old path form of the Koleksi pager; pages now live under `/page/?page=<n>` so a sort can travel with them.
 const pageParam = Astro.params.page;
-const books = getAllBooks();
-const totalPages = Math.max(1, Math.ceil(books.length / 30));
-
-if (!pageParam || !/^[1-9]\d*$/.test(pageParam)) {
-  return new Response(null, { status: 404 });
-}
-
+const totalPages = Math.max(1, Math.ceil(getAllBooks().length / PAGE_SIZE));
 const pageNum = Number(pageParam);
-if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
+
+if (!pageParam || !/^[1-9]\d*$/.test(pageParam) || !Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
 
-const { items, page, total } = paginate(books, pageNum);
+return Astro.redirect(koleksiHref(DEFAULT_KOLEKSI_SORT, pageNum), 301);
 ---
-
-<BaseLayout title={`Halaman ${page}`} description={`Halaman ${page} dari ${totalPages} — ${total} buku dalam katalog Pustaka Taratsa`} canonical="/page/" noindex ogType="website">
-  <BrowseLayout>
-    <h1>Koleksi: halaman {page} dari {totalPages}</h1>
-    <p>{total} buku dalam katalog.</p>
-
-    <BookGrid books={items} />
-
-    <Pagination page={page} totalPages={totalPages} baseUrl="/page" />
-  </BrowseLayout>
-</BaseLayout>

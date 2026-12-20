@@ -47,7 +47,6 @@ const STATIC_PATHS = [
   '/kliping/',
   '/language/',
   '/page/',
-  '/populer/',
   '/publisher/',
   '/ratings/',
   '/series/',

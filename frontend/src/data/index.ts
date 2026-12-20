@@ -1,5 +1,7 @@
 import type { BookSummary, BookDetail, Author, AuthorText, EntityIndex, EntityPage, SeriesEntry, Publisher, Category, Language, RatingBucket } from './types';
 import { kindPath } from '~/utils/entities';
+import { sortBooks, type KoleksiSort } from '~/utils/koleksi';
+import { reliablePubdate } from '~/utils/pubdate';
 import { readDataJson } from './load';
 import type { CollectionAnalytics, EntityRelated } from './types';
 
@@ -146,6 +148,27 @@ export function getPopularBooks(): BookSummary[] {
   return popular
     .map(p => bookMap.get(p.book_id))
     .filter((b): b is BookSummary => b !== undefined);
+}
+
+const downloadCounts = new Map<number, number>((popularIndex as PopularEntry[]).map((entry) => [entry.book_id, entry.total_downloads]));
+const koleksiLists = new Map<KoleksiSort, BookSummary[]>();
+
+/** Every book in a Koleksi order, computed once per process: the reseed recreates the container, so it cannot go stale. */
+export function getKoleksiBooks(sort: KoleksiSort): BookSummary[] {
+  let list = koleksiLists.get(sort);
+  if (!list) {
+    list = sortBooks(books, sort, downloadCounts);
+    koleksiLists.set(sort, list);
+  }
+  return list;
+}
+
+let datedBookCount: number | undefined;
+
+/** How many books have a publication date we trust (the rest go last when sorting by year). */
+export function getDatedBookCount(): number {
+  datedBookCount ??= books.filter((book) => reliablePubdate(book) !== null).length;
+  return datedBookCount;
 }
 
 export function booksByAuthor(authorId: number): BookSummary[] {

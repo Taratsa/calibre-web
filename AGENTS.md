@@ -1137,6 +1137,12 @@ Two live search systems (plus the legacy advanced-search form):
   kepub-with-metadata answer 501 on purpose.
 - **Errors:** 404/500 carry `no-store, no-cache, must-revalidate` + `Cloudflare-CDN-Cache-Control: no-store`.
 - **Checks:** `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
+- **Fast dev loop (decided 2026-12-20)**: while editing, do NOT use `--release` for tests that do not need it: run the
+  one test target in the dev profile (`cargo test --test gallery_seo`, `cargo check --lib`). Use `--release` only for the
+  full pre-deploy run above and for anything that measures speed. In `frontend/` run `bun test` (about 7 s) after a
+  change; run `bun run check` (`astro check`, about 51 s) ONLY when an `.astro` file or a shared type changed, and always
+  once before a commit that touches them. Photo scans, OCR and other background jobs on the host share 8 cores with
+  builds (measured load 31-39 during a scan): stop them before timing a build.
 - **Allocator arenas** (2026-12-13): `docker-compose.yml` sets `MALLOC_ARENA_MAX=2` for the backend. glibc keeps one
   malloc arena per thread, and the tokio workers plus `spawn_blocking` threads left ~30 MB of freed memory resident.
   Same 1,200-request OPDS/OAI/search mix on copies of the databases: RSS 57-67 MB (default) vs 30 MB (2 arenas) vs
@@ -1650,17 +1656,28 @@ Two live search systems (plus the legacy advanced-search form):
   cached in `CACHE_DIRECTORY/gallery`). Astro: `/galeri/` (grid, `?page=N`), `/galeri/<id>/` (detail with a link to
   `/read/<book>/pdf#page=<n>`) and `/galeri/<id>/image` (proxy). No Caddy change is needed (Astro is the default route).
 - **Top navigation (2026-12-20)**: the left sidebar is gone. `BaseLayout.astro` renders ONE sticky `.topbar` (brand, the
-  four primary links Beranda / Koleksi / Populer / Galeri, the Telusuri / Rak / Lainnya dropdowns, the search box, the
-  admin link and the theme toggle), `--topbar-h` is 3.5rem at every width and `scroll-padding-top` and the OCR reader's
+  three primary links Beranda / Koleksi / Galeri, the Rak / Lainnya dropdowns, the search box, the admin link and the
+  theme toggle; "Populer" and the "Telusuri" dropdown were removed 2026-12-21 and Seri / Bahasa / Entitas moved into
+  Lainnya, since Penulis / Kategori / Penerbit are in the Koleksi sidebar), `--topbar-h` is 3.5rem at every width and `scroll-padding-top` and the OCR reader's
   sticky offsets use it. Under 1100 px the links and the search move into a panel that the `#nav-open` checkbox opens
   (still no script needed to open it; the menu button is a `<label>`); the scrim sits at z-index 29, UNDER the top bar,
   or it would cover the panel's links. Counts that the sidebar showed on the all-books link are not shown there any more.
   Measured at 1365, 820 and 390 px on a local build: no horizontal overflow, the bar is 56 px tall, a dropdown opens
   and closes with a click, Escape and an outside click, and a menu link closes the mobile panel. Not checked: a screen
   reader, a screenshot by eye (none was available).
+- **Koleksi sort (2026-12-21)**: `/page/` has a sort bar of links (no script): `?urut=` is `terbaru` (default, the order
+  `books.json` is written in), `terbit-baru` / `terbit-lama` (trusted publication date, `reliablePubdate`, so a placeholder
+  import date is not a year; a book without one goes last in BOTH directions) and `unduh-banyak` / `unduh-sedikit` (from
+  `popular.json`; a book with no row counts 0). Ties keep newest-added first (stable sort). The rule is `utils/koleksi.ts`
+  (`sortBooks`, 7 tests); `data/index.ts` `getKoleksiBooks` keeps one memoised list per sort per process. The pager is
+  `?page=<n>` (`Pagination` takes `hrefFor`); only the plain first page is indexable, every sorted or later page is
+  `noindex,follow` with `/page/` canonical. `/page/<n>/` 301s to `/page/?page=<n>`. **`/populer/` was removed 2026-12-21**: it
+  and `/populer/page/<n>/` 301 to `/page/?urut=unduh-banyak[&page=<n>]` (they were indexed and in the sitemap); the home page,
+  `llms.txt` and WebMCP point there too. Checked on a local build: the first, 2nd and 40th page of all five orders match an
+  independent Python computation from `books.json`/`popular.json`; 26,582 of 37,973 books have a trusted year.
 - **Koleksi page (`/page/`, 2026-12-20)**: the all-books list is called "Koleksi" (nav link, title, `<h1>`; the old
-  "Koleksi" dropdown became "Telusuri"). `BrowseLayout.astro` puts `BrowseSidebar.astro` to the left of the grid on
-  `/page/` and `/page/<n>/`: a search box (`/search/`) and the 12 most used categories, authors and publishers with their
+  "Koleksi" dropdown became "Telusuri", removed since). `BrowseLayout.astro` puts `BrowseSidebar.astro` to the left of the grid on
+  `/page/`: a search box (`/search/`) and the 12 most used categories, authors and publishers with their
   book counts and an "all" link each. `utils/browse-facets.ts` builds them once per process from the same snapshot as the
   pages; "Unknown"/"Tidak diketahui" authors and "[s.n.]" publishers are left out (12,360 books list the first alone),
   and a category counts only when it has a page. Under 900 px the sidebar moves below the books. The ranking helper is

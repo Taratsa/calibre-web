@@ -1,5 +1,5 @@
 ---
-import { getAllAuthors, getAllBooks, getAllCategories, getAllLanguages, getAllPublishers, getAllSeries, getShelves } from '~/data';
+import { getAllLanguages, getAllSeries, getShelves } from '~/data';
 import { clippings } from '~/data/clippings';
 import { videos } from '~/data/videos';
 export interface Props {
@@ -47,23 +47,18 @@ interface NavLink { href: string; label: string; count?: number }
 const primaryNav: NavLink[] = [
   { href: '/', label: 'Beranda' },
   { href: '/page/', label: 'Koleksi' },
-  { href: '/populer/', label: 'Populer' },
   { href: '/galeri/', label: 'Galeri' },
-];
-const collectionNav: NavLink[] = [
-  { href: '/author/', label: 'Penulis', count: getAllAuthors().length },
-  { href: '/series/', label: 'Seri', count: getAllSeries().length },
-  { href: '/publisher/', label: 'Penerbit', count: getAllPublishers().length },
-  { href: '/category/', label: 'Kategori', count: getAllCategories().length },
-  { href: '/language/', label: 'Bahasa', count: getAllLanguages().length },
-  { href: '/entitas/', label: 'Entitas' },
 ];
 const shelfNav: NavLink[] = getShelves().map((shelf) => ({
   href: `/shelf/${shelf.id}/`,
   label: shelf.name.trim(),
   count: shelf.book_ids.length,
 }));
+// Penulis, Kategori and Penerbit are in the Koleksi sidebar; the rest of the old "Telusuri" menu lives here.
 const moreNav: NavLink[] = [
+  { href: '/series/', label: 'Seri', count: getAllSeries().length },
+  { href: '/language/', label: 'Bahasa', count: getAllLanguages().length },
+  { href: '/entitas/', label: 'Entitas' },
   { href: '/kliping/', label: 'Kliping', count: clippings.length },
   { href: '/video/', label: 'Video', count: videos.length },
   { href: '/data/', label: 'Data' },
@@ -261,17 +256,6 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
             {primaryNav.map((link) => (
               <a class="topnav__link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>{link.label}</a>
             ))}
-            <details class="topnav__menu" name="topnav-menu" data-active={groupActive(collectionNav) || undefined}>
-              <summary class="topnav__link">Telusuri</summary>
-              <div class="topnav__panel">
-                {collectionNav.map((link) => (
-                  <a class="topnav__item" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
-                    <span>{link.label}</span>
-                    {link.count !== undefined && <span class="topnav__count">{formatCount.format(link.count)}</span>}
-                  </a>
-                ))}
-              </div>
-            </details>
             {shelfNav.length > 0 && (
               <details class="topnav__menu" name="topnav-menu" data-active={isActive('/shelf/') || undefined}>
                 <summary class="topnav__link">Rak</summary>

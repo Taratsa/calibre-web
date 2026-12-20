@@ -3,13 +3,16 @@ export interface Props {
   page: number;
   totalPages: number;
   baseUrl: string;
+  /** Builds each page's link; the default is the `/<base>/page/<n>/` path form. A page with query parameters passes its own. */
+  hrefFor?: (page: number) => string;
 }
 
-const { page, totalPages, baseUrl } = Astro.props;
+const { page, totalPages, baseUrl, hrefFor } = Astro.props;
 const rootUrl = baseUrl.replace(/\/+$/, '');
 const pageRootUrl = rootUrl.endsWith('/page') ? rootUrl.slice(0, -5) : rootUrl;
 
 function pageHref(p: number) {
+  if (hrefFor) return hrefFor(p);
   if (p === 1) return `${pageRootUrl}/`;
   return `${pageRootUrl}/page/${p}/`;
 }

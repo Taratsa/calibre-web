@@ -3,19 +3,76 @@ import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import BrowseLayout from '~/components/BrowseLayout.astro';
 import Pagination from '~/components/Pagination.astro';
-import { getAllBooks, paginate } from '~/data';
+import { PAGE_SIZE, getDatedBookCount, getKoleksiBooks, paginate } from '~/data';
+import { DEFAULT_KOLEKSI_SORT, KOLEKSI_SORTS, koleksiHref, parsePage, parseSort } from '~/utils/koleksi';
 
-const books = getAllBooks();
-const { items, page, totalPages, total } = paginate(books, 1);
+const sort = parseSort(Astro.url.searchParams.get('urut'));
+const requestedPage = parsePage(Astro.url.searchParams.get('page'));
+const books = getKoleksiBooks(sort);
+const { items, page, totalPages, total } = paginate(books, requestedPage);
+const first = (page - 1) * PAGE_SIZE + 1;
+const last = first + items.length - 1;
+
+// Only the plain list is indexed: a sorted or later page shows the same books in another order.
+const isCanonicalView = sort === DEFAULT_KOLEKSI_SORT && page === 1;
+const formatCount = new Intl.NumberFormat('id-ID');
+const datedCount = getDatedBookCount();
 ---
 
-<BaseLayout title="Koleksi" description={`Seluruh koleksi Pustaka Taratsa: ${total} buku, zine, dan arsip. Telusuri menurut kategori, penulis, atau penerbit.`}>
+<BaseLayout
+  title={isCanonicalView ? 'Koleksi' : `Koleksi: ${KOLEKSI_SORTS.find((entry) => entry.key === sort)?.label}${page > 1 ? `, halaman ${page}` : ''}`}
+  description={`Seluruh koleksi Pustaka Taratsa: ${total} buku, zine, dan arsip. Telusuri menurut kategori, penulis, atau penerbit.`}
+  canonical="/page/"
+  noindex={!isCanonicalView}
+>
   <BrowseLayout>
     <h1>Koleksi</h1>
-    <p>{total} buku dalam katalog.</p>
+
+    <nav class="sort-bar" aria-label="Urutkan koleksi">
+      <span class="sort-bar__label">Urutkan</span>
+      <ul>
+        {KOLEKSI_SORTS.map((entry) => (
+          <li>
+            <a class="sort-bar__link" href={koleksiHref(entry.key, 1)} aria-current={entry.key === sort ? 'true' : undefined}>{entry.label}</a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+
+    <p class="sort-status" id="koleksi-status">
+      Menampilkan {formatCount.format(first)}–{formatCount.format(last)} dari {formatCount.format(total)} buku.
+      {(sort === 'terbit-baru' || sort === 'terbit-lama') && (
+        <span> Hanya {formatCount.format(datedCount)} buku yang punya tahun terbit pasti; sisanya ada di urutan paling akhir.</span>
+      )}
+      {(sort === 'unduh-banyak' || sort === 'unduh-sedikit') && (
+        <span> Berdasarkan jumlah unduhan yang tercatat di situs ini; buku yang belum pernah diunduh dihitung 0.</span>
+      )}
+    </p>
 
     <BookGrid books={items} />
 
-    <Pagination page={page} totalPages={totalPages} baseUrl="/page" />
+    <Pagination page={page} totalPages={totalPages} baseUrl="/page" hrefFor={(target) => koleksiHref(sort, target)} />
   </BrowseLayout>
 </BaseLayout>
+
+<style>
+  .sort-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.75rem 0 0.5rem; }
+  .sort-bar__label { color: var(--muted); font-size: 0.875rem; }
+  .sort-bar ul { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0; padding: 0; list-style: none; }
+  .sort-bar__link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.25rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--fg);
+    font-size: 0.875rem;
+    text-decoration: none;
+  }
+  .sort-bar__link:hover { background: var(--surface-3); border-color: var(--muted-soft); }
+  .sort-bar__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .sort-bar__link[aria-current='true'] { background: var(--fg); border-color: var(--fg); color: var(--inverse-fg); font-weight: 600; }
+  .sort-status { margin: 0 0 1rem; color: var(--muted); font-size: 0.875rem; }
+</style>
