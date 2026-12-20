@@ -62,7 +62,9 @@ export const onRequest = defineMiddleware(async (context, next) => {
       const body = await response.text();
       const etag = `"${createHash('sha1').update(body).digest('base64url')}"`;
       const headers = new Headers(response.headers);
-      headers.set('ETag', etag);
+      // Weak, because Cloudflare (and Caddy's `encode`) recompress the HTML and drop a strong ETag when they do; a weak
+      // one survives, and a page that renders the same bytes is equivalent for a 304.
+      headers.set('ETag', `W/${etag}`);
       headers.set('Cache-Control', GALLERY_CACHE_CONTROL);
       headers.delete('Cloudflare-CDN-Cache-Control');
       if (etagMatches(context.request.headers.get('if-none-match'), etag)) {
