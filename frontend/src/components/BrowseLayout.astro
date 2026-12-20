@@ -1,0 +1,19 @@
+---
+import BrowseSidebar from './BrowseSidebar.astro';
+---
+
+<div class="browse-layout">
+  <BrowseSidebar />
+  <div class="browse-main"><slot /></div>
+</div>
+
+<style>
+  .browse-layout { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1.75rem; align-items: start; }
+  .browse-main { min-width: 0; }
+  /* On a narrow screen the sidebar goes under the books: the grid is what the visitor came for. */
+  @media (max-width: 900px) {
+    .browse-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+    .browse-layout > :global(.browse-sidebar) { order: 2; position: static; max-height: none; overflow: visible; }
+    .browse-main { order: 1; }
+  }
+</style>

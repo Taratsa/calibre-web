@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import BrowseLayout from '~/components/BrowseLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import { getAllBooks, paginate } from '~/data';
 
@@ -8,11 +9,13 @@ const books = getAllBooks();
 const { items, page, totalPages, total } = paginate(books, 1);
 ---
 
-<BaseLayout title="Semua Buku">
-  <h1>Semua Buku</h1>
-  <p>{total} buku dalam katalog.</p>
+<BaseLayout title="Koleksi" description={`Seluruh koleksi Pustaka Taratsa: ${total} buku, zine, dan arsip. Telusuri menurut kategori, penulis, atau penerbit.`}>
+  <BrowseLayout>
+    <h1>Koleksi</h1>
+    <p>{total} buku dalam katalog.</p>
 
-  <BookGrid books={items} />
+    <BookGrid books={items} />
 
-  <Pagination page={page} totalPages={totalPages} baseUrl="/page" />
+    <Pagination page={page} totalPages={totalPages} baseUrl="/page" />
+  </BrowseLayout>
 </BaseLayout>

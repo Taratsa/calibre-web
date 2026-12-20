@@ -1,0 +1,55 @@
+---
+import { getBrowseFacets } from '~/utils/browse-facets';
+
+const facets = getBrowseFacets();
+const numberFormat = new Intl.NumberFormat('id-ID');
+const groups = [
+  { id: 'kategori', title: 'Kategori', rows: facets.categories, all: '/category/', total: facets.totals.categories },
+  { id: 'penulis', title: 'Penulis', rows: facets.authors, all: '/author/', total: facets.totals.authors },
+  { id: 'penerbit', title: 'Penerbit', rows: facets.publishers, all: '/publisher/', total: facets.totals.publishers },
+];
+---
+
+<aside class="browse-sidebar" aria-label="Telusuri koleksi">
+  <form action="/search/" method="GET" role="search" aria-label="Cari di koleksi" class="browse-sidebar__search">
+    <label for="browse-q">Cari buku</label>
+    <div>
+      <input id="browse-q" type="search" name="q" placeholder="Judul, penulis, kategori" autocomplete="off" />
+      <button type="submit">Cari</button>
+    </div>
+  </form>
+
+  {groups.map((group) => (
+    <section class="browse-sidebar__group" aria-labelledby={`browse-${group.id}`}>
+      <h2 id={`browse-${group.id}`}>{group.title}</h2>
+      <ul>
+        {group.rows.map((row) => (
+          <li>
+            <a href={row.href}>
+              <span>{row.label}</span>
+              <span class="browse-sidebar__count">{numberFormat.format(row.count)}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+      <a class="browse-sidebar__all" href={group.all}>Semua {numberFormat.format(group.total)} {group.title.toLowerCase()} →</a>
+    </section>
+  ))}
+</aside>
+
+<style>
+  .browse-sidebar { position: sticky; top: calc(var(--topbar-h) + 1rem); max-height: calc(100vh - var(--topbar-h) - 2rem); overflow-y: auto; padding: 0.9rem; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-2); }
+  .browse-sidebar__search label { display: block; margin-bottom: 0.35rem; font-size: 0.95rem; font-weight: 600; }
+  .browse-sidebar__search div { display: flex; gap: 0.35rem; }
+  .browse-sidebar__search input { flex: 1; min-width: 0; min-height: 36px; padding: 0 0.6rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--fg); font: inherit; font-size: 0.875rem; }
+  .browse-sidebar__search button { min-height: 36px; padding: 0 0.8rem; border: 1px solid var(--fg); border-radius: 4px; background: var(--fg); color: var(--inverse-fg); font: inherit; font-size: 0.875rem; cursor: pointer; }
+  .browse-sidebar__group { margin-top: 1.1rem; }
+  .browse-sidebar__group h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+  .browse-sidebar__group ul { margin: 0.5rem 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
+  .browse-sidebar__group li a { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; min-height: 32px; padding: 0.2rem 0.1rem; border-bottom: 1px solid var(--border-subtle); color: var(--muted-strong); font-size: 0.85rem; line-height: 1.35; text-decoration: none; }
+  .browse-sidebar__group li a span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .browse-sidebar__group li a:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+  .browse-sidebar__count { flex: none; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+  .browse-sidebar__all { display: inline-block; margin-top: 0.5rem; min-height: 24px; font-size: 0.8rem; }
+  .browse-sidebar a:focus-visible, .browse-sidebar input:focus-visible, .browse-sidebar button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+</style>

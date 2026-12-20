@@ -1040,8 +1040,8 @@ Two live search systems (plus the legacy advanced-search form):
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
   homepage ten), each linking to its name page, with "Semua N →" to the full list. `pages/entitas/[kind]/index.astro` is
   that full list, 100 names a page with `?page=N` (years chronological, the rest by mentions); an unknown kind is a 404.
-  The homepage section links "Lihat semua entitas →" and each column title to its kind page. The top bar's Koleksi menu
-  links `/entitas/` (after Bahasa). The Rak, Koleksi and Lainnya menus are `<details name="topnav-menu">` (opening one closes
+  The homepage section links "Lihat semua entitas →" and each column title to its kind page. The top bar's Telusuri menu
+  links `/entitas/` (after Bahasa). The Telusuri, Rak and Lainnya menus are `<details name="topnav-menu">` (opening one closes
   the others; Escape or a click elsewhere closes it) and a menu is marked when the page being read belongs to it.
   `/entitas/` and the six kind pages are indexable and in the sitemap; the individual name
   pages stay `noindex,follow` (see below).
@@ -1650,14 +1650,22 @@ Two live search systems (plus the legacy advanced-search form):
   cached in `CACHE_DIRECTORY/gallery`). Astro: `/galeri/` (grid, `?page=N`), `/galeri/<id>/` (detail with a link to
   `/read/<book>/pdf#page=<n>`) and `/galeri/<id>/image` (proxy). No Caddy change is needed (Astro is the default route).
 - **Top navigation (2026-12-20)**: the left sidebar is gone. `BaseLayout.astro` renders ONE sticky `.topbar` (brand, the
-  four primary links Beranda / Semua buku / Populer / Galeri, the Koleksi / Rak / Lainnya dropdowns, the search box, the
+  four primary links Beranda / Koleksi / Populer / Galeri, the Telusuri / Rak / Lainnya dropdowns, the search box, the
   admin link and the theme toggle), `--topbar-h` is 3.5rem at every width and `scroll-padding-top` and the OCR reader's
   sticky offsets use it. Under 1100 px the links and the search move into a panel that the `#nav-open` checkbox opens
   (still no script needed to open it; the menu button is a `<label>`); the scrim sits at z-index 29, UNDER the top bar,
-  or it would cover the panel's links. Counts that the sidebar showed on "Semua buku" are not shown there any more.
+  or it would cover the panel's links. Counts that the sidebar showed on the all-books link are not shown there any more.
   Measured at 1365, 820 and 390 px on a local build: no horizontal overflow, the bar is 56 px tall, a dropdown opens
   and closes with a click, Escape and an outside click, and a menu link closes the mobile panel. Not checked: a screen
   reader, a screenshot by eye (none was available).
+- **Koleksi page (`/page/`, 2026-12-20)**: the all-books list is called "Koleksi" (nav link, title, `<h1>`; the old
+  "Koleksi" dropdown became "Telusuri"). `BrowseLayout.astro` puts `BrowseSidebar.astro` to the left of the grid on
+  `/page/` and `/page/<n>/`: a search box (`/search/`) and the 12 most used categories, authors and publishers with their
+  book counts and an "all" link each. `utils/browse-facets.ts` builds them once per process from the same snapshot as the
+  pages; "Unknown"/"Tidak diketahui" authors and "[s.n.]" publishers are left out (12,360 books list the first alone),
+  and a category counts only when it has a page. Under 900 px the sidebar moves below the books. The ranking helper is
+  `utils/facets.ts` (3 tests). Not paged or filtered: the sidebar links to the existing `/category/`, `/author/` and
+  `/publisher/` pages, it does not narrow the Koleksi list itself.
 - **Gallery decade rail (2026-12-20)**: `/galeri/` shows "Dekade terbit buku" to the left of the grid (sticky under the
   top bar; one scrolling row of chips under 900 px). It filters by `?decade=1960` (the decade a book came out in, the
   catalogue's reliable year as in `reliablePubdate`) or `?decade=none` (no trusted year). The counts come from

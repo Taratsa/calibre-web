@@ -46,7 +46,7 @@ const formatCount = new Intl.NumberFormat('id-ID');
 interface NavLink { href: string; label: string; count?: number }
 const primaryNav: NavLink[] = [
   { href: '/', label: 'Beranda' },
-  { href: '/page/', label: 'Semua buku' },
+  { href: '/page/', label: 'Koleksi' },
   { href: '/populer/', label: 'Populer' },
   { href: '/galeri/', label: 'Galeri' },
 ];
@@ -262,7 +262,7 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
               <a class="topnav__link" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>{link.label}</a>
             ))}
             <details class="topnav__menu" name="topnav-menu" data-active={groupActive(collectionNav) || undefined}>
-              <summary class="topnav__link">Koleksi</summary>
+              <summary class="topnav__link">Telusuri</summary>
               <div class="topnav__panel">
                 {collectionNav.map((link) => (
                   <a class="topnav__item" href={link.href} aria-current={isActive(link.href) ? 'page' : undefined}>
