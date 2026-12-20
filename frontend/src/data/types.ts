@@ -70,19 +70,6 @@ export interface BookText {
   /** [book id, similarity 0-1]: the most similar books by distinctive words, best first; empty when none is close enough. */
   similar?: [number, number][];
   /**
-   * Tone of the words from the corpus rebuild: (positive - negative) / hits, in [-1, 1], plus the weighted hit counts.
-   * Null for books that are not scored (non-Indonesian language, or fewer than SENTIMENT_MIN_HITS hits).
-   */
-  sentiment?: {
-    score: number;
-    positive: number;
-    negative: number;
-    /** 16 sections from start to end of the book; null where a section had too few polarity words. */
-    trend: (number | null)[];
-    /** [emotion code, weighted hits], most frequent first; empty when the book has too few emotion words. */
-    emotions: [string, number][];
-  } | null;
-  /**
    * Sentence-level tone from the transformer classifier (rust/taratsa_text/src/tone.rs), any language, independent of
    * `sentiment`: the mean polarity of a sampled sentences, calibrated across the library so 0 is the median book.
    * Absent when the classifier has not run or the book had too few sample sentences.
@@ -108,7 +95,7 @@ type Cohort<K extends string> = { key: K; label: string; books: number; tokens: 
 export interface CollectionAnalytics {
   generated_at: string;
   total_books: number;
-  coverage: { total: number; text: number; entities: number; sentenceTone: number; sentiment: number; reliableDate: number; languageKnown: number };
+  coverage: { total: number; text: number; entities: number; sentenceTone: number; reliableDate: number; languageKnown: number };
   cohorts: {
     formats: Cohort<'pdf' | 'epub'>[];
     languages: Cohort<'ind' | 'msa' | 'eng' | 'other' | 'unset'>[];
@@ -116,8 +103,7 @@ export interface CollectionAnalytics {
   };
   pulse: {
     key: DecadeKey; label: string; books: number; toneBooks: number; toneMedian: number | null;
-    positiveShareMedian: number | null; sentimentBooks: number; sentimentMean: number | null;
-    emotions: [string, number][]; arc: (number | null)[];
+    positiveShareMedian: number | null; emotions: [string, number][];
   }[];
   spelling: {
     totals: { key: 'van_ophuijsen' | 'soewandi' | 'modern'; label: string; books: number }[];

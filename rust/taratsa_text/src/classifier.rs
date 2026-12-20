@@ -1,11 +1,9 @@
 //! Sentence-level sentiment with a multilingual transformer (ModernBERT, `Horizon-Labs/multilingual-sentiment-small`,
 //! Apache-2.0; the int8 ONNX file ships in `onnx/model_quantized.onnx`, SHA-256 pinned in the Dockerfile).
 //!
-//! Kept beside the lexicon score, not instead of it. The lexicon is a bag of words with VADER's rules and cannot see
-//! context ("salah satu", `perang` in a history book); the transformer reads whole sentences, works for any of the
-//! library's languages (English included, which the Indonesian lexicon cannot) and degrades only a little on old
-//! spelling. Measured on 400 human-labelled NusaX sentences: 81.8 macro-F1 Indonesian and 82.6 English for the
-//! transformer, against 57.6 and 14.1 for the lexicon; on Indonesian rewritten to Van Ophuijsen spelling 76.2 vs 43.7.
+//! The transformer reads whole sentences and works for any of the library's languages. Measured on 400 human-labelled
+//! NusaX sentences: 81.8 macro-F1 Indonesian and 82.6 English; on Indonesian rewritten to Van Ophuijsen spelling:
+//! 76.2. These review-sentence results are not book-level accuracy.
 //! It calls 60-80% of book sentences neutral, so a book's tone is the mean polarity of a sentence SAMPLE (uniform over
 //! sentences, chosen deterministically per book so a rerun keeps the same sample), not a count of opinionated words.
 //! Calibration across the corpus and the per-book JSON live in `tone.rs`. Inference runs on ONNX Runtime

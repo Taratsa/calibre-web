@@ -122,9 +122,9 @@ Use **Make a copy only** for review. **Compress and replace PDF** permanently re
 page-count and savings checks (at least 1 MiB and 5%).
 
 `GET /api/analysis/corpus` serves a stored corpus snapshot whose integral version is within
-`MIN_SUPPORTED_ANALYSIS_VERSION` (13)..`ANALYSIS_VERSION` (14), including optional `word_trends`
+`MIN_SUPPORTED_ANALYSIS_VERSION` (13)..`ANALYSIS_VERSION` (15), including optional `word_trends`
 (publication-decade word over/under-representation; only reliable dates 1800..2029) and `ocr` plus `entities`
-summaries; older compatible snapshots need not carry the v14 optional fields. `202 {"state":"pending"}` when the
+summaries; older compatible snapshots need not carry v14/v15 optional fields. `202 {"state":"pending"}` when the
 version is unsupported or the file is missing. The admin button
 "Compute Text Analysis Now" and `taratsa_backend text-analysis` both rebuild it from the OCR cache. `/data` reads it
 server-side.

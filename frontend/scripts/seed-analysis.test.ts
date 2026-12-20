@@ -33,11 +33,12 @@ describe("analysis snapshot compatibility", () => {
   for (const version of [13, current]) {
     test(`retains v${version} book and author profiles without optional additions`, async () => {
       for (const [key, profile] of [
-        ["books", { words: 1234, top: [["kata", 5]], similar: [] }],
+        ["books", { words: 1234, top: [["kata", 5]], similar: [], sentiment: { score: 0.3 } }],
         ["authors", { books: 2, cloud: [["kata", 7]] }],
       ] as const) {
         await withSnapshot(version, key, profile, (loaded) => {
-          expect(loaded.get(42)).toEqual(profile);
+          expect(loaded.get(42)).toEqual(key === "books" ? { words: 1234, top: [["kata", 5]], similar: [] } : profile);
+          expect(loaded.get(42)).not.toHaveProperty("sentiment");
           expect(loaded.get(42)).not.toHaveProperty("spelling");
           expect(loaded.get(42)).not.toHaveProperty("word_trends");
         });
@@ -50,9 +51,14 @@ describe("analysis snapshot compatibility", () => {
       words: 1234,
       spelling: { label: "modern" },
       word_trends: [{ decade: 1950, words: [] }],
+      sentiment: { score: 0.4 },
     };
     await withSnapshot(current, "books", profile, (loaded) => {
-      expect(loaded.get(42)).toEqual(profile);
+      expect(loaded.get(42)).toEqual({
+        words: 1234,
+        spelling: { label: "modern" },
+        word_trends: [{ decade: 1950, words: [] }],
+      });
     });
   });
 

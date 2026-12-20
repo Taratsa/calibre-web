@@ -1,4 +1,4 @@
-//! Per-sentence emotion labels, the model counterpart of the lexicon's "Emosi dominan".
+//! Per-sentence emotion labels from language-specific transformer classifiers.
 //!
 //! Two RoBERTa checkpoints, both MIT, chosen by measuring them on human-labelled data (coarse 5-way mapping):
 //! - Indonesian: `StevenLimcorn/indonesian-roberta-base-emotion-classifier` (EmoT, 5 labels), 72.1 macro-F1 on the

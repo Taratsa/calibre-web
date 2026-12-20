@@ -45,7 +45,6 @@ import { slugBase } from "./slug";
 type AnalysisProfile = {
   words?: number | string | null;
   spelling?: string;
-  sentiment?: { score: number; trend?: (number | null)[] } | null;
   books?: number;
   cloud?: [string, number][];
   [key: string]: unknown;
@@ -456,9 +455,9 @@ function openReadOnly(path: string): Database {
 }
 
 // Text profiles written next to the corpus statistics by `build_corpus` in rust/backend/src/analysis_job.rs:
-// book_text.json ({books: {id: {words, longer_than, top, distinct, phrases, similar, sentiment}}}) and
-// author_text.json ({authors: {id: {books, cloud}}}). Read the supported version window from the writer's constants:
-// v13 remains usable without v14's optional book fields (e.g. spelling); incompatible older and future files are ignored.
+// book_text.json ({books: {id: {words, longer_than, top, distinct, phrases, similar}}}) and
+// author_text.json ({authors: {id: {books, cloud}}}). Read the supported version window from the writer's constants;
+// incompatible older and future files are ignored.
 export async function loadAnalysis(
   file: string,
   key: "books" | "authors",
@@ -494,7 +493,11 @@ export async function loadAnalysis(
     );
     return none;
   }
-  return new Map(Object.entries(payload[key]!).map(([id, profile]) => [Number(id), profile]));
+  const profiles = new Map(Object.entries(payload[key]!).map(([id, profile]) => [Number(id), profile]));
+  if (key === "books") {
+    for (const profile of profiles.values()) delete profile.sentiment;
+  }
+  return profiles;
 }
 
 // Sentence-level tone from the transformer classifier (rust/taratsa_text/src/tone.rs): sentiment_sentences.json

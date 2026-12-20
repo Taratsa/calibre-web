@@ -125,7 +125,7 @@ function arcPath(values: (number | null)[]): string {
       <div
         class="table-wrap"
         role="region"
-        aria-label="Nada dan sentimen menurut dekade"
+        aria-label="Nada kalimat dan emosi menurut dekade"
         tabindex="0"
       >
         <table>
@@ -135,7 +135,6 @@ function arcPath(values: (number | null)[]): string {
               <th scope="col">Buku</th>
               <th scope="col">Median nada kalimat · n</th>
               <th scope="col">Median porsi positif · n</th>
-              <th scope="col">Rerata sentimen kata · n</th>
             </tr>
           </thead>
           <tbody>
@@ -149,9 +148,6 @@ function arcPath(values: (number | null)[]): string {
                 <td>
                   {share(row.positiveShareMedian)} · {n(row.toneBooks)}
                 </td>
-                <td>
-                  {score(row.sentimentMean)} · {n(row.sentimentBooks)}
-                </td>
               </tr>
             ))}
           </tbody>
@@ -159,8 +155,7 @@ function arcPath(values: (number | null)[]): string {
       </div>
       <p class="note">
         Porsi positif mengikuti keluaran model pada kalimat contoh; ini bukan persentase seluruh
-        kalimat dalam buku. Nada kalimat dan sentimen kata memakai metode berbeda dan tidak dapat
-        dipertukarkan.
+        kalimat dalam buku. Skor nada dan emosi berasal dari sampel kalimat, bukan seluruh isi buku.
       </p>
       <div class="pulse-details">
         {a.pulse.map((row) => (
@@ -177,33 +172,6 @@ function arcPath(values: (number | null)[]): string {
                   ))}
                 </ul>
               </>
-            )}
-            {row.arc.filter((value) => value !== null).length >= 2 && (
-              <figure>
-                <svg
-                  viewBox="0 0 200 88"
-                  role="img"
-                  aria-label={`Alur median sentimen kata ${row.label}, 16 bagian dari awal ke akhir; skala −1 hingga 1. Nilai: ${row.arc.map(score).join("; ")}`}
-                >
-                  <line x1="4" x2="196" y1="44" y2="44" class="zero" />
-                  <path d={arcPath(row.arc)} fill="none" stroke="currentColor" stroke-width="2" />
-                  {row.arc.map(
-                    (value, i) =>
-                      value !== null && (
-                        <circle
-                          cx={4 + (i * 192) / 15}
-                          cy={44 - value * 40}
-                          r="2"
-                          fill="currentColor"
-                        />
-                      ),
-                  )}
-                </svg>
-                <figcaption>
-                  Alur median sentimen kata · awal → akhir · 16 bagian; celah berarti data tidak
-                  tersedia.
-                </figcaption>
-              </figure>
             )}
           </section>
         ))}

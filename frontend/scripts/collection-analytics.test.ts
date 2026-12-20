@@ -50,11 +50,10 @@ describe("collection analytics", () => {
       book(10, { pubdate: "2025-11-30" }),
       book(11),
     ];
-    const bookText = new Map<
-      number,
-      { words: number | string; sentiment?: { score: number }; spelling?: string }
-    >(books.slice(0, 10).map((b) => [b.id, { words: b.id === 2 ? "20" : 10 }]));
-    bookText.set(99, { words: 999, sentiment: { score: 1 }, spelling: "modern" });
+    const bookText = new Map<number, { words: number | string; spelling?: string }>(
+      books.slice(0, 10).map((b) => [b.id, { words: b.id === 2 ? "20" : 10 }]),
+    );
+    bookText.set(99, { words: 999, spelling: "modern" });
     const result = build({ books, bookText });
     expect(result.generated_at).toBe("2026-12-18");
     expect(result.coverage).toEqual({
@@ -62,7 +61,6 @@ describe("collection analytics", () => {
       text: 10,
       entities: 0,
       sentenceTone: 0,
-      sentiment: 1,
       reliableDate: 6,
       languageKnown: 4,
     });
@@ -82,10 +80,9 @@ describe("collection analytics", () => {
       { key: "2020", label: "2020–2029", books: 2, tokens: 30 },
     ]);
     expect(result.pulse[0].toneMedian).toBeNull();
-    expect(result.pulse[0].sentimentMean).toBeNull();
   });
 
-  test("aggregates medians, emotion shares and ten-book sentiment arcs without mutating inputs", () => {
+  test("aggregates sentence-tone medians and model emotion shares without mutating inputs", () => {
     const books = Array.from({ length: 10 }, (_, i) => book(i));
     const bookText = new Map(
       books.map(({ id }) => [
@@ -93,7 +90,6 @@ describe("collection analytics", () => {
         {
           words: 100,
           spelling: id < 3 ? "van_ophuijsen" : id < 7 ? "soewandi" : "modern",
-          sentiment: { score: id, trend: [id, id === 9 ? null : id] },
         },
       ]),
     );
@@ -126,13 +122,10 @@ describe("collection analytics", () => {
       toneBooks: 4,
       toneMedian: 0.5,
       positiveShareMedian: 0.6,
-      sentimentBooks: 10,
-      sentimentMean: 4.5,
       emotions: [
         ["sad", 0.6],
         ["joy", 0.4],
       ],
-      arc: [4.5, ...Array(15).fill(null)],
     });
     expect(result.spelling.totals.map((row) => [row.key, row.books])).toEqual([
       ["van_ophuijsen", 3],

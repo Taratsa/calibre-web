@@ -9,7 +9,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::constants::*;
 use crate::orthography::Spelling;
-use crate::sentiment;
 use crate::text::{Tokenized, lower_tokens, mtld, tokenize};
 use crate::value::{Map, Value, list};
 
@@ -69,7 +68,6 @@ struct Word {
     text: Box<str>,
     chars: u32,
     is_stop: bool,
-    sentiment: sentiment::Word,
 }
 
 /// An n-gram of interned word ids: bigrams keep `len == 2`, trigrams `len == 3`.
@@ -159,55 +157,6 @@ struct BookCounts {
     year: Option<i32>,
     /// Old-spelling key, only for explicitly Indonesian/Malay books.
     spelling: Option<&'static str>,
-    /// (positive, negative) weighted hits, None when the book is not in a scored language or has too few hits.
-    sentiment: Option<SentimentScore>,
-}
-
-/// An aggregate tone score plus one value per book section (None when the section had too few hits).
-struct SentimentScore {
-    positive: u64,
-    negative: u64,
-    trend: Vec<Option<f64>>,
-    /// Emotion counts, most frequent first; empty when the book has too few emotion words.
-    emotions: Vec<(&'static str, u64)>,
-}
-
-/// Polarity configuration parsed from `sentiment_lexicon.json`.
-pub struct SentimentConfig {
-    pub positive: Vec<String>,
-    pub negative: Vec<String>,
-    pub negators: Vec<String>,
-    pub boosters: Vec<String>,
-    pub contrasts: Vec<String>,
-    /// Words that open a neutral "one of" phrase ("salah" in "salah satu").
-    pub partitive_heads: Vec<String>,
-    /// Words that complete it ("satu", "seorang").
-    pub partitive_tails: Vec<String>,
-    /// Emotion name -> words; names outside `sentiment::EMOTIONS` are ignored.
-    pub emotions: std::collections::HashMap<String, Vec<String>>,
-}
-
-impl SentimentConfig {
-    /// Parse `sentiment_lexicon.json` (keys starting with `_` are notes and ignored).
-    pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
-        let list = |key: &str| string_list(value, key);
-        let mut emotions = std::collections::HashMap::new();
-        if let Some(map) = value.get("emotions").and_then(serde_json::Value::as_object) {
-            for name in map.keys() {
-                emotions.insert(name.clone(), string_list(&value["emotions"], name)?);
-            }
-        }
-        Ok(Self {
-            positive: list("positive")?,
-            negative: list("negative")?,
-            negators: list("negators")?,
-            boosters: list("boosters")?,
-            contrasts: list("contrasts")?,
-            partitive_heads: list("partitive_heads")?,
-            partitive_tails: list("partitive_tails")?,
-            emotions,
-        })
-    }
 }
 
 fn string_list(value: &serde_json::Value, key: &str) -> Result<Vec<String>, String> {
@@ -249,101 +198,6 @@ impl LanguageWords {
     }
 }
 
-struct SentimentSets {
-    positive: FxHashSet<Box<str>>,
-    negative: FxHashSet<Box<str>>,
-    negators: FxHashSet<Box<str>>,
-    boosters: FxHashSet<Box<str>>,
-    contrasts: FxHashSet<Box<str>>,
-    partitive_heads: FxHashSet<Box<str>>,
-    partitive_tails: FxHashSet<Box<str>>,
-    indonesian: FxHashSet<Box<str>>,
-    english: FxHashSet<Box<str>>,
-    /// In `sentiment::EMOTIONS` order; bit `i` of a word's mask means it belongs to set `i`.
-    emotions: Vec<FxHashSet<Box<str>>>,
-}
-
-impl SentimentSets {
-    fn new(config: SentimentConfig, language: LanguageWords) -> Self {
-        fn set(words: Vec<String>) -> FxHashSet<Box<str>> {
-            words
-                .into_iter()
-                .map(|word| Box::<str>::from(word.to_lowercase()))
-                .collect()
-        }
-        let mut emotions = std::collections::HashMap::new();
-        for (name, words) in config.emotions {
-            emotions.insert(name, set(words));
-        }
-        let emotions = sentiment::EMOTIONS
-            .iter()
-            .map(|name| emotions.remove(*name).unwrap_or_default())
-            .collect();
-        Self {
-            positive: set(config.positive),
-            negative: set(config.negative),
-            negators: set(config.negators),
-            boosters: set(config.boosters),
-            contrasts: set(config.contrasts),
-            partitive_heads: set(config.partitive_heads),
-            partitive_tails: set(config.partitive_tails),
-            indonesian: set(language.ind),
-            english: set(language.eng),
-            emotions,
-        }
-    }
-
-    /// Whether a book should be scored: a Calibre tag decides when present; an untagged book counts as Indonesian when
-    /// its function words are Indonesian (an English book with an Indonesian appendix must not get a tone score).
-    fn score_language(&self, languages: &[String], tokens: &[u32], words: &[Word]) -> bool {
-        let tagged = languages.iter().any(|code| code == "ind" || code == "msa");
-        if !languages.is_empty() {
-            return tagged;
-        }
-        let mut indonesian = 0u64;
-        let mut english = 0u64;
-        for &token in tokens {
-            let text = &*words[token as usize].text;
-            indonesian += u64::from(self.indonesian.contains(text));
-            english += u64::from(self.english.contains(text));
-        }
-        indonesian > 0 && indonesian >= english
-    }
-
-    fn word(&self, word: &str) -> sentiment::Word {
-        // A reduplicated plural ("kesulitan-kesulitan") is one occurrence of its base word.
-        let base = reduplicated_base(word).unwrap_or(word);
-        let sign = if self.positive.contains(base) {
-            1
-        } else if self.negative.contains(base) {
-            -1
-        } else {
-            0
-        };
-        let mut emotions = 0u8;
-        for (index, set) in self.emotions.iter().enumerate() {
-            if set.contains(base) {
-                emotions |= 1 << index;
-            }
-        }
-        sentiment::Word {
-            sign,
-            negator: self.negators.contains(word),
-            booster: self.boosters.contains(word),
-            contrast: self.contrasts.contains(word),
-            partitive_head: self.partitive_heads.contains(word),
-            partitive_tail: self.partitive_tails.contains(word),
-            emotions,
-        }
-    }
-}
-
-/// "kata-kata" -> "kata": the base of a token made of one word repeated across a hyphen.
-fn reduplicated_base(word: &str) -> Option<&str> {
-    let (left, right) = word.split_once('-')?;
-    (!left.is_empty() && left == right).then_some(left)
-}
-
 enum Median {
     Int(u64),
     Float(f64),
@@ -369,43 +223,6 @@ fn median_of_floats(mut values: Vec<f64>) -> Option<f64> {
     } else {
         (values[middle - 1] + values[middle]) / 2.0
     })
-}
-
-/// Per-section tone values, None where a section had too few hits; empty when the trend is too sparse to draw.
-fn trend(
-    positive: &[u64; SENTIMENT_TREND_BUCKETS],
-    negative: &[u64; SENTIMENT_TREND_BUCKETS],
-) -> Vec<Option<f64>> {
-    let values: Vec<Option<f64>> = (0..SENTIMENT_TREND_BUCKETS)
-        .map(|index| {
-            let hits = positive[index] + negative[index];
-            (hits >= SENTIMENT_TREND_MIN_HITS)
-                .then(|| round2((positive[index] as f64 - negative[index] as f64) / hits as f64))
-        })
-        .collect();
-    if values.iter().filter(|value| value.is_some()).count() >= SENTIMENT_TREND_MIN_SHOWN {
-        values
-    } else {
-        Vec::new()
-    }
-}
-
-/// Emotion counts, most frequent first; empty when the book has fewer than `SENTIMENT_EMOTION_MIN_HITS` emotion words.
-fn emotions(counts: &[u64; sentiment::EMOTIONS.len()]) -> Vec<(&'static str, u64)> {
-    if counts.iter().sum::<u64>() < SENTIMENT_EMOTION_MIN_HITS {
-        return Vec::new();
-    }
-    let mut ranked: Vec<(usize, u64)> = counts
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, count)| *count > 0)
-        .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    ranked
-        .into_iter()
-        .map(|(bit, count)| (sentiment::EMOTIONS[bit], count))
-        .collect()
 }
 
 /// Python's `round(value, 2)`: the exact binary value rounded to two decimals, ties to even.
@@ -456,30 +273,17 @@ pub struct Builder {
     books: Vec<(i64, BookCounts)>,
     book_index: FxHashMap<i64, usize>,
     trends: Option<Trends>,
-    sentiment: SentimentSets,
     /// Tokenizing workers. Kept below the core count so the gevent web loop (one core) keeps being served.
     pool: rayon::ThreadPool,
 }
 
 impl Builder {
     /// A builder for the given stopwords (the caller owns the stopword file; the crate never loads config).
-    pub fn with_stopwords(
-        stopwords: impl IntoIterator<Item = String>,
-        sentiment: SentimentConfig,
-        language: LanguageWords,
-    ) -> Self {
-        Self::new(
-            stopwords.into_iter().map(Box::from).collect(),
-            sentiment,
-            language,
-        )
+    pub fn with_stopwords(stopwords: impl IntoIterator<Item = String>) -> Self {
+        Self::new(stopwords.into_iter().map(Box::from).collect())
     }
 
-    pub(crate) fn new(
-        stopwords: FxHashSet<Box<str>>,
-        sentiment: SentimentConfig,
-        language: LanguageWords,
-    ) -> Self {
+    pub(crate) fn new(stopwords: FxHashSet<Box<str>>) -> Self {
         Self {
             stop: stopwords,
             vocab: Vec::new(),
@@ -500,7 +304,6 @@ impl Builder {
             books: Vec::new(),
             book_index: FxHashMap::default(),
             trends: None,
-            sentiment: SentimentSets::new(sentiment, language),
             pool: rayon::ThreadPoolBuilder::new()
                 .num_threads(
                     TOKENIZE_THREADS.min(
@@ -527,7 +330,6 @@ impl Builder {
             text: Box::from(word),
             chars,
             is_stop,
-            sentiment: self.sentiment.word(word),
         });
         self.ids.insert(Box::from(word), id);
         self.word_counts.push(0);
@@ -713,48 +515,6 @@ impl Builder {
             self.document_frequency[id as usize] += 1;
         }
 
-        // Word-valence tone: only for Indonesian (or Malay) books; an English book scored by an Indonesian lexicon is
-        // noise. Untagged books are decided from their function words. Hits are also bucketed by position in the book
-        // so the page can draw a trend.
-        let score_language = self.sentiment.score_language(languages, &flat, &self.vocab);
-        let (mut positive, mut negative) = (0u64, 0u64);
-        let mut trend_positive = [0u64; SENTIMENT_TREND_BUCKETS];
-        let mut trend_negative = [0u64; SENTIMENT_TREND_BUCKETS];
-        let mut emotion_counts = [0u64; sentiment::EMOTIONS.len()];
-        if score_language {
-            let total = flat.len();
-            let mut offset = 0;
-            for sentence in &sentences {
-                let (one, other) = sentiment::score(
-                    sentence,
-                    |id| self.vocab[id as usize].sentiment,
-                    |index, sign, weight, negated| {
-                        if sign != 0 {
-                            let bucket = ((offset + index) * SENTIMENT_TREND_BUCKETS / total)
-                                .min(SENTIMENT_TREND_BUCKETS - 1);
-                            if sign > 0 {
-                                trend_positive[bucket] += weight;
-                            } else {
-                                trend_negative[bucket] += weight;
-                            }
-                        }
-                        // A negated emotion word ("tidak takut") says the emotion is absent, so it is not counted.
-                        let mask = self.vocab[sentence[index] as usize].sentiment.emotions;
-                        if mask != 0 && !negated {
-                            for (bit, count) in emotion_counts.iter_mut().enumerate() {
-                                if mask & (1 << bit) != 0 {
-                                    *count += weight;
-                                }
-                            }
-                        }
-                    },
-                );
-                positive += one;
-                negative += other;
-                offset += sentence.len();
-            }
-        }
-
         let mut document_bigrams: FxHashMap<Gram, u32> = FxHashMap::default();
         for sentence in &sentences {
             for window in sentence.windows(2) {
@@ -812,12 +572,6 @@ impl Builder {
                 authors: authors.iter().map(|(id, _)| *id).collect(),
                 year,
                 spelling,
-                sentiment: (positive + negative >= SENTIMENT_MIN_HITS).then(|| SentimentScore {
-                    positive,
-                    negative,
-                    trend: trend(&trend_positive, &trend_negative),
-                    emotions: emotions(&emotion_counts),
-                }),
             };
             match self.book_index.get(&book_id) {
                 Some(&index) => self.books[index].1 = book,
@@ -1221,29 +975,6 @@ impl Builder {
                 })
                 .unwrap_or_default();
             profile.set("similar", matches);
-            match &book.sentiment {
-                Some(score) => {
-                    let hits = (score.positive + score.negative) as f64;
-                    let mut entry = Map::new();
-                    entry.set(
-                        "score",
-                        round2((score.positive as f64 - score.negative as f64) / hits),
-                    );
-                    entry.set("positive", score.positive);
-                    entry.set("negative", score.negative);
-                    let trend: Vec<Value> =
-                        score.trend.iter().map(|value| (*value).into()).collect();
-                    entry.set("trend", trend);
-                    let emotions: Vec<Value> = score
-                        .emotions
-                        .iter()
-                        .map(|&(name, count)| list([name.into(), count.into()]))
-                        .collect();
-                    entry.set("emotions", emotions);
-                    profile.set("sentiment", entry);
-                }
-                None => profile.set("sentiment", Value::Null),
-            }
             profiles.set(book_id.to_string(), profile);
         }
         profiles
@@ -1466,23 +1197,7 @@ mod tests {
     use super::*;
 
     fn builder() -> Builder {
-        Builder::new(
-            ["dan", "yang"].into_iter().map(Box::from).collect(),
-            SentimentConfig {
-                positive: vec!["baik".into()],
-                negative: vec!["buruk".into()],
-                negators: vec!["tidak".into()],
-                boosters: vec!["sangat".into()],
-                contrasts: vec!["tetapi".into()],
-                partitive_heads: vec!["salah".into()],
-                partitive_tails: vec!["satu".into()],
-                emotions: Default::default(),
-            },
-            LanguageWords {
-                ind: vec!["dan".into(), "yang".into()],
-                eng: vec!["the".into()],
-            },
-        )
+        Builder::new(["dan", "yang"].into_iter().map(Box::from).collect())
     }
 
     fn documents() -> Vec<BatchDocument> {
@@ -1838,27 +1553,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_reduplicated_word_scores_as_its_base() {
-        let sets = SentimentSets::new(
-            SentimentConfig {
-                positive: vec!["baik".into()],
-                negative: vec!["buruk".into()],
-                negators: Vec::new(),
-                boosters: Vec::new(),
-                contrasts: Vec::new(),
-                partitive_heads: Vec::new(),
-                partitive_tails: Vec::new(),
-                emotions: Default::default(),
-            },
-            LanguageWords {
-                ind: Vec::new(),
-                eng: Vec::new(),
-            },
-        );
-        assert_eq!(sets.word("buruk-buruk").sign, -1);
-        assert_eq!(sets.word("baik-baik").sign, 1);
-        // Two different words are not a reduplication.
-        assert_eq!(sets.word("baik-buruk").sign, 0);
-    }
 }

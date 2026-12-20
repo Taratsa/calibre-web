@@ -20,11 +20,9 @@ type AnalyticsBook = {
   pubdate?: string | null;
   timestamp?: string | null;
 };
-type SentimentProfile = { score: number; trend?: (number | null)[] };
 type BookTextProfile = {
   words?: number | string | null;
   spelling?: string;
-  sentiment?: SentimentProfile | null;
 };
 type SentenceToneProfile = {
   score: number;
@@ -67,10 +65,8 @@ type DecadeBucket = {
   tokens: number;
   tone: number[];
   positive: number[];
-  sentiment: number[];
   emotions: Map<string, number>;
   emotionBooks: number;
-  arc: number[][];
   spelling: SpellingDecade;
 };
 
@@ -132,7 +128,6 @@ export function buildCollectionAnalytics(
     text: 0,
     entities: entities.size,
     sentenceTone: sentenceTone.size,
-    sentiment: 0,
     reliableDate: 0,
     languageKnown: 0,
   };
@@ -148,7 +143,6 @@ export function buildCollectionAnalytics(
   );
   const buckets = new Map<string, DecadeBucket>();
   for (const profile of bookText.values()) {
-    if (profile.sentiment != null) coverage.sentiment += 1;
     if (isSpellingKey(profile.spelling)) totals.get(profile.spelling)!.books += 1;
   }
   for (const book of books) {
@@ -178,10 +172,8 @@ export function buildCollectionAnalytics(
         tokens: 0,
         tone: [],
         positive: [],
-        sentiment: [],
         emotions: new Map<string, number>(),
         emotionBooks: 0,
-        arc: Array.from({ length: 16 }, () => [] as number[]),
         spelling: {
           key,
           label: decadeLabel(key),
@@ -203,13 +195,6 @@ export function buildCollectionAnalytics(
         bucket.emotionBooks += 1;
         for (const [code, share] of tone.emotions)
           bucket.emotions.set(code, (bucket.emotions.get(code) ?? 0) + share);
-      }
-    }
-    if (profile.sentiment != null) {
-      bucket.sentiment.push(profile.sentiment.score);
-      for (let section = 0; section < 16; section += 1) {
-        const value = profile.sentiment.trend?.[section];
-        if (value != null) bucket.arc[section]!.push(value);
       }
     }
     if (isSpellingKey(profile.spelling)) {
@@ -254,15 +239,10 @@ export function buildCollectionAnalytics(
       toneBooks: bucket.tone.length,
       toneMedian: median(bucket.tone),
       positiveShareMedian: median(bucket.positive),
-      sentimentBooks: bucket.sentiment.length,
-      sentimentMean: bucket.sentiment.length
-        ? bucket.sentiment.reduce((sum, value) => sum + value, 0) / bucket.sentiment.length
-        : null,
       emotions: [...bucket.emotions]
         .map(([code, share]): [string, number] => [code, share / bucket.emotionBooks])
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, 6),
-      arc: bucket.arc.map((values) => (values.length >= 10 ? median(values) : null)),
     })),
     spelling: {
       totals: [...totals.values()],

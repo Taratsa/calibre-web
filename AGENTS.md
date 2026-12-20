@@ -707,16 +707,15 @@ Two live search systems (plus the legacy advanced-search form):
   "Tentang teks" block on book pages (see below)
 - **Collection analytics (2026-12-18)**: the seed writes `src/data/collection-analytics.json`
   (`frontend/scripts/collection-analytics.ts`, pure builder covered by `collection-analytics.test.ts`) for `/data`:
-  coverage per layer (text, entities, sentence tone, lexicon sentiment, reliable date, language), cohort book/token
+  coverage per layer (text, entities, sentence tone, reliable date, language), cohort book/token
   splits by format, language and publication decade (profiled books only; EPUB wins over PDF when a book has both;
   decades use reliable dates in 1800..2029), the decade "Denyut koleksi" (median sentence tone and positive share,
-  lexicon sentiment mean, mean model-emotion shares, median 16-section arc with >= 10 values per section, all
-  unweighted per book), the spelling-era totals and decade table (from `book_text.spelling`), and the entity store's
-  covered books, per-kind counts and `entity_attempts.jsonl` summary (latest record per book; null when the log is
-  missing). `pages/data.astro` reads it through `getCollectionAnalytics()`; hidden/empty when the file is absent.
-  The public methods page is `/data/metodologi/` (`pages/data/metodologi.astro`, in the sitemap, link from `/data` and
-  book/entity pages); keep its numbers/limits in sync with `constants.rs` and AGENTS. The seed keeps the previous
-  `collection-analytics.json` when every analysis store is unavailable.
+  mean model-emotion shares, all unweighted per book), the spelling-era totals and decade table (from
+  `book_text.spelling`), and the entity store's covered books, per-kind counts and `entity_attempts.jsonl` summary
+  (latest record per book; null when the log is missing). `pages/data.astro` reads it through `getCollectionAnalytics()`;
+  hidden/empty when the file is absent. The public methods page is `/data/metodologi/` (`pages/data/metodologi.astro`,
+  in the sitemap, link from `/data` and book/entity pages); keep its numbers/limits in sync with `constants.rs` and AGENTS.
+  The seed keeps the previous `collection-analytics.json` when every analysis store is unavailable.
 - **Period word trends**: `Builder::prepare_trends()` picks the top 2,000 non-stopword candidates (>= 4 letters,
   document frequency >= 5) after the normal pass; `analysis_job::build_corpus` reads the per-book token caches of
   dated books in a second batched pass and calls `add_trends_tokenized()` so `corpus.json` `result.word_trends` has
@@ -735,8 +734,7 @@ Two live search systems (plus the legacy advanced-search form):
 - Statistics are derived from the OCR/EPUB text cache, never from the files. There is no Python seam: the plain Rust
   library `rust/taratsa_text` (`CorpusBuilder.add()/result()/book_text()/author_text()` plus `html_to_blocks()`,
   shared with `fulltext.rs`) computes them, and `analysis_job.rs` drives it on the task worker's blocking thread
-  (similarity on a rayon pool of at most 6 threads). `src/constants.rs` is the only place the tuning constants live;
-  the stopword/lexicon JSON sits beside it and is embedded. Change a rule there, then bump `ANALYSIS_VERSION`.
+  (similarity on a rayon pool of at most 6 threads). `src/constants.rs` is the single source for tuning and snapshot versions.
   `cargo test` covers the text pipeline. Measured 2026-11-24 over 14,936 cached documents: 159 s, 1.3 GB peak RSS
   (the old pure-Python build: 759 s, 3.4 GB), with identical output files.
 - Hyphenation breaks are joined before anything counts words (`html_to_blocks` in `rust/taratsa_text/src/text.rs`):
@@ -760,40 +758,7 @@ Two live search systems (plus the legacy advanced-search form):
   (1 writer 2,087 chunks/s, 4 writers 3,336, 8 writers 3,434 on a populated table; bulk size 1000 vs 5000 made no
   difference) and locks per book instead of globally: 303 s -> 181 s. `optimize index text_chunks option cutoff=1,
   sync=1` afterwards still takes ~145 s and is not parallelisable
-- Tone line on the book page ("Sentimen kata"): `profile.sentiment` = `{score, positive, negative}` or `null`, where
-  `score` = (positive - negative) / hits in [-1, 1]. Words come from `rust/taratsa_text/src/sentiment_lexicon.json` (hand-curated
-  Indonesian evaluative words, single tokens, under this repository's licence - InSet has no licence and VADER's
-  lexicon is English); the rules are VADER's design (`rust/taratsa_text/src/sentiment.rs`): a negator within the 3
-  previous words flips the sign, a booster within 2 doubles the hit, a contrastive conjunction ("tetapi", "but") ends
-  the negation scope. Scored per sentence. Only Indonesian/Malay books (Calibre `ind`/`msa`, or untagged) are scored:
-  an English book scored by this vocabulary is noise. Fewer than `SENTIMENT_MIN_HITS` (50) hits means `null`, so
-  leaflets and thin OCR get no line. Measured on 400 books: median 2.5% of tokens are polarity hits, 237/400 books
-  pass the gate, ratio quartiles -0.10 / +0.10 / +0.28. It measures WORD VALENCE, not the book's argument (a
-  nationalist or religious register skews positive, a report on violence negative); the page always prints the counts
-  and says it is a rough estimate. The profile also carries `trend`: 16 sections from start to end of the book, each
-  the same ratio over that section, `null` where a section has fewer than `SENTIMENT_TREND_MIN_HITS` (5) hits; the
-  value is an empty list when fewer than 8 sections qualify, and the page then draws no graph. `emotions` is
-  `[[code, hits], ...]` over Plutchik's eight (`rust/taratsa_text/src/sentiment_lexicon.json` -> `emotions`: anger, fear, sadness, joy,
-  trust, surprise, disgust, anticipation; a word may carry several), most frequent first, empty below
-  `SENTIMENT_EMOTION_MIN_HITS` (30); a negated emotion word ("tidak takut") is dropped, not flipped. The page shows the
-  top three as shares of all emotion words. Sentence-level sanity check against human labels (IndoNLU, MIT): `smsa`
-  test 500 sentences -> 64% accuracy / 0.61 macro-F1 (majority baseline 42%), `emot` 440 tweets -> 16-22% / 0.28-0.33
-  (majority baseline 25%), rising to 21.6% / 0.33 with the love words (cinta/mencintai/tercinta/kekasih -> joy,
-  sayang/menyayangi -> trust) and affix stripping. So it is a book-level aggregator, not a sentence classifier; a
-  fine-tuned IndoBERT (published ~93% smsa / ~72% emot) is the only large accuracy jump, at days of CPU for the library. No Rust crate covers Indonesian emotions (the crates are English polarity
-  or NPC affect models; NRC's emotion lexicon is English and research-only), so the mapping lives in the lexicon file. A BERT/rust-bert scorer was rejected: ~120-290 CPU hours for the library plus
-  1-2 GB of weights, against milliseconds for the lexicon
-  Two token rules (2026-11-26 audit of book 21708, "Symposion ...": 567 positive / 515 negative was labelled
-  "cenderung negatif"): a reduplicated token (`kesulitan-kesulitan`) scores as its base word, because the hyphenated
-  form matched nothing and the lexicon only holds bare forms; and `salah` followed by `satu`/`seorang`/`sebuah`/a
-  small number ("salah satu" = "one of") is neutral (`partitive_heads`/`partitive_tails` in the lexicon; 64% of all
-  `salah` in a 4,000-book sample was this phrase, 8.9% of every negative hit). The page label says "cenderung
-  negatif" only when negative words are the majority (positive share < 0.5), "cenderung positif" from 0.70, and
-  "berimbang" between; an older corpus-quartile cut-off (0.53) labelled 336 of 6,090 books "negatif" while they had
-  more positive than negative words. Not done, and measured as the next biggest error: old-spelling Indonesian
-  (`jang`, `dj`, `tj`; about 1,500 books) misses the lexicon, English books (about 2,400) are not scored, and
-  `perang`/`benar`/`terang` are scored out of context; English books are also left unscored by design
-- Sentence tone ("Nada kalimat (model)", same page, separate from "Sentimen kata"): a multilingual transformer reads a
+  - Sentence tone ("Nada kalimat (model)"): a multilingual transformer reads a
   sample of the book's sentences, so it works for every language in the library and is not fooled by context-free
   words. Model `Horizon-Labs/multilingual-sentiment-small` (Apache-2.0, ModernBERT-small, 3-way negative/neutral/
   positive); int8 ONNX file taken from the model repo (`onnx/model_quantized.onnx`, 268 MB) in the Dockerfile's
@@ -809,9 +774,8 @@ Two live search systems (plus the legacy advanced-search form):
   fp32 3.9-6.0 sentences/s, ONNX Runtime int8 23.4/s on 4 threads (11.6/s on 1), 99.0% label agreement, mean
   probability difference 0.0026, per-sentence polarity correlation 0.9995. `SENTIMENT_THREADS` (default 4) sets the
   intra-op threads. Measured on 400 human-labelled NusaX sentences per language:
-  81.8 macro-F1 Indonesian, 82.6 English (the lexicon: 57.6 / 14.1); on Indonesian rewritten to Van
-  Ophuijsen spelling 76.2 (lexicon 43.7). NusaX is review text, so these are direction, not book-level accuracy;
-  no human-labelled sentences from this library were scored yet
+  81.8 macro-F1 Indonesian, 82.6 English; on Indonesian rewritten to Van Ophuijsen spelling 76.2. NusaX is review
+  text, so these are direction, not book-level accuracy; no human-labelled sentences from this library were scored.
 - Old-spelling normalisation: `rust/taratsa_text/src/orthography.rs` (rules), applied while sampling
   (`classifier::sample_sentences`).
   Rules `dj->j tj->c nj->ny sj->sy ch->kh oe->u j->y`, order significant (`dj` before `j`). The system is detected per
@@ -841,7 +805,7 @@ Two live search systems (plus the legacy advanced-search form):
 - **A book can have `text` with only `tone`** (2026-11-28 500 on `/book/<slug>/`): `seed.ts` builds `text` from the corpus
   profile AND the tone record, so a book scored by the classifier but not yet in the corpus rebuild (630 books on that
   day, mostly the recent `YPKP 1965` and similar uploads, e.g. ids 21712-21722 and 8842) gets `text = {tone}` with no `top`, `distinct`,
-  `phrases`, `words`, `similar` or `sentiment`. The book page read `text.top.length` and threw, so every one of those pages
+  `phrases`, `words` or `similar`. The book page read `text.top.length` and threw, so every one of those pages
   answered 500 (Astro log: `undefined is not an object (evaluating 'text.top.length')`) while Caddy logged an empty 500.
   Every `BookText` field except `tone` is now optional in `types.ts` and the page reads the lists through `?? []`. Checked
   on a throwaway image: all 630 tone-only books answer 200 (the running image: 500 for 40 of 40 sampled), and 258 normal
@@ -851,8 +815,7 @@ Two live search systems (plus the legacy advanced-search form):
   `pustaka-astro:pre-tone-only-fix`), deployed on its own with `docker compose up -d --no-build --no-deps astro-frontend`
   so no other uncommitted frontend change shipped. The target URL answers 200; 120 random tone-only books answer 200 from
   the origin. A recreate of the Astro container gives about a second of 502 on `/book/<slug>/` (two seen)
-- Model emotions ("Emosi dominan (model)", same page, next to the lexicon's "Emosi dominan"): one RoBERTa per
-  language, both MIT. Neither repo ships ONNX, so the Dockerfile's `models` stage (Python 3.12, torch 2.15,
+- Model emotions ("Emosi dominan (model)"): one RoBERTa per language, both MIT. Neither repo ships ONNX, so the Dockerfile's `models` stage (Python 3.12, torch 2.15,
   transformers 4.57.1, onnx 1.23.2, onnxruntime 1.32.0; `docker/export_emotion_onnx.py`) exports each checkpoint and
   dynamically quantizes it to int8 (125 MB instead of 480 MB); the export is deterministic (two runs, same SHA-256)
   and every resulting file is pinned, so a tool upgrade fails the build instead of moving every book's emotions. Int8
@@ -871,8 +834,7 @@ Two live search systems (plus the legacy advanced-search form):
   pass; on ONNX the library run takes about a day and a half (see below). Sentence emotion accuracy is measured on tweets/reviews, not book
   prose
 - Storage: `<OCR_CACHE_DIR>/../analysis/corpus.json` (`/config/ocr-cache/analysis`), rebuilt as a whole, never
-  patched. The supported analysis window is `MIN_SUPPORTED_ANALYSIS_VERSION` (13) through `ANALYSIS_VERSION` (14):
-  v13 results remain readable without optional spelling and word-trend fields; unsupported versions are ignored.
+  patched. The supported analysis window is `MIN_SUPPORTED_ANALYSIS_VERSION` (13) through `ANALYSIS_VERSION` (15): v13-v14 results remain readable, with legacy lexicon fields removed during seeding. Unsupported versions are ignored.
   Adding optional metrics does not require redoing expensive OCR, entities, or sentence tone.
 - **Scan ordering**: OCR, entity, and sentence-tone scans handle books without results first, stale results next,
   then current results, with descending book ID within each group. OCR freshness follows its exact file/cache key;
@@ -885,6 +847,7 @@ Two live search systems (plus the legacy advanced-search form):
   similarity and trends cannot be updated by skipping previously analysed books. A corpus rebuild writes all three
   files only after the pass, so an interrupted rebuild repeats aggregation, but per-book token caches written during
   tokenization let it resume without re-tokenizing those books. OCR/entity/tone keep their own per-book checkpoints.
+- **Analysis snapshot compatibility after removing lexicon tone**: the writer is `ANALYSIS_VERSION` 15. The seed accepts v13-v15 profiles, strips obsolete lexicon `sentiment`, and preserves transformer `tone` and model-emotion fields.
 - **Incremental corpus rebuild (2026-12-18)**: `analysis_job::build_corpus` keeps one binary tokenization cache per
   book at `<OCR_CACHE_DIR>/../analysis/token-cache/<OCR source stem>.tok`, keyed by the exact OCR cache source identity
   (`ocr_status::CacheKey`/`cache_file_name`: book id, format, name, size, mtime, `CACHE_VERSION`) plus

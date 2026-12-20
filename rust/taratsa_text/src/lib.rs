@@ -8,7 +8,6 @@ pub mod emotions;
 pub mod entities;
 mod onnx;
 pub(crate) mod orthography;
-mod sentiment;
 pub mod text;
 pub mod token_cache;
 pub mod tone;

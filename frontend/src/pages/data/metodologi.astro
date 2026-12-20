@@ -5,7 +5,6 @@ const sections = [
   ["teks", "Ekstraksi teks"],
   ["korpus", "Ukuran korpus"],
   ["nada", "Nada kalimat dan emosi"],
-  ["sentimen", "Sentimen kata"],
   ["entitas", "Entitas"],
   ["ejaan", "Ejaan"],
   ["tren", "Tren kata"],
@@ -105,26 +104,8 @@ const sections = [
       </p>
       <p>
         Denyut per dekade memakai median skor nada dan median porsi positif per buku. Jumlah buku
-        dengan nada ditampilkan sebagai n; porsi positif dapat tidak tersedia. Grafik alur berasal
-        dari median sentimen kata pada 16 bagian relatif buku, bukan dari urutan kalimat model.
-        Nilai kosong tidak disambungkan. Ringkasan ini hanya deskriptif untuk subset yang
-        bertanggal.
-      </p>
-    </section>
-    <section aria-labelledby="sentimen">
-      <h2 id="sentimen">Sentimen kata</h2>
-      <p>
-        Metode leksikon mencocokkan kata dengan daftar valensi positif dan negatif. Skornya adalah
-        (positif − negatif) / jumlah kecocokan berbobot. Hanya buku berlabel bahasa Indonesia atau
-        Melayu dengan sedikitnya 50 kecocokan yang dinilai. Rerata per dekade memberi bobot sama
-        pada setiap buku yang memiliki skor.
-      </p>
-      <p>
-        Pada uji NusaX, macro-F1 leksikon adalah 57,6% untuk bahasa Indonesia dan 14,1% untuk bahasa
-        Inggris. Karena keterbatasan ini, angka dibaca sebagai valensi kata yang kasar, bukan
-        sentimen keseluruhan buku. Negasi, ironi, kutipan, dan konteks sejarah dapat membalik makna
-        tanpa terwakili dalam hitungan. Emosi leksikon menghitung kata berasosiasi emosi dan berbeda
-        dari emosi model kalimat.
+        dengan nada ditampilkan sebagai n; porsi positif dapat tidak tersedia. Ringkasan ini
+        deskriptif untuk subset bertanggal, bukan suasana masyarakat pada masanya.
       </p>
     </section>
     <section aria-labelledby="entitas">

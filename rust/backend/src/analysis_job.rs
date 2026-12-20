@@ -524,11 +524,7 @@ pub(crate) fn build_corpus(
         prune_token_caches(&directory, &manifest_keep_set(&inputs));
         return Ok(documents);
     }
-    let mut builder = Builder::with_stopwords(
-        data::stopwords(),
-        data::sentiment_config(),
-        data::language_words(),
-    );
+    let mut builder = Builder::with_stopwords(data::stopwords());
     let mut cache_write_failed = false;
     // This is ordering, not incremental aggregation: every cached input still contributes.
     let previous = corpus_priorities(&directory.join("book_text.json"));
@@ -909,11 +905,13 @@ mod tests {
         );
         assert_eq!(
             text,
-            "{\"version\":14,\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{\"books\":2}}"
+            format!(
+                "{{\"version\":{ANALYSIS_VERSION},\"built_at\":\"2026-12-01T00:00:00+00:00\",\"result\":{{\"books\":2}}}}"
+            )
         );
         assert_eq!(
             stored("version", "t", "result", Value::Null),
-            "{\"version\":14,\"built_at\":\"t\",\"result\":null}"
+            format!("{{\"version\":{ANALYSIS_VERSION},\"built_at\":\"t\",\"result\":null}}")
         );
     }
 
@@ -1443,7 +1441,7 @@ mod tests {
         fixture.set_sentinel();
         fs::write(
             fixture.analysis_directory.join("author_text.json"),
-            "{\"version\":14,\"built_at\":\"t\"}",
+            format!("{{\"version\":{ANALYSIS_VERSION},\"built_at\":\"t\"}}"),
         )
         .unwrap();
         fixture.rebuild();

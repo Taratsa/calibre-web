@@ -1,5 +1,3 @@
-{
-  "_source": "Polarity words for the per-book tone line, hand-curated for this fork (GPL-3.0-or-later): common Indonesian evaluative words, single tokens only, base forms plus frequent derivations (no stemming is applied). English books get no score: VADER's lexicon (MIT) is English and applying it to Indonesian prose is invalid, so it is not bundled. Rules follow VADER's design (negator within 3 previous words flips the sign, booster within 2 counts double); see rust/taratsa_text/src/sentiment.rs.",
   "positive": [
     "adil",
     "agung",

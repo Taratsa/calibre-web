@@ -1,22 +1,15 @@
-//! The word lists the analysis needs, embedded from this directory:
-//! `text_analysis_stopwords.json` (stopwords-iso `id`/`en`/`nl` plus a short `extra` list) and `sentiment_lexicon.json`
-//! (hand-curated polarity words and the VADER-style rule lists). Change a list -> bump `ANALYSIS_VERSION`.
+//! Stopword lists for the corpus word cloud and n-gram tables, embedded from this directory.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use serde_json::Value;
 
-use crate::corpus::{LanguageWords, SentimentConfig};
+use crate::corpus::LanguageWords;
 
 static STOPWORDS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("text_analysis_stopwords.json"))
         .expect("text_analysis_stopwords.json is valid JSON")
-});
-
-static LEXICON: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("sentiment_lexicon.json"))
-        .expect("sentiment_lexicon.json is valid JSON")
 });
 
 /// Function words the word cloud and the n-gram tables leave out: Indonesian, English, Dutch and the extra list.
@@ -39,7 +32,3 @@ pub fn language_words() -> LanguageWords {
     LanguageWords::from_stopword_json(&STOPWORDS).expect("stopword file has id and en lists")
 }
 
-/// Polarity words and the rule lists (negators, boosters, contrasts) for the per-book tone line.
-pub fn sentiment_config() -> SentimentConfig {
-    SentimentConfig::from_json(&LEXICON).expect("sentiment lexicon is well formed")
-}

@@ -1,9 +1,8 @@
 //! Tuning constants. This file is the single definition.
 
 /// Version written to new analysis snapshots. Additive optional fields may retain compatibility with older snapshots.
-pub const ANALYSIS_VERSION: u32 = 14;
-/// Oldest readable `corpus.json`, `book_text.json` and `author_text.json` snapshot. Raise only for incompatible changes;
-/// v14 adds optional spelling and word trends, so v13 remains readable without rebuilding the corpus.
+pub const ANALYSIS_VERSION: u32 = 15;
+/// Oldest readable `corpus.json`, `book_text.json` and `author_text.json` snapshot. Older compatible snapshots remain readable.
 pub const MIN_SUPPORTED_ANALYSIS_VERSION: u32 = 13;
 /// Version of the per-book tokenization cache written under `<OCR cache dir>/../analysis/token-cache`. Bump it when
 /// the tokenizer, HTML-to-blocks output or the binary Tokenized layout changes, so old cache files are ignored and
@@ -59,15 +58,6 @@ pub const TREND_OVER_MIN_TOKENS: u64 = 20;
 pub const TREND_OVER_MIN_BOOKS: u32 = 5;
 pub const TREND_YEAR_MIN: i32 = 1800;
 pub const TREND_YEAR_MAX: i32 = 2029;
-/// A tone score needs this many polarity hits before the ratio means anything.
-pub const SENTIMENT_MIN_HITS: u64 = 50;
-/// Sections of a book for the tone trend, and the hits a section needs before its value is shown.
-pub const SENTIMENT_TREND_BUCKETS: usize = 16;
-pub const SENTIMENT_TREND_MIN_HITS: u64 = 5;
-/// Emotion labels need this many emotion hits before the top three are shown.
-pub const SENTIMENT_EMOTION_MIN_HITS: u64 = 30;
-/// A trend with fewer scored sections than this is not drawn.
-pub const SENTIMENT_TREND_MIN_SHOWN: usize = 8;
 /// Sentence-level sentiment sample: at most this many sentences per book (uniform random, deterministic per book).
 /// 60 x ~20.7k books is ~1.2M sentences: about two days at the measured ~6 sentences/s of the fp32 model.
 pub const SENTIMENT_SAMPLE: usize = 60;
