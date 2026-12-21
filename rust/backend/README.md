@@ -22,7 +22,8 @@ response (404/405/501) unless the route is listed as supported.
 | Route | Rust | Notes |
 |---|---|---|
 | `/health`, `/healthz`, `/readyz`, `/healthz/live`, `/healthz/ready` | `src/health.rs` | same paths and payload keys as `cps/health.py`; `process` names the Rust runtime |
-| `/metrics` | `src/metrics.rs` | valid Prometheus text with Rust and `calibre_*` families; database/query/cover counters are computed in Rust. No Flask fallback |
+| `/metrics` | `src/metrics.rs` | valid Prometheus text with Rust and `calibre_*` families; database/query/cover counters are computed in Rust. No Flask fallback. `taratsa_mcp_tool_calls_total{tool,status}` counts public MCP tool calls |
+| `/mcp`, `/mcp/` | `src/mcp.rs` | public read-only MCP server (Streamable HTTP, JSON-RPC, stateless): `initialize`/`ping`/`tools/list`/`tools/call`; tools `search_catalog`, `search_book_text`, `get_book`, `get_book_text`, `list_sections`; guest visibility, 120 tool calls/min per IP, `private, no-store`; one Umami `mcp-tool` event per call (no query text/body) |
 | `/files/<id>/<fmt>/<version>/<sig>[/<name>]` | `src/files.rs` | signed, immutable, never counts a download; `Range`/`ETag`/`Last-Modified` from `tower-http` |
 | `/cover/<id>[/<resolution>]`, `/cover_thumb/<id>[/<resolution>]` | `src/cover.rs` | Rust serves cached files, generates missing thumbnails/placeholders and converts WebP; inactive ACL/Drive branches are explicit 501 responses |
 | `/series_cover/<id>[/<resolution>]` | `src/cover.rs` | Rust serves the first cover with a cached/generated thumbnail; a configured series-thumbnail task is an explicit 501 |
@@ -30,7 +31,7 @@ response (404/405/501) unless the route is listed as supported.
 | `/opds/download/<id>/<fmt>/` | `src/opds_download.rs` | anonymous guest only: streams the file (a fresh `calibredb export` when metadata embedding is on, through `src/export.rs`, so it is Calibre's own export), counts the download for user 0; cookies and invalid Basic credentials are handled locally; Kobo/kepub/404/range/locked-library cases return explicit Rust responses. Live (Caddy `@rust_download`, `@rust_paths`) |
 | `/login`, `/login/2fa` | `src/login.rs`, `src/auth_page.rs` | the password step (Flask-WTF CSRF, Turnstile, werkzeug scrypt) and the second step (TOTP or a recovery code); mints Flask's `session`/`remember_token` cookies and the `user_session` row; LDAP/OAuth and `forgot` return explicit Rust unsupported/not-found responses |
 | `/me/2fa[/start|/confirm|/disable]` | `src/twofa.rs` | enrolment (QR + secret), the one-time recovery codes, and disabling with a current code; `src/secretbox.rs` seals the secret with the app's `.key` |
-| `/opds`, `/opds/…` | `src/opds.rs`, `src/opds_guard.rs` | public anonymous OPDS; optional Basic identity, 2FA Basic refusal (403), and explicit Rust 404/400/500/501 responses for unsupported shapes/settings |
+| `/opds`, `/opds/…` | `src/opds.rs`, `src/opds_guard.rs` | public anonymous OPDS; optional Basic identity, 2FA Basic refusal (403), explicit Rust 404/400/500/501 responses for unsupported shapes/settings, and one Umami `opds-feed` event per rendered feed |
 | `/opds/cover/<id>`, `/opds/thumb_240_240/<id>`, `/opds/cover_240_240/<id>`, `/opds/cover_90_90/<id>` | `src/cover.rs` | original JPEG shape, Rust-owned |
 | `/oai`, `/oai/` | `src/oai.rs` | OAI-PMH 2.0 with `oai_dc`: Identify, ListMetadataFormats, ListSets (`noSetHierarchy`), GetRecord, ListIdentifiers, ListRecords; guest visibility, `from`/`until`, 100 per page, stateless tokens, `deletedRecord=no` |
 | `/fulltext/run`, `/admin/fulltext/status` | `src/fulltext_index.rs` (chunker `src/fulltext.rs`, writer `src/luxir.rs`) | the full-text index rebuild the dashboard button queues: walks every PDF/EPUB `data` row, indexes the formats with cached text, removes books that left the library; one job at a time, `status` returns its progress. Chunker output and the written rows are identical to the deleted `cps/fulltext.py`/`fulltext_store.py` (2,961 chunks of book 19235, hash equal). `taratsa_backend fulltext-reindex` runs the same rebuild from the shell |
@@ -67,7 +68,9 @@ identifies a user (invalid credentials 401, valid credentials for a 2FA account 
 restricted/custom columns, reverse-proxy login), a locale outside `en`/`id`, `/opds/hot`, `/opds/discover` and
 `/opds/shelfindex` are explicit no-store responses; there is no Flask fallback. Search uses the Rust trigram index and
 the `limit+1` estimate (~15 ms warm). OPDS 2.0 answers when `Accept` ranks `application/opds+json` above Atom and
-validates against `specs.opds.io/schema/feed.schema.json`.
+validates against `specs.opds.io/schema/feed.schema.json`. Every rendered feed sends one Umami `opds-feed` event
+(`feed`, `format` atom/opds2, `entries`, country/UA; the URL is `/opds/<kind>`, never the search term) through
+`src/analytics.rs`; `/opds/download` already sends the shared `file-download` event.
 
 ### OAI-PMH (`src/oai.rs`)
 
@@ -85,6 +88,24 @@ MIME types, the canonical book URL, ISBN/ISSN/DOI identifiers, languages and ser
 defaults to `redaksi@taratsa.id`. Responses are `text/xml; charset=utf-8` and `private, no-store`; XML-illegal control
 characters are removed. Caddy must route `/oai` and `/oai/*` to `calibre-web-automated:8084` before the Astro
 catch-all. Tests: `tests/oai.rs`.
+
+### MCP server (`POST /mcp`)
+
+`src/mcp.rs` serves a public, read-only MCP server over Streamable HTTP (JSON-RPC 2.0, `POST` only, no SSE).
+`initialize` negotiates `2025-11-25` / `2025-06-18` / `2025-03-26` / `2024-11-05` and returns an optional `Mcp-Session-Id`
+used only to associate the client name from `clientInfo` with later analytics; requests do not need a session. Five
+tools run as the anonymous guest with the same language/tag/archive visibility filters as public routes:
+`search_catalog` (query syntax, field filters, format/language/year filters, sort, paging), `search_book_text`
+(Luxir `search_passages`, same query/fuzzy rules and 500-book window as `/search/text/`), `get_book`,
+`get_book_text` (cached OCR/EPUB text only, paged by characters; never starts OCR) and `list_sections`. No account,
+upload, admin or write tool exists.
+
+Responses are `private, no-store`; tool calls are limited to 120/min per client IP. Each `tools/call` increments
+`taratsa_mcp_tool_calls_total{tool,status}` on `/metrics`, logs one `MCP tool call` line (no query text or book
+content) and sends one Umami `mcp-tool` event through `src/analytics.rs` (same `/api/send` endpoint and website id as
+`file-download`; properties `tool`, `status`, `client`, `client_version`, `country`, `results`; `DNT: 1` skips it and
+`UMAMI_URL=off` disables it). Caddy must route `/mcp` and `/mcp/*` to Rust (`@rust_mcp` in the production Caddyfile).
+`/.well-known/ard.json` lists the MCP server as an entry and `llms.txt` links `/mcp`. Tests: `tests/mcp.rs`.
 
 ### Photo scan
 
@@ -444,7 +465,7 @@ APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend
 | `EXPORT_CACHE_MB` | `2048` | size cap for metadata-embedded exports in `CACHE_DIRECTORY/exports`; `0` disables storing, oldest evicted first |
 | `SECRET_KEY` | none | overrides the stored signing key, like Flask |
 | `ONION_LOCATION` | none | adds the `Onion-Location` header |
-| `UMAMI_URL` | `https://umami.kenadera.org/api/send` | Umami endpoint of the `/download` event; `off` disables it |
+| `UMAMI_URL` | `https://umami.kenadera.org/api/send` | Umami endpoint of the server-side `file-download`, `opds-feed` and `mcp-tool` events; `off` disables them |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | none | Cloudflare Turnstile on the login form; both are required, and without them the widget and the check are off |
 | `FLASK_BACKEND_URL` | `http://127.0.0.1:8083` | where anything not ported (and every case Rust refuses) is proxied |
 

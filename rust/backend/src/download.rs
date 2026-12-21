@@ -12,14 +12,13 @@ use crate::{AppState, filename, library, plain, signing};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 
 const ROLE_ANONYMOUS: i64 = 1 << 5;
-const UMAMI_WEBSITE_ID: &str = "0b57aeb6-d996-4d88-89fc-59ada511cd9c";
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -326,75 +325,25 @@ pub(crate) fn track(
     uri: &axum::http::Uri,
     headers: &HeaderMap,
 ) {
-    let text = |name: HeaderName| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned()
-    };
-    let ua = text(header::USER_AGENT);
-    let ip = Some(text(HeaderName::from_static("cf-connecting-ip")))
-        .filter(|v| !v.is_empty())
-        .or_else(|| {
-            Some(
-                text(HeaderName::from_static("x-forwarded-for"))
-                    .split(',')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned(),
-            )
-            .filter(|v| !v.is_empty())
-        })
-        .unwrap_or_default();
-    let country = text(HeaderName::from_static("cf-ipcountry"));
+    let ua = crate::analytics::header_text(headers, header::USER_AGENT);
+    let ip = crate::analytics::client_ip(headers);
+    let country = crate::analytics::country(headers);
     let file = format!("{name}.{book_format}");
     tracing::info!("Downloading file: '{file}' by {user} - ip: {ip}, country: {country}, ua: {ua}");
-    if headers.get("dnt").and_then(|v| v.to_str().ok()) == Some("1") {
-        return;
-    }
-    let Some(url) = state.umami_url.clone() else {
-        return;
-    };
-    let host = text(header::HOST);
-    let payload = serde_json::json!({
-        "payload": {
-            "hostname": host.split(':').next().unwrap_or(""),
-            "language": text(header::ACCEPT_LANGUAGE),
-            "url": percent_decode(uri.path()),
-            "referrer": text(header::REFERER),
-            "website": UMAMI_WEBSITE_ID,
-            "name": "file-download",
-            "data": {
-                "file": file,
-                "format": book_format,
-                "client": "unknown",
-                "country": country,
-                "ua": ua,
-            },
-        },
-        "type": "event",
-    });
-    let client = state.http_client.clone();
-    let agent = if ua.is_empty() {
-        "Calibre-Web/1.0".to_owned()
-    } else {
-        ua
-    };
-    tokio::spawn(async move {
-        let sent = client
-            .post(url)
-            .timeout(std::time::Duration::from_secs(5))
-            .header(header::USER_AGENT, agent)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(payload.to_string())
-            .send()
-            .await;
-        if let Err(error) = sent {
-            tracing::error!("Umami tracking failed: {error}");
-        }
-    });
+    crate::analytics::send_event(
+        state,
+        headers,
+        &percent_decode(uri.path()),
+        "file-download",
+        serde_json::json!({
+            "file": file,
+            "format": book_format,
+            "client": "unknown",
+            "country": country,
+            "ua": ua,
+        }),
+        "Calibre-Web/1.0",
+    );
 }
 
 /// `request.path`: the percent-decoded path (invalid UTF-8 is replaced, as werkzeug does).

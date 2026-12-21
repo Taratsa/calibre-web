@@ -273,6 +273,11 @@ docker compose logs -f
   fingerprint, `metadata.db` attached read-only) rebuilds in Rust when the fingerprint is stale (~1.8 s for 24.6k books on
   a copy; a fresh check ~9 ms). Only an index that cannot be built or read falls back to the plain LIKE scan. A Rust `lower()` (Unicode, like
   `create_functions`' `lcase`) is registered on the metadata connection. Warm: ~15 ms vs Flask ~220 ms.
+- **Analytics (2026-12-22)**: every rendered OPDS feed (Atom or OPDS 2.0) sends one Umami `opds-feed` event through
+  `src/analytics.rs`: properties `feed` (`Feed::kind()`), `format` (`atom`/`opds2`), `entries`, country and UA. The
+  Umami URL is `/opds` or `/opds/<kind>`, never `/opds/search/<term>`, so search terms stay out of analytics. OPDS
+  downloads already go through `download::track` and send `file-download`. `DNT: 1` skips and `UMAMI_URL=off` disables.
+  Test: `tests/opds.rs::opds_feeds_send_umami_events_without_search_terms` (Atom/OPDS2, no search term in the body).
 - **OPDS 2.0** answers the same URLs when `Accept` ranks `application/opds+json` above `application/atom+xml` (a bare
   `*/*` stays Atom): `navigation` for index/letter/entity feeds, `publications` for book and search feeds, Readium
   metadata (`@type` Book, `identifier` urn:uuid, `author`, `language` as BCP47 via the 11-code Calibre map,
@@ -2159,7 +2164,7 @@ Two live search systems (plus the legacy advanced-search form):
 
 ### Agent discovery (Link header, WebMCP)
 - The homepage `Link` header and `BaseLayout.astro` advertise the API catalogue, `/.well-known/ard.json`,
-  OPDS OpenSearch description and `/llms.txt`. ARD lists the OPDS feed and API linkset. Browser WebMCP tools
+  OPDS OpenSearch description and `/llms.txt`. ARD lists the OPDS feed, the API linkset and the `/mcp` server. Browser WebMCP tools
   are not a remote MCP server; do not advertise a server card or skills index without working resources.
 - WebMCP: `frontend/src/scripts/webmcp.ts`, bundled into every page by `BaseLayout.astro`. It registers 5 tools through
   `navigator.modelContext.registerTool()` (`document.modelContext` in the current draft; both are tried):
@@ -2168,6 +2173,17 @@ Two live search systems (plus the legacy advanced-search form):
   change in `BookCard.astro` or `search.astro` must keep those selectors. `navigate` accepts only same-origin paths.
   One `AbortController` owns all registrations (aborted on `pagehide`, re-registered on a bfcache `pageshow`). Nothing
   happens in browsers without the API. Tool text returned to an agent is untrusted page content (`untrustedContentHint`)
+- **Remote MCP server (`POST /mcp`, 2026-12-21)**: `rust/backend/src/mcp.rs` is a public, read-only MCP server
+  (Streamable HTTP JSON-RPC, stateless, no SSE; `initialize`, `ping`, `tools/list`, `tools/call`). Tools:
+  `search_catalog`, `search_book_text` (Luxir `search_passages`), `get_book`, `get_book_text` (cached OCR/EPUB text
+  only), `list_sections`; all run as the anonymous guest with the same visibility filters and `no-store` (120 tool
+  calls/min per IP). Caddy must route `/mcp` and `/mcp/*` to Rust (`@rust_mcp` in the production Caddyfile; roll back
+  by deleting it). Analytics: `taratsa_mcp_tool_calls_total{tool,status}` on `/metrics`, one `MCP tool call` log line
+  and one Umami `mcp-tool` event per call via the shared `src/analytics.rs` helper (`tool`, `status`, `client`,
+  `client_version`, `country`, `results`; no query text or book content; `DNT: 1` and `UMAMI_URL=off` skip/disable it).
+  Tests: `tests/mcp.rs` (protocol, catalog, visibility, cached text, Luxir mock, Umami payload, metrics)
+  The endpoint is advertised in `/.well-known/ard.json` (`urn:air:taratsa.id:mcp:server`, `type: application/json`)
+  and in `llms.txt` (`frontend/src/pages/llms.txt.ts`; live after the next frontend build).
 
 - **Recently added feeds (`/feed.atom` and `/rss.xml`, 2026-12-03):** both routes serve the same 50 newest books (`FEED_LIMIT` in `utils/feed.ts`), ordered by `timestamp` (when added), never `pubdate` (Calibre's import-date placeholder for most books). `/feed.atom` is Atom 1.0; `/rss.xml` is RSS 2.0 for older readers. Both are linked from `BaseLayout.astro` with their standard discovery MIME type, use stable `tag:` book ids/guid values, plain-text 400-character descriptions, XML-illegal-character removal, and `max-age=900, s-maxage=900`. Their bytes are stable until the catalogue changes because each is built once per Astro process. `/feed.xml` and `/index.xml` remain retired old Calibre-Web paths, and neither new feed is in the sitemap (they are feeds, not pages); no Caddy change
 - **Feed verification:** `bun test src/utils/feed.test.ts` covers Atom and RSS (16 tests). A throwaway image of the final Astro build returned 200, `application/atom+xml` for `/feed.atom` and `application/rss+xml` for `/rss.xml`; both were well-formed with 50 entries, and `/rss.xml/` returned 404. A real feed reader, W3C/RSS validator and Cloudflare caching were not checked

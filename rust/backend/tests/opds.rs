@@ -8,6 +8,8 @@ use rusqlite::Connection;
 use std::sync::Arc;
 use taratsa_backend::{AppState, router};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
 const GUEST_VIEW: i64 = 20553; // recent, author, category, publisher, format
@@ -26,6 +28,14 @@ fn fixture() -> Fixture {
 
 /// Ratings: books 1 and 3 hold 10 (five stars), book 2 holds 8 (four stars), so `/opds/rated` lists 1 then 3.
 fn fixture_with_view(guest_view: i64) -> Fixture {
+    fixture_full(guest_view, None)
+}
+
+fn fixture_with_umami(umami_url: String) -> Fixture {
+    fixture_full(GUEST_VIEW, Some(umami_url))
+}
+
+fn fixture_full(guest_view: i64, umami_url: Option<String>) -> Fixture {
     let dir = TempDir::new().unwrap();
     let library = dir.path().join("library");
     std::fs::create_dir_all(library.join("Alpha (1)")).unwrap();
@@ -114,7 +124,8 @@ fn fixture_with_view(guest_view: i64) -> Fixture {
     let mut state = Arc::new(AppState::new(app_db, 1));
     {
         let state = Arc::get_mut(&mut state).unwrap();
-        state.umami_url = None;
+        state.umami_url = umami_url;
+        state.luxir = None;
         state.assets_directory = dir.path().join("assets");
         state.cache_directory = dir.path().join("cache");
         state.ocr_cache_directory = dir.path().join("ocr");
@@ -159,6 +170,99 @@ async fn get(
         parts.headers,
         String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned(),
     )
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end;
+    loop {
+        let read = stream.read(&mut chunk).await.unwrap();
+        assert!(read > 0, "connection closed before headers");
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            header_end = position + 4;
+            break;
+        }
+    }
+    let headers = String::from_utf8_lossy(&buffer[..header_end - 4]).into_owned();
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    while buffer.len() < header_end + content_length {
+        let read = stream.read(&mut chunk).await.unwrap();
+        assert!(read > 0, "connection closed before body");
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    (
+        headers,
+        buffer[header_end..header_end + content_length].to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn opds_feeds_send_umami_events_without_search_terms() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                let (_, body) = read_http_request(&mut socket).await;
+                let _ = sender.send(String::from_utf8_lossy(&body).into_owned());
+                let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    let f = fixture_with_umami(format!("http://{address}/api/send"));
+
+    let (status, _, _) = get(&f, "/opds/search/Beta", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv())
+        .await
+        .expect("OPDS Umami event timed out")
+        .expect("OPDS Umami event body");
+    assert!(!body.contains("Beta"), "search term leaked: {body}");
+    let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(payload["type"], "event");
+    assert_eq!(payload["payload"]["name"], "opds-feed");
+    assert_eq!(payload["payload"]["url"], "/opds/search");
+    assert_eq!(payload["payload"]["data"]["feed"], "search");
+    assert_eq!(payload["payload"]["data"]["format"], "atom");
+    assert_eq!(payload["payload"]["data"]["entries"], "1");
+
+    let (status, _, _) = get(
+        &f,
+        "/opds/new",
+        &[(
+            "accept",
+            "application/opds+json;q=1.0, application/atom+xml;q=0.5",
+        )],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv())
+        .await
+        .expect("OPDS Umami event timed out")
+        .expect("OPDS Umami event body");
+    let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(payload["payload"]["name"], "opds-feed");
+    assert_eq!(payload["payload"]["url"], "/opds/new");
+    assert_eq!(payload["payload"]["data"]["feed"], "new");
+    assert_eq!(payload["payload"]["data"]["format"], "opds2");
 }
 
 #[tokio::test]

@@ -6,6 +6,16 @@ pustaka.taratsa.id {
   encode zstd gzip
 
   route {
+    # ─── Public read-only MCP server (Rust) ───
+    @mcp {
+      path /mcp /mcp/
+    }
+    handle @mcp {
+      header >Cache-Control "private, no-store"
+      header >Cloudflare-CDN-Cache-Control "no-store"
+      reverse_proxy calibre-web-automated:8084
+    }
+
     # ─── Astro dynamic Open Graph images ───
     @astro_og {
       path /og/*.png /og/*/*.png

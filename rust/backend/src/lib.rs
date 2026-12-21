@@ -8,6 +8,7 @@ pub mod admin_api;
 pub mod admin_dashboard;
 pub mod analysis;
 pub mod analysis_job;
+pub mod analytics;
 pub mod appdb_init;
 pub mod audit_admin;
 pub mod auth_page;
@@ -64,6 +65,7 @@ pub mod luxir;
 pub mod mail_admin;
 pub mod mailer;
 pub mod maintenance_actions;
+pub mod mcp;
 pub mod meta;
 pub mod metadata_backup_job;
 pub mod metrics;
@@ -281,6 +283,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::clippings_admin::routes())
         .merge(crate::fulltext_index::routes())
         .merge(crate::maintenance_actions::routes())
+        .merge(crate::mcp::routes())
         .merge(crate::books_admin::routes())
         .merge(crate::whoami::routes())
         .merge(crate::webhook_check::routes())

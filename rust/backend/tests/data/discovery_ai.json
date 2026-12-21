@@ -27,6 +27,18 @@
         "find the API linkset describing this service",
         "show me the RFC 9727 service description for the ebook API"
       ]
+    },
+    {
+      "identifier": "urn:air:taratsa.id:mcp:server",
+      "displayName": "Pustaka Taratsa MCP Server",
+      "type": "application/json",
+      "url": "https://pustaka.example/mcp",
+      "description": "Read-only Model Context Protocol server (Streamable HTTP JSON-RPC, POST) for searching the public catalog and book text, fetching book metadata and reading cached book text.",
+      "representativeQueries": [
+        "search the Pustaka catalog for Sukarno",
+        "find passages about reformasi inside the book text",
+        "read the cached text of book 9036"
+      ]
     }
   ]
 }

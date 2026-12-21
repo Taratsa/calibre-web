@@ -16,7 +16,7 @@
 
 use crate::download::escape_html as e;
 use crate::opds_guard::{self, BasicOutcome};
-use crate::{AppState, locale, mime, plain, session, settings};
+use crate::{AppState, analytics, locale, mime, plain, session, settings};
 use axum::Router;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -841,7 +841,7 @@ fn page_of(offset: i64, per_page: i64) -> i64 {
     offset / per_page + 1
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Book {
     pub id: i64,
     pub title: String,
@@ -963,7 +963,7 @@ fn book_query(feed: &Feed) -> Option<Query> {
 /// `common_filters()`: the language and tag rules of the identity, and the books it archived left out (`get_filtered_book`
 /// hides them). The archived ids are integers read from `app.db`, so they go into the SQL as literals and add no
 /// placeholders.
-fn visible(
+pub(crate) fn visible(
     app_db: &FsPath,
     access: &settings::Access,
 ) -> Result<(String, Vec<rusqlite::types::Value>), Refuse> {
@@ -2524,15 +2524,18 @@ async fn serve(state: Arc<AppState>, uri: OriginalUri, headers: HeaderMap, feed:
         uri.0.query().unwrap_or("")
     );
     let origin = origin_of(&headers);
-    if wants_json(&headers)
+    let entries = entry_count(&page);
+    let (response, format) = if wants_json(&headers)
         && let Some(body) = json_feed(&ctx, &feed, &page, &self_href, &origin)
     {
-        return json_response(body);
-    }
-    match render(&ctx, &feed, &page, &self_href) {
-        Some(body) => atom_response(body),
-        None => plain::internal_error(),
-    }
+        (json_response(body), "opds2")
+    } else if let Some(body) = render(&ctx, &feed, &page, &self_href) {
+        (atom_response(body), "atom")
+    } else {
+        return plain::internal_error();
+    };
+    track_feed(&state, &headers, &feed, format, entries);
+    response
 }
 
 fn render(ctx: &Ctx, feed: &Feed, page: &Page, self_href: &str) -> Option<String> {
@@ -2717,7 +2720,7 @@ fn redirect_response(location: &str) -> Response {
     response
 }
 
-fn register_lower(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn register_lower(conn: &Connection) -> rusqlite::Result<()> {
     // `calibre_db.create_functions` replaces SQLite's ASCII-only `lower` with Python's `str.lower`, so the search's
     // `lower(...) LIKE lower(...)` folds non-ASCII letters too.
     conn.create_scalar_function(
@@ -2756,7 +2759,7 @@ fn fts_expression(term: &str) -> Option<String> {
 /// `_fts_prefilter`: candidate ids from the trigram index in `app.db`. A stale or missing index is rebuilt first
 /// ([`crate::fts_index::ensure_fresh`], the port of `_rebuild_fts_index`); only an index that cannot be built or read
 /// is `None`, which is the plain LIKE scan, exactly as in Flask.
-fn fts_ids(app_db: &FsPath, metadata_db: &FsPath, term: &str) -> Option<Vec<i64>> {
+pub(crate) fn fts_ids(app_db: &FsPath, metadata_db: &FsPath, term: &str) -> Option<Vec<i64>> {
     let expression = fts_expression(term)?;
     let count = crate::fts_index::ensure_fresh(app_db, metadata_db)
         .map_err(|error| tracing::warn!("[opds] FTS index unavailable, using LIKE: {error}"))
@@ -2889,6 +2892,44 @@ fn search_page(
 // ---------------------------------------------------------------------------------------------------------------
 // OPDS 2.0 (`application/opds+json`), content-negotiated on the same URLs
 // ---------------------------------------------------------------------------------------------------------------
+
+fn feed_analytics_path(feed: &Feed) -> String {
+    match feed.kind() {
+        "root" => "/opds".to_owned(),
+        other => format!("/opds/{other}"),
+    }
+}
+
+fn entry_count(page: &Page) -> usize {
+    match page {
+        Page::Books { books, .. } | Page::Search { books, .. } => books.len(),
+        Page::Elements { elements, .. } => elements.len(),
+        _ => 0,
+    }
+}
+
+fn track_feed(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    feed: &Feed,
+    format: &str,
+    entries: usize,
+) {
+    analytics::send_event(
+        state,
+        headers,
+        &feed_analytics_path(feed),
+        "opds-feed",
+        serde_json::json!({
+            "feed": feed.kind(),
+            "format": format,
+            "entries": entries.to_string(),
+            "country": analytics::country(headers),
+            "ua": analytics::header_text(headers, header::USER_AGENT),
+        }),
+        "Calibre-Web/1.0",
+    );
+}
 
 /// `application/opds+json` beats the Atom type in the `Accept` header. A bare `*/*` (or no header) keeps Atom, the
 /// format this catalog has always served. Parameters and `q=0` are honoured the way a client means them.

@@ -23,8 +23,9 @@ use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::Instrument;
 
@@ -239,6 +240,8 @@ impl Registry {
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry::new());
+static MCP_CALLS: LazyLock<Mutex<BTreeMap<(String, String), f64>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY
@@ -250,6 +253,39 @@ fn unix_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Count one MCP `tools/call` outcome (`tool` is one of the fixed tool names, `status` is `ok`, `error` or
+/// `rate_limited`). These are deliberately outside the Flask-parity `calibre_*` families.
+pub fn mcp_tool_call(tool: &str, status: &str) {
+    let mut calls = MCP_CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *calls
+        .entry((tool.to_owned(), status.to_owned()))
+        .or_insert(0.0) += 1.0;
+}
+
+fn render_mcp(out: &mut String) {
+    let calls = MCP_CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if calls.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "# HELP taratsa_mcp_tool_calls_total MCP tool calls by tool and status."
+    );
+    let _ = writeln!(out, "# TYPE taratsa_mcp_tool_calls_total counter");
+    for ((tool, status), count) in calls.iter() {
+        sample(
+            out,
+            "taratsa_mcp_tool_calls_total",
+            &[("tool", tool.clone()), ("status", status.clone())],
+            *count,
+        );
+    }
 }
 
 /// `after_request_metrics`: count the response, observe its latency and size, count it as slow past 500 ms.
@@ -533,6 +569,7 @@ fn render(registry: &Registry, uptime_seconds: f64, now_seconds: f64) -> String 
         ((now_seconds - uptime_seconds) * 1000.0).round() / 1000.0,
         (uptime_seconds * 1000.0).round() / 1000.0,
     );
+    render_mcp(&mut out);
     out
 }
 

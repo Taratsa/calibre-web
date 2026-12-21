@@ -201,6 +201,14 @@ fn api_queries() -> JsonNode {
     ])
 }
 
+fn mcp_queries() -> JsonNode {
+    array([
+        text("search the Pustaka catalog for Sukarno"),
+        text("find passages about reformasi inside the book text"),
+        text("read the cached text of book 9036"),
+    ])
+}
+
 fn render_ai_catalog(base_url: &str) -> Response {
     let body = object([
         ("specVersion", text("1.0")),
@@ -239,6 +247,19 @@ fn render_ai_catalog(base_url: &str) -> Response {
                         ),
                     ),
                     ("representativeQueries", api_queries()),
+                ]),
+                object([
+                    ("identifier", text("urn:air:taratsa.id:mcp:server")),
+                    ("displayName", text("Pustaka Taratsa MCP Server")),
+                    ("type", text("application/json")),
+                    ("url", text(format!("{base_url}/mcp"))),
+                    (
+                        "description",
+                        text(
+                            "Read-only Model Context Protocol server (Streamable HTTP JSON-RPC, POST) for searching the public catalog and book text, fetching book metadata and reading cached book text.",
+                        ),
+                    ),
+                    ("representativeQueries", mcp_queries()),
                 ]),
             ]),
         ),
@@ -330,6 +351,7 @@ mod tests {
             value["entries"][1]["url"],
             "https://pustaka.example/.well-known/api-catalog"
         );
+        assert_eq!(value["entries"][2]["url"], "https://pustaka.example/mcp");
     }
 
     #[tokio::test]

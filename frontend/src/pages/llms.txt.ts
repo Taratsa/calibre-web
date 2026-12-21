@@ -52,8 +52,9 @@ In \`/search/?q=\` a quoted phrase matches whole words in order inside one field
 - [Torrent](${SITE}/torrent/): magnet link and .torrent of the whole collection with a metadata.db snapshot; always the newest.
 - [Sitemap](${SITE}/sitemap.xml)
 - [OpenSearch description](${SITE}/opensearch.xml)
+- [MCP server](${SITE}/mcp): Streamable HTTP JSON-RPC endpoint (POST). Read-only tools \`search_catalog\` (with \`query\`), \`search_book_text\` (with \`query\`), \`get_book\`, \`get_book_text\` and \`list_sections\`; runs as the anonymous visitor with the public library filters and rate limits.
 - [API catalogue](${SITE}/.well-known/api-catalog): OPDS service links.
-- [Agent resource directory](${SITE}/.well-known/ard.json): OPDS and API catalogue discovery.
+- [Agent resource directory](${SITE}/.well-known/ard.json): OPDS, API catalogue and MCP server discovery.
 
 ## About
 
