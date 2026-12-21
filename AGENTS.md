@@ -1733,6 +1733,18 @@ Two live search systems (plus the legacy advanced-search form):
   and a category counts only when it has a page. Under 900 px the sidebar moves below the books. The ranking helper is
   `utils/facets.ts` (3 tests). Not paged or filtered: the sidebar links to the existing `/category/`, `/author/` and
   `/publisher/` pages, it does not narrow the Koleksi list itself.
+- **Tahun terbit sidebar on category, author and publisher pages (2026-12-21)**: each detail page (and its `/page/N/`
+  subpages) has a "Tahun terbit" sidebar of decades with book counts for THAT entity's books, `DecadeLayout.astro` +
+  `DecadeSidebar.astro`, logic in `utils/decades.ts` (7 tests). A row links to `<page>?dekade=1960` (or `none` for books
+  without a trusted year); the decade comes from `reliablePubdate`, so Calibre's import-date placeholder is never a year,
+  and only 1800-2029 are decades. A filtered view pages with `?dekade=&page=` (not `/page/N/`), is `noindex` with the plain
+  page as canonical, and hides the author word cloud (it describes all of the author's text). A bad `?dekade=` is
+  ignored. The sidebar is hidden when the entity has one bucket only (nothing to choose). Under 900 px it is one
+  scrolling row above the books. Checked on a local build against decade counts recomputed from raw `books.json` in
+  Python: category Koran (3,864), publisher YPKP (819) and author Onno Widodo Purbo (10,181) matched, and the filtered
+  totals and pages (47 pages of 30, last 14) were exact. The author cloud hiding was NOT run (the local snapshot has no
+  `author-text.json` profiles). Layout: seen on a local build at 1365 px (screenshot) and measured at 820 and 390 px (one
+  scrolling row above the books, no page overflow); not a screen reader.
 - **Gallery decade rail (2026-12-20)**: `/galeri/` shows "Dekade terbit buku" to the left of the grid (sticky under the
   top bar; one scrolling row of chips under 900 px). It filters by `?decade=1960` (the decade a book came out in, the
   catalogue's reliable year as in `reliablePubdate`) or `?decade=none` (no trusted year). The counts come from

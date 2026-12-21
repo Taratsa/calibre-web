@@ -1,0 +1,56 @@
+---
+import { decadeHref, decadeLabel, type DecadeBucket, type DecadeCounts } from '~/utils/decades';
+
+export interface Props {
+  counts: DecadeCounts;
+  /** The page without a filter, e.g. `/category/3/`; every row links to it with `?dekade=`. */
+  base: string;
+  /** The decade being shown, if the page is filtered. */
+  current?: DecadeBucket;
+}
+
+const { counts, base, current } = Astro.props;
+const numberFormat = new Intl.NumberFormat('id-ID');
+const rows: [DecadeBucket, number][] = [...counts.decades, ...(counts.undated > 0 ? [['none', counts.undated] as [DecadeBucket, number]] : [])];
+---
+
+<aside class="decade-sidebar" aria-labelledby="decade-sidebar-title">
+  <h2 id="decade-sidebar-title">Tahun terbit</h2>
+  <ul>
+    <li>
+      <a href={base} aria-current={current === undefined ? 'page' : undefined}>
+        <span>Semua</span>
+        <span class="decade-sidebar__count">{numberFormat.format(counts.total)}</span>
+      </a>
+    </li>
+    {rows.map(([decade, count]) => (
+      <li>
+        <a href={decadeHref(base, decade)} aria-current={current === decade ? 'page' : undefined}>
+          <span>{decadeLabel(decade)}</span>
+          <span class="decade-sidebar__count">{numberFormat.format(count)}</span>
+        </a>
+      </li>
+    ))}
+  </ul>
+</aside>
+
+<style>
+  .decade-sidebar { position: sticky; top: calc(var(--topbar-h) + 1rem); max-height: calc(100vh - var(--topbar-h) - 2rem); overflow-y: auto; padding: 0.9rem; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-2); }
+  .decade-sidebar h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+  .decade-sidebar ul { margin: 0.6rem 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
+  .decade-sidebar a { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 36px; padding: 0.25rem 0.1rem; border-bottom: 1px solid var(--border-subtle); color: var(--muted-strong); font-size: 0.85rem; text-decoration: none; }
+  .decade-sidebar a:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+  .decade-sidebar a[aria-current='page'] { color: var(--fg); font-weight: 600; }
+  .decade-sidebar__count { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+  .decade-sidebar a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* On a narrow screen the decades are one scrolling row above the books, so the grid starts high. */
+  @media (max-width: 900px) {
+    .decade-sidebar { position: static; max-height: none; overflow: visible; }
+    .decade-sidebar ul { display: flex; gap: 0.4rem; margin-top: 0.5rem; padding-bottom: 0.25rem; overflow-x: auto; border-top: 0; scrollbar-width: thin; }
+    .decade-sidebar li { flex: 0 0 auto; }
+    .decade-sidebar a { gap: 0.4rem; padding: 0.25rem 0.7rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); white-space: nowrap; }
+    .decade-sidebar a[aria-current='page'] { background: var(--fg); border-color: var(--fg); color: var(--inverse-fg); text-decoration: none; }
+    .decade-sidebar a[aria-current='page'] .decade-sidebar__count { color: inherit; }
+  }
+</style>

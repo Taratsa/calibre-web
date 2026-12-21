@@ -1,9 +1,11 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import { getAllAuthors, booksByAuthor, paginate, PAGE_SIZE } from '~/data';
 import { authorByPathSegment, authorPath } from '~/utils/author-url';
+import { decadeCounts } from '~/utils/decades';
 
 const { id, page: pageParam } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
@@ -26,13 +28,18 @@ if (pageNum > availablePages) return new Response(null, { status: 404 });
 
 const { items, page, totalPages, total } = paginate(all, pageNum);
 const baseUrl = `${authorPath(author)}/`;
+const counts = decadeCounts(all);
+const decadeBase = baseUrl;
 ---
 
 <BaseLayout title={`Pengarang: ${author.name} (Halaman ${page})`} description={`${author.name} — halaman ${page} dari ${totalPages} — ${total} buku di Pustaka Taratsa`} canonical={baseUrl} noindex ogType="website">
   <p><a href={baseUrl}>‹ {author.name}</a></p>
   <h1>{author.name}</h1>
-  <p>{total} buku oleh pengarang ini.</p>
+  <DecadeLayout counts={counts} base={decadeBase}>
+    <p>{total} buku oleh pengarang ini.</p>
 
-  <BookGrid books={items} />
-  <Pagination page={page} totalPages={totalPages} baseUrl={baseUrl} />
+    <BookGrid books={items} />
+
+    <Pagination page={page} totalPages={totalPages} baseUrl={baseUrl} />
+  </DecadeLayout>
 </BaseLayout>

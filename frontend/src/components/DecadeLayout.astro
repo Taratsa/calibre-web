@@ -1,0 +1,31 @@
+---
+import DecadeSidebar from './DecadeSidebar.astro';
+import type { DecadeBucket, DecadeCounts } from '~/utils/decades';
+
+export interface Props {
+  counts: DecadeCounts;
+  base: string;
+  current?: DecadeBucket;
+}
+
+const { counts, base, current } = Astro.props;
+// With one decade (or only undated books) there is nothing to choose, unless a filter is on and must stay reachable.
+const showSidebar = counts.decades.length + (counts.undated > 0 ? 1 : 0) > 1 || current !== undefined;
+---
+
+{showSidebar ? (
+  <div class="decade-layout">
+    <DecadeSidebar counts={counts} base={base} current={current} />
+    <div class="decade-main"><slot /></div>
+  </div>
+) : (
+  <slot />
+)}
+
+<style>
+  .decade-layout { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 1.75rem; align-items: start; }
+  .decade-main { min-width: 0; }
+  @media (max-width: 900px) {
+    .decade-layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  }
+</style>

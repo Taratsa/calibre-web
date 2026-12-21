@@ -1,8 +1,11 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import { getCategoryById, booksByCategory, paginate } from '~/data';
+import { booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam } from '~/utils/decades';
+import { parsePage } from '~/utils/koleksi';
 
 const { id } = Astro.params;
 const categoryId = id && /^[1-9]\d*$/.test(id) ? Number(id) : NaN;
@@ -13,15 +16,28 @@ const all = booksByCategory(category.name).sort((a, b) =>
   (b.timestamp || '').localeCompare(a.timestamp || '')
 );
 
-const { items, page: p, totalPages, total } = paginate(all, 1);
+const base = `/category/${category.id}/`;
+const decade = parseDecadeParam(Astro.url.searchParams.get('dekade'));
+const counts = decadeCounts(all);
+const shown = decade === undefined ? all : booksOfDecade(all, decade);
+const { items, page: p, totalPages, total } = paginate(shown, decade === undefined ? 1 : parsePage(Astro.url.searchParams.get('page')));
 ---
 
-<BaseLayout title={`Kategori: ${category.name}`} description={`${category.name} — ${total} buku dalam kategori ini di Pustaka Taratsa`}>
+<BaseLayout
+  title={`Kategori: ${category.name}${decade === undefined ? '' : `, terbit ${decadeLabel(decade)}${p > 1 ? `, halaman ${p}` : ''}`}`}
+  description={`${category.name} — ${all.length} buku dalam kategori ini di Pustaka Taratsa`}
+  canonical={base}
+  noindex={decade !== undefined}
+>
   <p><a href="/category/">‹ Semua kategori</a></p>
   <h1>{category.name}</h1>
-  <p>{total} buku dalam kategori ini.</p>
+  <DecadeLayout counts={counts} base={base} current={decade}>
+    <p>
+      {decade === undefined ? `${total} buku dalam kategori ini.` : `${total} dari ${all.length} buku dalam kategori ini, terbit ${decadeLabel(decade)}.`}
+    </p>
 
-  <BookGrid books={items} />
+    {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} />}
 
-  <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} />
+    <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={decade === undefined ? undefined : (target) => decadeHref(base, decade, target)} />
+  </DecadeLayout>
 </BaseLayout>

@@ -1,8 +1,10 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import { getCategoryById, booksByCategory, paginate } from '~/data';
+import { decadeCounts } from '~/utils/decades';
 
 const { id, page } = Astro.params;
 const categoryId = id && /^[1-9]\d*$/.test(id) ? Number(id) : NaN;
@@ -19,13 +21,18 @@ const { items, page: p, totalPages, total } = paginate(all, pageNum);
 if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
+const counts = decadeCounts(all);
+const decadeBase = `/category/${category.id}/`;
 ---
 
 <BaseLayout title={`Kategori: ${category.name} (Halaman ${p})`} description={`${category.name} — halaman ${p} dari ${totalPages} — ${total} buku dalam kategori ini di Pustaka Taratsa`} canonical={`/category/${category.id}/`} noindex ogType="website">
   <p><a href={`/category/${category.id}/`}>‹ {category.name}</a></p>
   <h1>{category.name}</h1>
-  <p>{total} buku dalam kategori ini.</p>
+  <DecadeLayout counts={counts} base={decadeBase}>
+    <p>{total} buku dalam kategori ini.</p>
 
-  <BookGrid books={items} />
-  <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} />
+    <BookGrid books={items} />
+
+    <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} />
+  </DecadeLayout>
 </BaseLayout>

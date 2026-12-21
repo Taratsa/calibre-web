@@ -1,8 +1,10 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import { getAllPublishers, booksByPublisher, paginate } from '~/data';
+import { decadeCounts } from '~/utils/decades';
 
 const { id, page } = Astro.params;
 const publisher = getAllPublishers().find(p => String(p.id) === id);
@@ -18,13 +20,18 @@ const { items, page: p, totalPages, total } = paginate(all, pageNum);
 if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
+const counts = decadeCounts(all);
+const decadeBase = `/publisher/${publisher.id}/`;
 ---
 
 <BaseLayout title={`Penerbit: ${publisher.name} (Halaman ${p})`} description={`${publisher.name} — halaman ${p} dari ${totalPages} — ${total} buku dari penerbit ini di Pustaka Taratsa`} canonical={`/publisher/${publisher.id}/`} noindex ogType="website">
   <p><a href={`/publisher/${publisher.id}/`}>‹ {publisher.name}</a></p>
   <h1>{publisher.name}</h1>
-  <p>{total} buku dari penerbit ini.</p>
+  <DecadeLayout counts={counts} base={decadeBase}>
+    <p>{total} buku dari penerbit ini.</p>
 
-  <BookGrid books={items} />
-  <Pagination page={p} totalPages={totalPages} baseUrl={`/publisher/${publisher.id}`} />
+    <BookGrid books={items} />
+
+    <Pagination page={p} totalPages={totalPages} baseUrl={`/publisher/${publisher.id}`} />
+  </DecadeLayout>
 </BaseLayout>

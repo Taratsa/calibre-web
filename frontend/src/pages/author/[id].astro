@@ -1,11 +1,14 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import AuthorCloud from '~/components/AuthorCloud.astro';
 import { getAllAuthors, booksByAuthor, paginate, authorText } from '~/data';
 import { authorByPathSegment, authorPath } from '~/utils/author-url';
+import { booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam } from '~/utils/decades';
 import { jsonLdText } from '~/utils/jsonld';
+import { parsePage } from '~/utils/koleksi';
 
 const { id } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
@@ -20,7 +23,10 @@ const all = booksByAuthor(author.id).sort((a, b) =>
   (b.timestamp || '').localeCompare(a.timestamp || '')
 );
 
-const { items, page: currentPage, totalPages, total } = paginate(all, 1);
+const decade = parseDecadeParam(Astro.url.searchParams.get('dekade'));
+const counts = decadeCounts(all);
+const shown = decade === undefined ? all : booksOfDecade(all, decade);
+const { items, page: currentPage, totalPages, total } = paginate(shown, decade === undefined ? 1 : parsePage(Astro.url.searchParams.get('page')));
 
 const siteUrl = 'https://pustaka.taratsa.id';
 const authorUrl = `${siteUrl}${baseUrl}`;
@@ -32,18 +38,28 @@ const jsonLd = {
 };
 ---
 
-<BaseLayout title={`Pengarang: ${author.name}`} description={`${author.name} — ${total} buku di Pustaka Taratsa`} canonical={baseUrl} ogType="profile">
+<BaseLayout
+  title={`Pengarang: ${author.name}${decade === undefined ? '' : `, terbit ${decadeLabel(decade)}${currentPage > 1 ? `, halaman ${currentPage}` : ''}`}`}
+  description={`${author.name} — ${all.length} buku di Pustaka Taratsa`}
+  canonical={baseUrl}
+  ogType="profile"
+  noindex={decade !== undefined}
+>
   <Fragment slot="head">
     <script type="application/ld+json" set:html={jsonLdText(jsonLd)} />
   </Fragment>
 
   <p><a href="/author/">‹ Semua pengarang</a></p>
   <h1>{author.name}</h1>
-  <p>{total} buku oleh pengarang ini.</p>
+  <DecadeLayout counts={counts} base={baseUrl} current={decade}>
+    <p>
+      {decade === undefined ? `${total} buku oleh pengarang ini.` : `${total} dari ${all.length} buku oleh pengarang ini, terbit ${decadeLabel(decade)}.`}
+    </p>
 
-  {cloud && <AuthorCloud text={cloud} />}
+    {decade === undefined && cloud && <AuthorCloud text={cloud} />}
 
-  <BookGrid books={items} />
+    {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} />}
 
-  <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} />
+    <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} hrefFor={decade === undefined ? undefined : (target) => decadeHref(baseUrl, decade, target)} />
+  </DecadeLayout>
 </BaseLayout>
