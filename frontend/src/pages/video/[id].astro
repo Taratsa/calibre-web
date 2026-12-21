@@ -3,7 +3,7 @@ import BaseLayout from '../../layouts/BaseLayout.astro'
 import VideoCard from '../../components/VideoCard.astro'
 import { videos as allVideos } from '../../data/videos'
 import { getTranscript, formatTimestamp } from '../../data/video-transcripts'
-import { videoDescription, videoMetaDescription, videoUploadDate } from '../../utils/video-seo'
+import { thumbnailSize, videoDescription, videoMetaDescription, videoUploadDate } from '../../utils/video-seo'
 import { jsonLdText } from '../../utils/jsonld'
 const { id } = Astro.params
 const video = id ? allVideos.find((item) => item.id === id) : undefined
@@ -49,7 +49,7 @@ const videoJsonLd = {
 }
 ---
 
-<BaseLayout title={`${video.providerTitle} | Video`} description={videoMetaDescription(video)} ogImage={video.thumbnail ?? undefined} ogImageAlt={video.providerTitle} canonical={`/video/${video.id}/`} ogType="article">
+<BaseLayout title={`${video.providerTitle} | Video`} description={videoMetaDescription(video)} ogImage={video.thumbnail ?? undefined} ogImageAlt={video.providerTitle} ogImageWidth={video.thumbnail ? (thumbnailSize(video)?.width ?? null) : undefined} ogImageHeight={video.thumbnail ? (thumbnailSize(video)?.height ?? null) : undefined} canonical={`/video/${video.id}/`} ogType="article">
   <Fragment slot="head">
     <script type="application/ld+json" set:html={jsonLdText(videoJsonLd)} />
   </Fragment>

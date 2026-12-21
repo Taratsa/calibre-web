@@ -18,6 +18,17 @@ export function videoUploadDate(video: FilmVideo): string | undefined {
   return Number.isNaN(date.valueOf()) ? undefined : date.toISOString()
 }
 
+/**
+ * Pixel size of the video's `og:image`, or null when it is not known. YouTube's `hqdefault.jpg` is always 480x360;
+ * other hosts (Internet Archive, Vimeo) serve sizes we have not measured, so no size is declared for them rather than
+ * the 1200x630 the page layout assumes for its own cards.
+ */
+export function thumbnailSize(video: Pick<FilmVideo, 'thumbnail'>): { width: number; height: number } | null {
+  return video.thumbnail && /^https:\/\/i\.ytimg\.com\/vi\/[^/]+\/hqdefault\.jpg$/.test(video.thumbnail)
+    ? { width: 480, height: 360 }
+    : null
+}
+
 export function videoMetaDescription(video: FilmVideo, maxLength = 200): string {
   const description = videoDescription(video)
   return description.length > maxLength
