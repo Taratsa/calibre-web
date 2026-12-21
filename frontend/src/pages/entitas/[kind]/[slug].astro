@@ -54,6 +54,7 @@ const otherRelated = related.filter(([cat]) => cat !== category);
   ogImage={`https://pustaka.taratsa.id/og/entitas/${kind}/${slug}.png`}
   ogImageAlt={entry.name}
 >
+  <div class="entity-page">
   <nav class="entity-crumbs" aria-label="Jejak halaman">
     <a href="/entitas/">Entitas</a> <span aria-hidden="true">›</span>
     <a href={`/entitas/${kind}/`}>{label}</a> <span aria-hidden="true">›</span>
@@ -115,9 +116,12 @@ const otherRelated = related.filter(([cat]) => cat !== category);
   )}
 
   <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label="Halaman buku" />
+  </div>
 </BaseLayout>
 
 <style>
+  /* The whole page keeps the measure of its notes, like the directory pages. */
+  .entity-page { max-width: 46rem; }
   .entity-crumbs { margin: 0; font-size: 0.85rem; color: var(--muted-strong); }
   .entity-crumbs a { display: inline-flex; align-items: center; min-height: 28px; color: var(--muted-strong); }
   .entity-actions { margin: 0 0 1.5rem; }
