@@ -18,7 +18,7 @@ Re-run after each item in "Open actions" is closed, and date the new column.
 | Content | Partial: format = `data.format`; `fixity_file.kind` verifies type/structure on every pass. | Partial: structural check for PDF/EPUB only. | No format-obsolescence watch. | No |
 
 Environmental sustainability (new in v2.1): not assessed. Relevant facts to feed the guide: 268 GB library, ~50k WebP
-thumbnails and a 1 GB Manticore index are derived and rebuildable; the OCR cache (2.1 GB) and corpus analysis are
+thumbnails and a ~2 GB Luxir search index (formerly Manticore) are derived and rebuildable; the OCR cache and corpus analysis are
 derived. A second full copy doubles storage by design; `restic` deduplicates and `rclone` mirrors, so prefer restic.
 
 ## DPC RAM (11 sections; 0-4 scale is the DPC's; scores need the RAM spreadsheet, so only direction here)

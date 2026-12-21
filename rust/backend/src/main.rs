@@ -222,6 +222,42 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend fulltext-reindex`: the admin "Rebuild Full-Text Index Now" job from the shell, for migrations
+    // and repairs without a browser session. Rebuilds the book chunks and the video index from the OCR cache and the
+    // checked-in video catalogue.
+    if subcommand.as_deref() == Some("fulltext-reindex") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        let cache = PathBuf::from(
+            std::env::var("OCR_CACHE_DIR").unwrap_or_else(|_| "/config/ocr-cache/results".into()),
+        );
+        let video_directory = taratsa_backend::video_index::data_directory();
+        match taratsa_backend::fulltext_index::reindex(
+            &settings.metadata_db(),
+            settings.book_path(),
+            &cache,
+            Some(&video_directory),
+        )
+        .await
+        {
+            Ok(report) => println!(
+                "Full-text index rebuilt: {} indexed, {} without text, {} removed; videos: {} videos, {} passages",
+                report.indexed, report.skipped, report.removed, report.videos, report.passages
+            ),
+            Err(error) => {
+                eprintln!("fulltext-reindex failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend gallery-scan [book id] [page limit]`: the admin "Scan PDFs for photographs" job from the shell.
     // The first full pass renders every PDF page and runs the detector on it, which takes days on a CPU, so it can be
     // stopped and rerun: a book resumes at the next page it has not finished.

@@ -161,7 +161,7 @@ const title = request.q ? `Cari: ${request.q}` : searched ? "Pencarian lanjutan"
 const languageName = (code: string) =>
   localeLanguageName(code === "ind" ? "id" : code === "eng" ? "en" : code === "msa" ? "ms" : code);
 
-// One search box: every plain query also asks Manticore for the best passages inside the books and for video titles
+// One search box: every plain query also asks Luxir for the best passages inside the books and for video titles
 // and subtitles, so the catalogue never hides a hit that lives in the text. The two lookups run together; a failure
 // of either only hides (and names) its own block, the catalogue result never depends on them. Advanced criteria
 // narrow the catalogue only, so they skip the text indexes. The full paged lists stay on /search/text/.

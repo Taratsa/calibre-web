@@ -143,7 +143,7 @@ In a scratch copy with that one call patched, `jobs::` and `admin_dashboard::` p
 **To finish:** finish the `taratsa_text`/`analysis_job` change, then `cargo fmt --check && cargo clippy --release
 --all-targets && cargo test --release` in `rust/backend`, build the image, set the dashboard value to 2, and watch a real
 OCR scan beside a corpus rebuild. Not measured: contention between the OCR scan and a corpus rebuild on this disk, and
-whether Manticore and the NER host tolerate two jobs. Default stays 1, so shipping it changes nothing until the setting is
+whether the search engine and the NER host tolerate two jobs. Default stays 1, so shipping it changes nothing until the setting is
 raised. Document the setting in `AGENTS.md` ("Job queue and `/tasks`") when it ships.
 
 ## Related open items

@@ -754,7 +754,7 @@ fn extract_uncached(
 
 /// `replace_format_later`: derived data, written off this thread; a failure is logged and never fails the OCR job.
 fn index_later(book_id: i64, format: &str, markup: &str) {
-    let Some(manticore) = crate::manticore::Manticore::from_env() else {
+    let Some(luxir) = crate::luxir::Luxir::from_env() else {
         return;
     };
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -762,7 +762,7 @@ fn index_later(book_id: i64, format: &str, markup: &str) {
     };
     let (format, markup) = (format.to_owned(), markup.to_owned());
     handle.spawn(async move {
-        if let Err(error) = manticore.replace_format(book_id, &format, &markup).await {
+        if let Err(error) = luxir.replace_format(book_id, &format, &markup).await {
             tracing::warn!("Full-text index of book {book_id} {format} failed: {error}");
         }
     });

@@ -1,10 +1,11 @@
 /**
- * Full-text search over the book text (OCR/EPUB), served by Manticore (docker service `manticore`, internal network).
- * Server-side only: the browser never talks to Manticore. Flask writes the index (cps/fulltext_store.py); this file
- * only reads it. The index layout (table, attributes, id scheme) is defined in cps/fulltext.py.
+ * Full-text search over the book text (OCR/EPUB), served by Luxir (docker service `luxir`, internal network).
+ * Server-side only: the browser never talks to Luxir. The Rust backend writes the index (`rust/backend/src/luxir.rs`);
+ * this file only reads it. The index layout (collection, fields, id scheme) is defined in `rust/backend/src/fulltext.rs`.
  */
+import { buildSnippet } from './fulltext-snippet';
 
-const MANTICORE_URL = (process.env.MANTICORE_URL || '').replace(/\/$/, '');
+const LUXIR_URL = (process.env.LUXIR_URL || '').replace(/\/$/, '');
 const TABLE = 'text_chunks';
 // Astro answers a page request: a hung socket would hold it, so nothing waits long.
 const TIMEOUT_MS = 6000;
@@ -16,10 +17,10 @@ const MAX_QUERY_WORDS = 12;
 // A pasted sentence rarely has every word in one passage: from this many plain words on, only QUORUM must match.
 const QUORUM_FROM_WORDS = 7;
 const QUORUM = 0.6;
-// Fuzzy search expands every term through the dictionary: a 12-word pasted sentence with a typo took 3.2 s against
-// 18 ms exact. Quorum already tolerates missing words, and a typo only loses the match in a short query.
+// Fuzzy search expands every term through the dictionary; a 12-word pasted sentence with a typo is slow (3.2 s on
+// the old Manticore), and the long-query quorum already tolerates a missing word.
 const MAX_FUZZY_WORDS = 6;
-// Index order of the `fmt` attribute (cps/fulltext.py: FORMATS).
+// Index order of the `fmt` attribute (rust/backend/src/fulltext.rs: FORMATS).
 const FORMATS = ['epub', 'pdf'] as const;
 
 export type TextFormat = (typeof FORMATS)[number];
@@ -39,146 +40,237 @@ export interface FulltextResult {
   hits: FulltextHit[];
   /** Exact number of books with at least one matching passage (only the best MAX_PAGES * PAGE_SIZE can be paged). */
   total: number;
-  /** The search string that was sent to Manticore, shown so a person can see how the box was read. */
+  /** The search string that was read, shown so a person can see how the box was read. */
   expression: string;
   /** True when typo tolerance supplied the matches because the exact words matched nothing. */
   fuzzy: boolean;
 }
 
-export function fulltextConfigured(): boolean {
-  return MANTICORE_URL !== '';
+/** A search box read into the parts both Luxir and the snippet builder need. Mirrors `luxir::ParsedQuery`. */
+export interface ParsedQuery {
+  plain: string[];
+  phrases: string[];
+  excludedWords: string[];
+  excludedPhrases: string[];
 }
 
+const STRIP = /[^\p{L}\p{N}_\s"-]/gu;
+const TOKEN = /(-?)"([^"]*)"|(-?)(\S+)/g;
+
 /**
- * Turn a search box into a Manticore expression, or null when nothing searchable is left. Plain words are all
- * required, "exact phrases" are word sequences, -word and -"phrase" exclude. Every Manticore operator (@, ~, |, !, *,
- * parentheses, /) is removed, so a visitor cannot build a heavy or invalid query. An unclosed quote is read as plain
- * words and a lone "-" is ignored. Mirrors the catalog search syntax in utils/search.ts.
+ * Read the search box like `luxir::ParsedQuery::parse`: plain words are all required, `"phrases"` are word
+ * sequences, `-word` and `-"phrase"` exclude. Every search operator is removed, so a visitor cannot build a heavy or
+ * invalid query. An unclosed quote is read as plain words and a lone "-" is ignored. Mirrors the catalog search syntax
+ * in utils/search.ts.
  */
-export function matchExpression(raw: string): string | null {
+export function parseQuery(raw: string): ParsedQuery | null {
   let text = raw.trim().slice(0, MAX_QUERY_LENGTH);
   if ((text.match(/"/g) ?? []).length % 2 === 1) text = text.replace(/"/g, ' ');
-  text = text.replace(/[^\p{L}\p{N}_\s"-]/gu, ' ');
-  const plain: string[] = [];
-  const phrases: string[] = [];
-  const excluded: string[] = [];
-  for (const match of text.matchAll(/(-?)"([^"]*)"|(-?)(\S+)/g)) {
+  text = text.replace(STRIP, ' ');
+  const parsed: ParsedQuery = { plain: [], phrases: [], excludedWords: [], excludedPhrases: [] };
+  for (const match of text.matchAll(TOKEN)) {
     const negative = (match[1] ?? match[3]) === '-';
     if (match[2] !== undefined) {
       const inner = match[2].replace(/-/g, ' ').split(/\s+/).filter(Boolean).join(' ');
       if (!inner) continue;
-      (negative ? excluded : phrases).push(`"${inner}"`);
+      (negative ? parsed.excludedPhrases : parsed.phrases).push(inner);
       continue;
     }
     const word = (match[4] ?? '').replace(/"/g, '').replace(/^-+|-+$/g, '');
     if (!word) continue;
-    if (negative) excluded.push(word);
-    else if (plain.length < MAX_QUERY_WORDS) plain.push(word);
+    if (negative) parsed.excludedWords.push(word);
+    else if (parsed.plain.length < MAX_QUERY_WORDS) parsed.plain.push(word);
   }
-  if (plain.length === 0 && phrases.length === 0) return null;
-  const required = plain.length >= QUORUM_FROM_WORDS && phrases.length === 0 && excluded.length === 0
-    ? `"${plain.join(' ')}"/${QUORUM}`
-    : [...plain, ...phrases].join(' ');
-  return [required, ...excluded.map((term) => `-${term}`)].join(' ');
+  if (parsed.plain.length === 0 && parsed.phrases.length === 0) return null;
+  return parsed;
 }
 
-/** Whether a typo-tolerance retry is worth its cost for this expression (its words, including quoted phrases). */
-export function fuzzyEligible(expression: string): boolean {
-  // The quorum form ends in `"/0.6`; its divisor is not a search word.
-  let words = 0;
-  for (const word of expression.replace(/\/[\d.]+$/, '').split(/[^\p{L}\p{N}_]+/u)) if (word) words += 1;
+export function isQuorum(parsed: ParsedQuery): boolean {
+  return (
+    parsed.plain.length >= QUORUM_FROM_WORDS &&
+    parsed.phrases.length === 0 &&
+    parsed.excludedWords.length === 0 &&
+    parsed.excludedPhrases.length === 0
+  );
+}
+
+/** The words and phrases a snippet should mark. */
+export function highlightTerms(parsed: ParsedQuery): { plain: string[]; phrases: string[] } {
+  return { plain: parsed.plain, phrases: parsed.phrases };
+}
+
+/** The human-readable form of a parsed query (shown as `expression` in results). */
+export function queryExpression(parsed: ParsedQuery): string {
+  if (isQuorum(parsed)) return `"${parsed.plain.join(' ')}"/${QUORUM}`;
+  return [
+    ...parsed.plain,
+    ...parsed.phrases.map((phrase) => `"${phrase}"`),
+    ...parsed.excludedWords.map((word) => `-${word}`),
+    ...parsed.excludedPhrases.map((phrase) => `-"${phrase}"`),
+  ].join(' ');
+}
+
+/** Whether a typo-tolerance retry is worth its cost (its words, including quoted and excluded clauses). */
+export function fuzzyEligible(parsed: ParsedQuery): boolean {
+  const phraseWords = (phrases: string[]) =>
+    phrases.reduce((total, phrase) => total + phrase.split(/\s+/).filter(Boolean).length, 0);
+  const words =
+    parsed.plain.length +
+    phraseWords(parsed.phrases) +
+    parsed.excludedWords.length +
+    phraseWords(parsed.excludedPhrases);
   return words <= MAX_FUZZY_WORDS;
 }
 
-const literal = (value: string) => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-
-interface SqlAnswer {
-  error?: string;
-  total?: number;
-  data?: Array<Record<string, unknown>>;
+/** The Luxir query tree for `body`. `fuzzy` makes plain words match one edit away; phrases stay exact. */
+export function buildLuxirQuery(parsed: ParsedQuery, fuzzy: boolean): Record<string, unknown> {
+  const wordMatch = (text: string, withFuzzy: boolean): Record<string, unknown> => ({
+    match: {
+      field: 'body',
+      val: text,
+      operator: 'and',
+      ...(withFuzzy ? { fuzziness: '1' } : {}),
+    },
+  });
+  if (isQuorum(parsed)) {
+    return {
+      match: {
+        field: 'body',
+        val: parsed.plain.join(' '),
+        min_match: Math.max(1, Math.floor(parsed.plain.length * QUORUM)),
+        ...(fuzzy ? { fuzziness: '1' } : {}),
+      },
+    };
+  }
+  const required: Record<string, unknown>[] = [];
+  if (parsed.plain.length > 0) required.push(wordMatch(parsed.plain.join(' '), fuzzy));
+  for (const phrase of parsed.phrases) {
+    required.push({ phrase: { field: 'body', text: phrase } });
+  }
+  const prohibited: Record<string, unknown>[] = [
+    ...parsed.excludedWords.map((word) => wordMatch(word, false)),
+    ...parsed.excludedPhrases.map((phrase) => ({
+      phrase: { field: 'body', text: phrase },
+    })),
+  ];
+  if (prohibited.length === 0 && required.length === 1) return required[0];
+  return { boolean: { required, prohibited } };
 }
 
-async function sql(query: string): Promise<SqlAnswer> {
-  if (!MANTICORE_URL) throw new FulltextUnavailable('MANTICORE_URL is not set');
-  let answer: SqlAnswer;
+export function fulltextConfigured(): boolean {
+  return LUXIR_URL !== '';
+}
+
+interface LuxirError {
+  message?: string;
+  code?: string;
+}
+
+interface LuxirAnswer {
+  error?: LuxirError | string;
+  found?: unknown;
+  docs?: Array<Record<string, unknown>>;
+  ops?: Record<string, unknown>;
+}
+
+async function luxirSearch(collection: string, body: Record<string, unknown>): Promise<LuxirAnswer> {
+  if (!LUXIR_URL) throw new FulltextUnavailable('LUXIR_URL is not set');
+  let answer: LuxirAnswer;
   try {
-    const response = await fetch(`${MANTICORE_URL}/sql?mode=raw`, {
+    const response = await fetch(`${LUXIR_URL}/collections/${collection}/_search`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ query }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    const payload = (await response.json()) as SqlAnswer | SqlAnswer[];
-    answer = Array.isArray(payload) ? payload[0] ?? {} : payload;
+    if (!response.ok) {
+      const text = await response.text();
+      let message = `HTTP ${response.status}: ${text.slice(0, 200)}`;
+      try {
+        const parsed = JSON.parse(text) as LuxirAnswer;
+        if (parsed.error && typeof parsed.error === 'object' && parsed.error.message) {
+          message = parsed.error.message;
+        } else if (typeof parsed.error === 'string' && parsed.error) {
+          message = parsed.error;
+        }
+      } catch {
+        // The text is already in `message`.
+      }
+      throw new FulltextUnavailable(message);
+    }
+    answer = (await response.json()) as LuxirAnswer;
   } catch (error) {
+    if (error instanceof FulltextUnavailable) throw error;
     throw new FulltextUnavailable(error instanceof Error ? error.message : String(error));
   }
-  if (answer.error) throw new FulltextUnavailable(answer.error);
+  if (answer.error) {
+    const message =
+      typeof answer.error === 'string'
+        ? answer.error
+        : (answer.error.message ?? answer.error.code ?? JSON.stringify(answer.error));
+    throw new FulltextUnavailable(message);
+  }
   return answer;
 }
 
-/** SQL `highlight()` for the best passage: the stored chunk text around the matches, with [ ] around each matched word. */
-const HIGHLIGHT = "highlight({around=180, limit_passages=1, before_match='[', after_match=']'}) as snippet";
-
-/** Highest chunk number of each (book, format) among `books`, so a chunk number can be shown as a share of the book. */
-async function lastChunks(books: number[]): Promise<Map<string, number>> {
-  const last = new Map<string, number>();
-  if (books.length === 0) return last;
-  const answer = await sql(
-    `select book, fmt, max(seq) as last from ${TABLE} where book in (${books.map((book) => Math.trunc(book)).join(',')}) ` +
-      `group by book, fmt limit ${books.length * FORMATS.length}`,
-  );
-  for (const row of answer.data ?? []) last.set(`${Number(row.book)}:${Number(row.fmt)}`, Number(row.last));
-  return last;
-}
-
-async function run(expression: string, page: number, fuzzy: boolean): Promise<FulltextResult> {
-  // distance=1: every typo I tried ("perburuhn", "demokrasy", "indonesa") is found, while distance=2 made nonsense
-  // such as "zzzxqj" or "asdfgh" match a real book.
-  const options = `ranker=proximity_bm25${fuzzy ? ', fuzzy=1, distance=1' : ''}`;
-  const where = `match('${literal(expression)}')`;
+async function run(parsed: ParsedQuery, page: number, fuzzy: boolean): Promise<FulltextResult> {
   const offset = (Math.max(1, page) - 1) * PAGE_SIZE;
-  const [rows, counted] = await Promise.all([
-    sql(
-      `select id, book, fmt, seq, weight() as score, ${HIGHLIGHT} from ${TABLE} where ${where} group by book ` +
-        `order by score desc limit ${offset},${PAGE_SIZE} option ${options}`,
-    ),
-    // Exact number of books with a matching passage (a plain `group by` total is capped at the page size).
-    sql(`select count(distinct book) as books from ${TABLE} where ${where} option ${fuzzy ? 'fuzzy=1, distance=1' : 'ranker=none'}`),
-  ]);
-  const found = rows.data ?? [];
-  const last = await lastChunks(found.map((row) => Number(row.book)));
-  const hits = found.map((row): FulltextHit => {
-    const end = last.get(`${Number(row.book)}:${Number(row.fmt)}`) ?? 0;
-    return {
-      bookId: Number(row.book),
-      format: FORMATS[Number(row.fmt)] ?? 'pdf',
-      snippet: typeof row.snippet === 'string' ? row.snippet : '',
-      progress: end > 0 ? Math.min(100, Math.round((100 * Number(row.seq)) / end)) : 0,
-    };
+  const answer = await luxirSearch(TABLE, {
+    query: buildLuxirQuery(parsed, fuzzy),
+    collapse: 'book',
+    limit: PAGE_SIZE,
+    offset,
+    count_limit: -1,
+    get_scores: true,
+    fields: ['book', 'fmt', 'seq', 'last', 'body'],
   });
-  return { hits, total: Number(counted.data?.[0]?.books ?? 0), expression, fuzzy };
+  const hits = (answer.docs ?? []).flatMap((row): FulltextHit[] => {
+    const bookId = Number(row.book);
+    const format = FORMATS[Number(row.fmt)] ?? 'pdf';
+    if (!Number.isFinite(bookId)) return [];
+    const seq = Number(row.seq) || 0;
+    const last = Number(row.last) || 0;
+    const body = typeof row.body === 'string' ? row.body : '';
+    return [
+      {
+        bookId,
+        format,
+        snippet: buildSnippet(body, highlightTerms(parsed), fuzzy),
+        progress: last > 0 ? Math.min(100, Math.round((100 * seq) / last)) : 0,
+      },
+    ];
+  });
+  return {
+    hits,
+    total: Number(answer.found ?? 0),
+    expression: queryExpression(parsed),
+    fuzzy,
+  };
 }
 
 /**
  * Best passage per book for a search box. When a SHORT query's exact words match nothing it is retried with typo
- * tolerance (about 100-250 ms slower), so "perburuhn" still finds "perburuhan"; OCR damage inside the book text
- * cannot be repaired this way. Longer queries skip the retry: their quorum already tolerates missing words, and
- * expanding every term made a 12-word sentence take 3.2 s.
+ * tolerance, so "perburuhn" still finds "perburuhan"; OCR damage inside the book text cannot be repaired this way.
+ * Longer queries skip the retry: their quorum already tolerates missing words.
  */
 export async function searchFulltext(raw: string, page: number): Promise<FulltextResult | null> {
-  const expression = matchExpression(raw);
-  if (expression === null) return null;
-  const exact = await run(expression, page, false);
-  if (exact.total > 0 || page > 1 || !fuzzyEligible(expression)) return exact;
-  return run(expression, page, true);
+  const parsed = parseQuery(raw);
+  if (parsed === null) return null;
+  const exact = await run(parsed, page, false);
+  if (exact.total > 0 || page > 1 || !fuzzyEligible(parsed)) return exact;
+  return run(parsed, page, true);
 }
 
 /** Number of books that can be searched; null when the index cannot be read (the caller just omits the number). */
 export async function searchableBooks(): Promise<number | null> {
   try {
-    const answer = await sql(`select count(distinct book) as books from ${TABLE} option ranker=none`);
-    return Number(answer.data?.[0]?.books ?? 0);
+    const answer = await luxirSearch(TABLE, {
+      query: { all: true },
+      limit: 0,
+      ops: { books: 'cardinality(book, 40000)' },
+    });
+    const value = answer.ops?.books;
+    return typeof value === 'number' ? value : null;
   } catch {
     return null;
   }

@@ -831,7 +831,7 @@ async fn delete_book(
         Err(response) => return *response,
     };
     let (settings, app_db) = (editor.settings.clone(), state.app_db.clone());
-    let manticore = std::env::var("MANTICORE_URL")
+    let luxir = std::env::var("LUXIR_URL")
         .ok()
         .filter(|url| !url.is_empty());
     let user = editor.access.id;
@@ -841,7 +841,7 @@ async fn delete_book(
             settings.book_path(),
             &settings.metadata_db(),
             &app_db,
-            manticore.as_deref(),
+            luxir.as_deref(),
             &[id],
         );
         if let Ok(done) = &result {
@@ -909,7 +909,7 @@ async fn delete_format(
     let (settings, app_db) = (editor.settings.clone(), state.app_db.clone());
     let wanted = format.to_uppercase();
     let (user, ip) = (editor.access.id, twofa::client_ip(&headers));
-    let manticore = crate::manticore::Manticore::from_env();
+    let luxir = crate::luxir::Luxir::from_env();
     let outcome = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut conn =
             authors::open_library(&settings.metadata_db(), None).map_err(|e| e.to_string())?;
@@ -970,9 +970,9 @@ async fn delete_format(
             &format!("Deleted format {stored}"),
             &ip,
         );
-        if let Some(manticore) = manticore
+        if let Some(luxir) = luxir
             && let Ok(handle) = tokio::runtime::Handle::try_current()
-            && let Err(error) = handle.block_on(manticore.delete_format(id, &stored))
+            && let Err(error) = handle.block_on(luxir.delete_format(id, &stored))
         {
             tracing::warn!("[fulltext] could not remove {stored} of book {id}: {error:?}");
         }

@@ -29,7 +29,8 @@ services:
       - TURBOOCR_IDLE_SECONDS=${TURBOOCR_IDLE_SECONDS:-900}
       - TURBOOCR_MODE=${TURBOOCR_MODE:-ocr}
       - OCR_SCAN_CRON=${OCR_SCAN_CRON:-}
-      - MANTICORE_URL=http://manticore:9308
+      - LUXIR_URL=http://luxir:9400
+      - LUXIR_ADMIN_URL=http://luxir:9402
       - BOOK_SLUGS_PATH=/app/calibre-web/seed-data/book-slugs.json
       # Rust backend listens directly; Caddy reaches it on caddy_net. Never expose this port beyond localhost.
       - LISTEN=${RUST_BACKEND_LISTEN:-0.0.0.0:8084}
@@ -77,7 +78,7 @@ services:
       - PORT=4321
       - NODE_ENV=production
       - BACKEND_URL=http://calibre-web-automated:8084
-      - MANTICORE_URL=http://manticore:9308
+      - LUXIR_URL=http://luxir:9400
     volumes:
       # All seed output (index snapshots, books/<id>.json, clippings/, video-transcripts/) is read at request time from
       # here. Baking it into the image made every reseed copy ~120 MB of it through three build layers and re-run the
@@ -94,17 +95,24 @@ services:
       retries: 3
       start_period: 20s
 
-  # Full-text search over the OCR/EPUB text (see AGENTS.md "Full-text search"). The index is derived data: it is
-  # rebuilt from data/ocr-cache by the "Rebuild Full-Text Index Now" admin button. Manticore has no authentication,
-  # so it sits ONLY on the internal search_net (Flask writes, Astro reads) and publishes no port.
-  manticore:
-    image: manticoresearch/manticore:32.1.3
-    container_name: pustaka-manticore
-    environment:
-      # The image default also listens on a MySQL port and a cluster range; only HTTP is used here.
-      - searchd_listen=9308:http
+  # Full-text search over the OCR/EPUB text and video subtitles (see AGENTS.md "Full-text search"). The index is
+  # derived data: it is rebuilt from data/ocr-cache by the "Rebuild Full-Text Index Now" admin button. Luxir has no
+  # authentication, so it sits ONLY on the internal search_net (backend writes, backend + Astro read) and publishes
+  # no port. The admin listener (9402: schema creation and the video index swap) is on the same internal network.
+  luxir:
+    build:
+      context: ./docker/luxir
+    image: pustaka-luxir:nightly
+    container_name: pustaka-luxir
+    command:
+      - --store.backend=fs
+      - --store.data-dir=/var/lib/luxir
+      - --server.host=0.0.0.0
+      - --server.admin.host=0.0.0.0
+      - --server.workers=4
+      - --server.http.threads=4
     volumes:
-      - manticore_data:/var/lib/manticore
+      - luxir_data:/var/lib/luxir
     restart: unless-stopped
     mem_limit: 3g
     cpus: 4
@@ -115,7 +123,7 @@ services:
     networks:
       - search_net
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:9308/sql?mode=raw&query=show+tables' || exit 1"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9400/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -169,9 +177,9 @@ services:
 networks:
   caddy_net:
     external: true
-  # Internal: no route to the internet or to other stacks. Only Flask, Astro and Manticore join it.
+  # Internal: no route to the internet or to other stacks. Only the backend, Astro and Luxir join it.
   search_net:
     internal: true
 
 volumes:
-  manticore_data:
+  luxir_data:

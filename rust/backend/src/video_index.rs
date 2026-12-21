@@ -1,7 +1,7 @@
 //! Source loader for the derived video full-text index.
 //!
-//! The checked-in frontend snapshot is read-only in the backend container. A rebuild replaces the separate Manticore
-//! `video_chunks` table; it never touches the Calibre library, the book index or `/tasks` history.
+//! The checked-in frontend snapshot is read-only in the backend container. A rebuild replaces the separate Luxir
+//! `video_chunks` collection; it never touches the Calibre library, the book index or `/tasks` history.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

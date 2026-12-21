@@ -1,20 +1,25 @@
 /**
- * Read-only full-text search for video titles and transcripts. Manticore is accessed only by the server;
- * the Rust indexer owns the video_chunks schema and keeps at most one result per video on this API.
+ * Read-only full-text search for video titles and transcripts. Luxir is accessed only by the server; the Rust indexer
+ * owns the video_chunks schema and keeps at most one result per video on this API.
  */
 import {
   MAX_PAGES,
   PAGE_SIZE,
+  buildLuxirQuery,
   fuzzyEligible,
-  matchExpression,
+  highlightTerms,
+  parseQuery,
+  queryExpression,
+  type ParsedQuery,
 } from './fulltext';
+import { buildSnippet } from './fulltext-snippet';
 
-const MANTICORE_URL = (process.env.MANTICORE_URL || '').replace(/\/$/, '');
+const LUXIR_URL = (process.env.LUXIR_URL || '').replace(/\/$/, '');
 const TABLE = 'video_chunks';
 const TIMEOUT_MS = 6000;
 
 // Both indexes use the same 20-per-page, 25-page window; the page parameter is shared by the one search form.
-export { MAX_PAGES, PAGE_SIZE, matchExpression };
+export { MAX_PAGES, PAGE_SIZE, parseQuery };
 
 export class VideoFulltextUnavailable extends Error {}
 
@@ -34,87 +39,102 @@ export interface VideoFulltextResult {
   fuzzy: boolean;
 }
 
-interface SqlAnswer {
-  error?: string;
-  data?: Array<Record<string, unknown>>;
+interface LuxirError {
+  message?: string;
+  code?: string;
+}
+
+interface LuxirAnswer {
+  error?: LuxirError | string;
+  found?: unknown;
+  docs?: Array<Record<string, unknown>>;
 }
 
 export function videoFulltextConfigured(): boolean {
-  return MANTICORE_URL !== '';
+  return LUXIR_URL !== '';
 }
 
-/** Keep offset calculations and page parameters within the result window Manticore can return. */
+/** Keep offset calculations and page parameters within the result window Luxir can return. */
 export function clampVideoPage(page: number): number {
   return Number.isFinite(page)
     ? Math.min(MAX_PAGES, Math.max(1, Math.trunc(page)))
     : 1;
 }
 
-const literal = (value: string) =>
-  value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-
-async function sql(query: string): Promise<SqlAnswer> {
-  if (!MANTICORE_URL)
-    throw new VideoFulltextUnavailable('MANTICORE_URL is not set');
-  let answer: SqlAnswer;
+async function luxirSearch(body: Record<string, unknown>): Promise<LuxirAnswer> {
+  if (!LUXIR_URL) throw new VideoFulltextUnavailable('LUXIR_URL is not set');
+  let answer: LuxirAnswer;
   try {
-    const response = await fetch(`${MANTICORE_URL}/sql?mode=raw`, {
+    const response = await fetch(`${LUXIR_URL}/collections/${TABLE}/_search`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ query }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    const payload = (await response.json()) as SqlAnswer | SqlAnswer[];
-    answer = Array.isArray(payload) ? (payload[0] ?? {}) : payload;
+    if (!response.ok) {
+      const text = await response.text();
+      let message = `HTTP ${response.status}: ${text.slice(0, 200)}`;
+      try {
+        const parsed = JSON.parse(text) as LuxirAnswer;
+        if (parsed.error && typeof parsed.error === 'object' && parsed.error.message) {
+          message = parsed.error.message;
+        } else if (typeof parsed.error === 'string' && parsed.error) {
+          message = parsed.error;
+        }
+      } catch {
+        // The text is already in `message`.
+      }
+      throw new VideoFulltextUnavailable(message);
+    }
+    answer = (await response.json()) as LuxirAnswer;
   } catch (error) {
-    throw new VideoFulltextUnavailable(
-      error instanceof Error ? error.message : String(error),
-    );
+    if (error instanceof VideoFulltextUnavailable) throw error;
+    throw new VideoFulltextUnavailable(error instanceof Error ? error.message : String(error));
   }
-  if (answer.error) throw new VideoFulltextUnavailable(answer.error);
+  if (answer.error) {
+    const message =
+      typeof answer.error === 'string'
+        ? answer.error
+        : (answer.error.message ?? answer.error.code ?? JSON.stringify(answer.error));
+    throw new VideoFulltextUnavailable(message);
+  }
   return answer;
 }
 
-/** SQL `highlight()` for the best passage: the stored chunk text around the matches, with [ ] around each matched word. */
-const HIGHLIGHT =
-  "highlight({around=180, limit_passages=1, before_match='[', after_match=']'}) as snippet";
-
 async function run(
-  expression: string,
+  parsed: ParsedQuery,
   page: number,
   fuzzy: boolean,
 ): Promise<VideoFulltextResult> {
   const currentPage = clampVideoPage(page);
   const offset = (currentPage - 1) * PAGE_SIZE;
-  const options = `ranker=proximity_bm25${fuzzy ? ', fuzzy=1, distance=1' : ''}`;
-  const [rows, counted] = await Promise.all([
-    sql(
-      `select id, video_id, kind, ts, weight() as score, ${HIGHLIGHT} from ${TABLE} where match('${literal(expression)}') ` +
-        `group by video_key within group order by weight() desc, kind asc order by score desc limit ${offset},${PAGE_SIZE} option ${options}`,
-    ),
-    sql(
-      `select count(distinct video_key) as videos from ${TABLE} where match('${literal(expression)}') ` +
-        `option ${fuzzy ? 'fuzzy=1, distance=1' : 'ranker=none'}`,
-    ),
-  ]);
-  const found = rows.data ?? [];
-  const hits = found.flatMap((row): VideoFulltextHit[] => {
+  const answer = await luxirSearch({
+    query: buildLuxirQuery(parsed, fuzzy),
+    collapse: { field: 'video_key', head_sort: ['score desc', 'kind asc'] },
+    limit: PAGE_SIZE,
+    offset,
+    count_limit: -1,
+    get_scores: true,
+    fields: ['video_id', 'kind', 'ts', 'body'],
+  });
+  const hits = (answer.docs ?? []).flatMap((row): VideoFulltextHit[] => {
     const videoId = row.video_id;
     const kind = Number(row.kind);
     if (typeof videoId !== 'string' || (kind !== 0 && kind !== 1)) return [];
+    const body = typeof row.body === 'string' ? row.body : '';
     return [
       {
         videoId,
         kind: kind === 0 ? 'title' : 'transcript',
         timestamp: Number(row.ts) || 0,
-        snippet: typeof row.snippet === 'string' ? row.snippet : '',
+        snippet: buildSnippet(body, highlightTerms(parsed), fuzzy),
       },
     ];
   });
   return {
     hits,
-    total: Number(counted.data?.[0]?.videos ?? 0),
-    expression,
+    total: Number(answer.found ?? 0),
+    expression: queryExpression(parsed),
     fuzzy,
   };
 }
@@ -124,10 +144,10 @@ export async function searchVideoFulltext(
   raw: string,
   page: number,
 ): Promise<VideoFulltextResult | null> {
-  const expression = matchExpression(raw);
-  if (expression === null) return null;
-  const exact = await run(expression, page, false);
-  if (exact.total > 0 || clampVideoPage(page) > 1 || !fuzzyEligible(expression))
+  const parsed = parseQuery(raw);
+  if (parsed === null) return null;
+  const exact = await run(parsed, page, false);
+  if (exact.total > 0 || clampVideoPage(page) > 1 || !fuzzyEligible(parsed))
     return exact;
-  return run(expression, page, true);
+  return run(parsed, page, true);
 }

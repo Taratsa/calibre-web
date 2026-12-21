@@ -12,8 +12,8 @@ and Docker sections at the end describe the original project, not this fork.*
   read-only PDF compression audit.
 - **Public site** (`frontend/`, Astro SSR): catalog, advanced search, full-text and subtitle search, book/author/
   entity pages, clipping archive and video collection.
-- **Search**: Manticore over the OCR/EPUB text and video subtitles; a trigram FTS5 index in `app.db` for OPDS search.
-- **Deployment**: Docker Compose (Rust backend, Astro, Manticore), Caddy on the host, Cloudflare in front;
+- **Search**: Luxir over the OCR/EPUB text and video subtitles; a trigram FTS5 index in `app.db` for OPDS search.
+- **Deployment**: Docker Compose (Rust backend, Astro, Luxir), Caddy on the host, Cloudflare in front;
   `scripts/rebuildd.sh` reseeds and rebuilds the site when the library changes.
 
 Docs: [AGENTS.md](AGENTS.md) (operations, decisions, measurements) ·
@@ -45,7 +45,7 @@ flowchart TB
         subgraph net["Docker: caddy_net + search_net"]
             rust["calibre-web-automated<br/>Rust axum :8084<br/>auth, admin, downloads, OPDS, readers, OCR, jobs"]
             astro["pustaka-astro<br/>Astro SSR on Bun :4321<br/>catalog and public pages"]
-            mant["manticore 32.1.3<br/>text_chunks + video_chunks"]
+            luxir["luxir 0.2.0-dev<br/>text_chunks + video_chunks"]
         end
         lib[("library/<br/>metadata.db and book files")]
         data[("data/<br/>app.db, ocr-cache, analysis, clippings")]
@@ -58,8 +58,8 @@ flowchart TB
     caddy -->|"/admin /login /download /files /read /show /opds /cover /static /api/read /tasks /duplicates"| rust
     caddy -->|"public pages, sitemap, feeds"| astro
     astro -->|"BACKEND_URL"| rust
-    astro -->|"search"| mant
-    rust -->|"index writes"| mant
+    astro -->|"search"| luxir
+    rust -->|"index writes + admin"| luxir
     rust --- lib
     rust --- data
     rust -->|"PDF pages"| ocr
@@ -71,14 +71,14 @@ flowchart TB
 - **Cloudflare** caches only `/files/*` (immutable, one year), `/_astro/*` and covers; never `/download/*`,
   `/read/*`, `/show/*`, `/api/*` or `/opds*`.
 - **Caddy** runs on the host (`/home/wibi/apps/caddy/Caddyfile`), not in compose.
-- **Manticore** has no authentication: it lives only on the internal `search_net`, no published port.
+- **Luxir** has no authentication: it lives only on the internal `search_net` (data `:9400`, admin `:9402`), no published ports.
 - **TurboOCR** is an external GPU service; the app refuses to fall back to a local OCR model.
 
 ### Routing
 
 | Path | Owner | Behaviour |
 |---|---|---|
-| `/`, `/book/*`, `/author/*`, `/search/`, `/search/text/`, `/data/`, `/kliping/`, `/video/`, `/entitas/` | Astro SSR | public pages; catalog search is in-process MiniSearch, text search queries Manticore |
+| `/`, `/book/*`, `/author/*`, `/search/`, `/search/text/`, `/data/`, `/kliping/`, `/video/`, `/entitas/` | Astro SSR | public pages; catalog search is in-process MiniSearch, text search queries Luxir |
 | `/admin*`, `/login*`, `/me*`, `/tasks`, `/duplicates` | Rust | auth, admin pages, task list and duplicate management; `private, no-store` |
 | `/download/<id>/<fmt>` | Rust | authorize, count once (anonymous = user 0), 302 to the signed `/files` URL |
 | `/files/<id>/<fmt>/<version>/<sig>` | Rust | signed immutable bytes, `Cache-Control: public, max-age=31536000, immutable`; never counts |
@@ -99,7 +99,7 @@ flowchart TB
 - **Downloads are counted exactly once.** `/download` counts and redirects to a signed, versioned `/files` URL; the
   CDN serves that URL for a year, so `/files` must never count.
 - **Search has three layers.** Catalog search is MiniSearch over `books.json` (Astro); `/search/text/` queries
-  Manticore for passages inside books and subtitles; OPDS search uses the trigram FTS5 prefilter in `app.db`.
+  Luxir for passages inside books and subtitles; OPDS search uses the trigram FTS5 prefilter in `app.db`.
  - **Background work is a Rust queue.** OCR scans, corpus rebuilds, sentence tone/entities, full-text index,
   thumbnails and duplicate scans run as cancellable, idempotent jobs; a restart costs a re-run, not data. Corpus
   rebuilds reuse per-book token caches, skip unchanged inputs via the manifest, and still aggregate every cached input

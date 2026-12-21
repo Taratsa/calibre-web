@@ -60,10 +60,10 @@ pub mod locale;
 pub mod login;
 pub mod logout;
 pub mod logs_admin;
+pub mod luxir;
 pub mod mail_admin;
 pub mod mailer;
 pub mod maintenance_actions;
-pub mod manticore;
 pub mod meta;
 pub mod metadata_backup_job;
 pub mod metrics;
@@ -147,6 +147,8 @@ pub struct AppState {
     pub exports: Semaphore,
     /// Shared outbound client for integrations owned by Rust (Umami and Turnstile). It never targets a backend fallback.
     pub http_client: reqwest::Client,
+    /// The Luxir full-text index client (`LUXIR_URL`); `None` disables full-text search.
+    pub luxir: Option<Arc<crate::luxir::Luxir>>,
     pub cache_directory: PathBuf,
     /// `ASSETS_DIR`: `translations/`, `sentiment_model/` and `generic_cover.jpg`. Public static files live in the frontend.
     pub assets_directory: PathBuf,
@@ -189,6 +191,7 @@ impl AppState {
                 .read_timeout(Duration::from_secs(120))
                 .build()
                 .expect("valid integration HTTP client configuration"),
+            luxir: crate::luxir::Luxir::from_env(),
             cache_directory: env("CACHE_DIRECTORY")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/config/cache")),

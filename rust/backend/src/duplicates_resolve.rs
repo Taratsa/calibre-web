@@ -289,7 +289,7 @@ async fn execute(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
         strategy: selected,
         actor: editor.access.id,
         ip: client_ip(&headers),
-        manticore: std::env::var("MANTICORE_URL")
+        luxir: std::env::var("LUXIR_URL")
             .ok()
             .filter(|value| !value.is_empty()),
         unicode: settings.unicode_filename,
@@ -308,7 +308,7 @@ struct DuplicateResolutionJob {
     strategy: String,
     actor: i64,
     ip: String,
-    manticore: Option<String>,
+    luxir: Option<String>,
     unicode: bool,
 }
 
@@ -854,7 +854,7 @@ fn resolve_all(job: &DuplicateResolutionJob, ctx: &Ctx) -> Result<(), String> {
                 library: &job.library,
                 metadata_db: &metadata_db,
                 app_db: &job.app_db,
-                manticore: job.manticore.as_deref(),
+                luxir: job.luxir.as_deref(),
                 unicode: job.unicode,
                 actor: job.actor,
                 ip: &job.ip,
@@ -880,7 +880,7 @@ fn resolve_all(job: &DuplicateResolutionJob, ctx: &Ctx) -> Result<(), String> {
                     &job.library,
                     &job.metadata_db,
                     &job.app_db,
-                    job.manticore.as_deref(),
+                    job.luxir.as_deref(),
                     &[source.id],
                 ) {
                     Ok(result) => {

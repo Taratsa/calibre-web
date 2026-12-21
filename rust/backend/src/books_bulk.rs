@@ -823,7 +823,7 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
         }
         let sources: Vec<i64> = ids.iter().copied().filter(|id| *id != keep).collect();
         let (settings, app_db) = (editor.settings.clone(), state.app_db.clone());
-        let manticore = std::env::var("MANTICORE_URL")
+        let luxir = std::env::var("LUXIR_URL")
             .ok()
             .filter(|url| !url.is_empty());
         let (ip, actor) = (client_ip(&headers), editor.access.id);
@@ -833,7 +833,7 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
                 library: settings.book_path(),
                 metadata_db: &metadata_db,
                 app_db: &app_db,
-                manticore: manticore.as_deref(),
+                luxir: luxir.as_deref(),
                 unicode: settings.unicode_filename,
                 actor,
                 ip: &ip,
@@ -898,7 +898,7 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
             );
         }
         let (settings, app_db) = (editor.settings.clone(), state.app_db.clone());
-        let manticore = std::env::var("MANTICORE_URL")
+        let luxir = std::env::var("LUXIR_URL")
             .ok()
             .filter(|url| !url.is_empty());
         let todo = ids.clone();
@@ -907,7 +907,7 @@ pub async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
                 settings.book_path(),
                 &settings.metadata_db(),
                 &app_db,
-                manticore.as_deref(),
+                luxir.as_deref(),
                 &todo,
             )
         })

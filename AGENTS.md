@@ -13,7 +13,8 @@
   The host toolchain is pinned to the same **1.100.1** by `rust-toolchain.toml` (the point release that fixes the
   1.100.0 `Iterator` impl-inference regression, rust-lang/rust#166229).
 - `astro-frontend` — Astro SSR (`frontend/`), the public site; Caddy proxies to it.
-- `manticore` — full-text index; no published port, internal `search_net` only.
+- `luxir` — full-text index (nightly binary, `docker/luxir/Dockerfile`); data listener `:9400` and admin listener
+  `:9402`, no published port, internal `search_net` only.
 - Every `reverse_proxy pustaka-astro:4321` in the Caddyfile has `lb_try_duration 10s` / `lb_try_interval 250ms`
   (applied 2026-12-21; backup `/home/devuser/backups/Caddyfile.pre-astro-retry.2026-12-21`, patch
   `Caddyfile.astro-retry.patch`). `rebuildd` recreates `pustaka-astro` after every reseed, and before this a
@@ -34,7 +35,7 @@ docker compose logs -f
 ```
 
 - **Health check**: compose curls `/healthz/live` (30 s interval, 25 s timeout). The Rust answer is cheap; a slow
-  health answer means host IO or a slow SQLite/Manticore dependency, not a gevent loop. Nothing restarts a container
+  health answer means host IO or a slow SQLite/search-engine dependency, not a gevent loop. Nothing restarts a container
   on `unhealthy` here, so it is a status signal.
 - **Language codes stay Calibre's** (`rust/backend/src/language_names.tsv`): the library stores ISO 639-2 terminologic
   codes (`nld deu fra msa zho ces ...`); Calibre's `canonicalize_lang()` accepts exactly those and returns None for
@@ -351,13 +352,14 @@ Two live search systems (plus the legacy advanced-search form):
   host, mostly from one cloud network. After it, Flask logged 0 `GET /search*` in 3 minutes. Roll back by deleting the
   `@oldsearch`/`@oldsearchbare` block (backup `Caddyfile.pre-old-search.2026-11-27`). The Cloudflare side was left alone.
 - **One search, three sources (2026-12-20)**: every plain query (no advanced criteria, page 1) on `/search/` shows the
-  catalogue AND, in parallel, Manticore's best 5 book passages (`searchFulltext`) and best 5 video title/subtitle hits
+  catalogue AND, in parallel, Luxir's best 5 book passages (`searchFulltext`) and best 5 video title/subtitle hits
   (`searchVideoFulltext`), each under its own heading ("Katalog", "Teks buku", "Video & subtitle") with a count, and a
   "Lihat N ..." link to the full paged list on `/search/text/`. When more than one block has hits a row of jump links
   with the counts sits above the results. It used to run only when the catalogue had fewer than 5 hits. A failure of
   either index only shows a note for that block (logged as `[fulltext]` / `[video-fulltext]`); the catalogue never
-  depends on them (6 s timeout each). Advanced criteria and pages 2+ skip Manticore. Helpers (`highlight`, `where`) live
-  in `frontend/src/utils/fulltext-snippet.ts`. Checked on a build against the live Manticore: "reformasi" 1,053 books /
+  depends on them (6 s timeout each). Advanced criteria and pages 2+ skip Luxir. Helpers (`highlight`, `where`, and
+  the app-side `buildSnippet`) live in `frontend/src/utils/fulltext-snippet.ts`. Checked on a build against the live
+  index: "reformasi" 1,053 books /
   2,176 books of text / 646 videos, "pembebasan nasional rakyat tertindas" text only, a nonsense word the empty state,
   `lang=ind` no text blocks; no horizontal overflow at 390/820/1365 px. Not checked by eye (no vision model).
 
@@ -375,10 +377,10 @@ Two live search systems (plus the legacy advanced-search form):
   its pagination is `config_books_per_page` per page with next/previous links (`?offset=N`), and
   `/opds/search?query=...` 302s to the canonical path variant.
 
-### Full-text search (inside the book text, Manticore)
+### Full-text search (inside the book text, Luxir)
 - `/search/text/` (Astro, SSR, `noindex`) searches the OCR/EPUB text itself and shows the best passage per book with
-  highlighted matches, where in the book it sits ("sekitar 45% dari buku", chunk number / last chunk of that format,
-  `lastChunks()`) and a link to `/read/<id>/ocr/<fmt>/`. There is no format filter (removed 2026-12-05: it narrowed
+  highlighted matches, where in the book it sits ("sekitar 45% dari buku", from `seq` and the `last` chunk number stored
+  on every Luxir document) and a link to `/read/<id>/ocr/<fmt>/`. There is no format filter (removed 2026-12-05: it narrowed
   books only and the page now also shows videos; a stray `?format=` is ignored). The catalog search (`/search/`, titles/authors/tags) is separate and unchanged. The same
   query also searches video titles and subtitles (2026-12-05): one page, one query box, no corpus switch. Book and
   video results render on the same result page in two groups ("Teks buku", then "Video & subtitle"), each with its
@@ -395,40 +397,57 @@ Two live search systems (plus the legacy advanced-search form):
   the four dropdowns submit on change (no extra click); only the five exact-prefix field boxes sit in the fold "Cari di
   kolom tertentu" (opens by itself when one is in use, count badge, its own "Cari" button). A short note says the
   filters apply to the catalogue only and skip the text/video search; "Hapus semua saringan" resets them
-- Engine: **Manticore Search 32.1.3** (`manticore` service in `docker-compose.yml`, container `pustaka-manticore`,
-  volume `manticore_data`, `mem_limit: 3g`). It has NO authentication, so it only joins the internal `search_net`
-  network (Flask + Astro + Manticore, no route out, no published port); never publish 9308. The decision came from a
-  benchmark on the real corpus (745,872 chunks): 1.0 GB index (Meilisearch 8.9 GB, FTS5 2.05 GB), 138 s build
-  (Meilisearch 803 s), replacing one book in ~80 ms (Meilisearch 66 s), 237 q/s with 8 clients. Rejected: SQLite FTS5
-  (23 q/s and p95 1.9 s at 2x size, one gevent worker would block), Meilisearch (index size, 10-word query cap, 65,535
-  positions per field, slow updates)
-- **Layout and writer are Rust since 2026-11-30**: `rust/backend/src/fulltext.rs` (pure: table `text_chunks(body, book,
-  fmt, seq)`, one document per ~900 characters cut on paragraph boundaries, id = `book*1_000_000 + format*500_000 +
-  seq` (EPUB=0, PDF=1), so one format or one book is a contiguous id range deleted without a scan; table options
-  `min_infix_len=2` (needed for `fuzzy=1`), `index_exact_words=1`), `src/manticore.rs` (reqwest: 2 s connect, 8 s
-  query, 120 s write, bulk 1000, one lock per book) and `src/fulltext_index.rs` (the rebuild). `tests/data/fulltext.json`
-  holds Flask's own chunker output for nine documents (`cps/fulltext.py` is deleted); the splitter itself lives in the
-  shared `rust/text_html` crate, also used by the corpus statistics, so both cut a document the same way. Reader:
-  `frontend/src/utils/fulltext.ts` (server-side only, `MANTICORE_URL`)
+- Engine: **Luxir 0.2.0-dev** (nightly commit `3a98c2b`, pinned with its SHA-256 in `docker/luxir/Dockerfile`; the
+  nightly download URL is mutable, so update the URL/SHA together when upgrading). Service `luxir` in
+  `docker-compose.yml`, container `pustaka-luxir`, volume `luxir_data`, `mem_limit: 3g`, `cpus: 4`. It has NO
+  authentication, so it only joins the internal `search_net` (backend + Astro + Luxir, no route out, no published port);
+  never publish 9400 or the admin listener 9402. The data listener is `LUXIR_URL=http://luxir:9400`; the backend also
+  needs `LUXIR_ADMIN_URL=http://luxir:9402` for collection creation and the video-index swap. Luxir is pre-1.0: APIs,
+  config and on-disk format can change, so expect to reindex when upgrading.
+- **Migration benchmark (2026-12-22)**: on the live corpus export (1,638,620 chunks, 1.97 G characters), both engines in
+  4-CPU/3 GB containers: Luxir built in 55.5 s vs Manticore 204 s; index 1.9 GB vs 2.8 GB; mixed 4-client throughput
+  330 vs 61 qps; page latency 0.3-25 ms vs 12-119 ms; fuzzy retry ~13 ms vs ~450 ms. Ranking is not equivalent:
+  Luxir uses BM25 without Manticore's proximity boost, so top-20 overlap was 10-18/20 for most queries and 0/20 for
+  `indonesia`; result counts differed ~1% from tokenizer differences. Manticore has been removed from compose/runtime;
+  `calibre-web_manticore_data` volume can be dropped after rollback is no longer needed.
+- **LIVE 2026-12-22**: `pustaka-luxir` (image `pustaka-luxir:nightly`) runs on `search_net`; `calibre-web:local`,
+  `pustaka-astro:local` and the Luxir image were rebuilt/recreated, and `fulltext-reindex` in a one-off backend container
+  built 31,929 formats (7,707 without cached text) and 3,737 videos / 225,410 passages in **2m49s**. Index: `text_chunks`
+  1,639,159 docs / 2.02 GB, `video_chunks` 225,410 docs / 76 MB (both merged to 1 segment). Verified: `/search/text/?q=reformasi`
+  -> 2,172 books / 646 videos, `demokrasy` fuzzy -> 3,477 books / 643 videos, `/search/text/` reports 31,805 searchable
+  books, `/search/?q=reformasi` shows all three blocks, `/opds/search/reformasi` and `/healthz/live` 200, no fulltext log
+  errors. Rollback images: `calibre-web:pre-luxir-20261222`, `pustaka-astro:pre-luxir-20261222`; old `pustaka-manticore`
+  container removed, volume `calibre-web_manticore_data` kept.
+- **Layout and writer are Rust**: `rust/backend/src/fulltext.rs` (pure: collection `text_chunks(body, book, fmt, seq,
+  last)`, one document per ~900 characters cut on paragraph boundaries, id = `book*1_000_000 + format*500_000 + seq`
+  (EPUB=0, PDF=1); `last` is the highest `seq` of that book format, so progress needs no second query),
+  `src/luxir.rs` (reqwest: 2 s connect, 8 s query, 120 s write, bulk 1000; `book`/`fmt` are match-indexed; replaces one
+  format by listing its old ids and deleting them in the same update as the new chunks, with `commit_within_ms`), and
+  `src/fulltext_index.rs` (rebuild). `tests/data/fulltext.json` holds Flask's own chunker output for nine documents
+  (`cps/fulltext.py` is deleted); the splitter itself lives in the shared `rust/text_html` crate, also used by the corpus
+  statistics, so both cut a document the same way. Reader: `frontend/src/utils/fulltext.ts` (server-side only,
+  `LUXIR_URL`), app-side snippet builder in `frontend/src/utils/fulltext-snippet.ts`. `tests/luxir_live.rs` runs
+  replace/delete/swap/search against a scratch Luxir.
 - **Parity, checked on the real corpus**: book 19235 (PDF, 3.97 MB text) indexed by Rust through its internal endpoint
-  produced 2,961 chunks whose ids, `book`/`fmt`/`seq` attributes and bodies are identical to `cps/fulltext.chunk_text`
+  produced 2,961 chunks whose ids, `book`/`fmt`/`seq` and bodies are identical to `cps/fulltext.chunk_text`
   of the same cached text (hash equal). A second replace of the same book left the same rows; `delete-format` cleared
-  the range. On a three-row synthetic library the admin button's job reported 2 indexed, 1 without text, 1 removed and
-  Manticore ended with exactly the two live books
-- Index upkeep (derived data; the OCR cache stays the source): `extract_book_ocr()` calls
-  `cps/fulltext_client.replace_format_later()` right after it caches fresh text (a daemon thread, never fails the OCR
-  job); `delete_whole_book()` and a deleted format call `delete_*_later()`. Those are HTTP pushes to
-  `POST /internal/fulltext/{replace,delete-book,delete-format}` on the Rust process beside Flask (127.0.0.1:8084,
-  `RUST_BACKEND_URL` overrides). The endpoints are **loopback only** (Caddy reaches the process from another container,
-  so a 127.0.0.1 peer proves a local caller; anything else gets 403) and the writer reads the cache itself, so Flask
-  and Rust cannot disagree about what was indexed. A failed push is logged and healed by the next full rebuild
+  them. On a three-row synthetic library the admin button's job reported 2 indexed, 1 without text, 1 removed and
+  Luxir ended with exactly the two live books (and the live integration test covers shortened replacements and the
+  video swap)
+- Index upkeep (derived data; the OCR cache stays the source): `rust/backend/src/ocr_extract.rs` calls
+  `Luxir::replace_format` in a spawned task right after it caches fresh text (never fails the OCR job); deleting a book
+  or one format goes through `delete_book`/`delete_format`. The loopback endpoints
+  `POST /internal/fulltext/{replace,delete-book,delete-format}` on the Rust process remain for local callers
+  (127.0.0.1:8084, `RUST_BACKEND_URL` overrides); they are **loopback only** (anything else gets 403) and the writer
+  reads the cache itself, so callers and index cannot disagree about what was indexed. A failed push is logged and
+  healed by the next full rebuild
 - The rebuild: the dashboard button "Rebuild Full-Text Index Now" posts `/fulltext/run`, answered by Rust
   (`src/fulltext_index.rs`: admin + CSRF `X-CSRFToken`, one job at a time, 409 while one runs, `GET
   /admin/fulltext/status` returns `{running,total,done,progress,indexed,skipped,removed,message}`). It walks every
   PDF/EPUB `data` row, indexes BOTH formats of a book, skips formats without cached text, then removes the books that
-  have left the library. 4 writers (`buffer_unordered`), the measured optimum. ~250 s for 8,386 formats. After a bulk
-  reindex run `optimize index text_chunks option cutoff=1, sync=1` (~140 s) to merge to one disk chunk (1.19 GB). A
-  write while Manticore is down is lost until the next full rebuild
+  have left the library. 4 writers (`buffer_unordered`). The CLI `taratsa_backend fulltext-reindex` runs the same
+  rebuild from the shell (books + videos) for migrations and repairs; a write while Luxir is down is lost until the
+  next full rebuild
 - **OCR results are zstd-compressed (2026-12-18, `rust/backend/src/ocr_cache.rs`)**: an entry is stored as
   `<book id>-<sha256>.json.zst` (level 9, temporary file + rename). The LOGICAL name stays `.json`: it is what
   `ocr_status::cache_file_name`, the corpus manifest (`ocr_source`) and the token-cache names use, so nothing downstream
@@ -458,14 +477,15 @@ Two live search systems (plus the legacy advanced-search form):
   1,544 stale files (231 MB of 1.6 GB) were removed by hand. Books never re-extracted keep their old-version file, and
   files of books deleted from the library are not pruned. The cache is large because it IS the text: 1.22 G characters
   (EPUB 11.4k files 149 MB; PDF 9.4k files 1.14 GB, median file 10 KB, p90 176 KB, largest 4 MB), HTML markup only 7%
-- Query syntax (`matchExpression()` in `frontend/src/utils/fulltext.ts`, the only copy): all words must be in ONE passage,
-  `"exact phrase"`, `-word`, `-"phrase"`; 7+ plain words need 60% of them (a pasted sentence); every Manticore
-  operator is stripped; max 200 characters, 12 words. When a SHORT query's exact words match nothing (6 terms or
-  fewer; a phrase counts as its words) it is retried with `fuzzy=1, distance=1` (typo tolerance; distance 2 made
-  "zzzxqj" match a real book). Longer queries skip the retry: their quorum already tolerates missing words, and
-  expanding every term made a 12-word sentence take 3.2 s. Counts are exact (`count(distinct book)`) but only the top
-  500 books can be paged
-- Failure: `/search/text/` answers 503 + `Cache-Control: no-store` when Manticore is down (middleware.ts only rewrites
+- Query syntax (`parseQuery()` in `frontend/src/utils/fulltext.ts`, mirrored in `rust/backend/src/luxir.rs` for MCP):
+  all words must be in ONE passage, `"exact phrase"`, `-word`, `-"phrase"`; 7+ plain words need 60% of them (a pasted
+  sentence, floored as Manticore's quorum was); every engine operator is stripped; max 200 characters, 12 words. When a
+  SHORT query's exact words match nothing (6 terms or fewer; a phrase counts as its words) it is retried with Luxir
+  `fuzziness: "1"` on plain words (typo tolerance; phrases stay exact). Longer queries skip the retry. Counts are exact
+  (`collapsed groups`) but only the top 500 books can be paged. Snippets are cut in Astro by
+  `fulltext-snippet.ts::buildSnippet` around the first matched token/phrase (and one-edit variants on the fuzzy pass),
+  replacing Manticore's `highlight()`
+- Failure: `/search/text/` answers 503 + `Cache-Control: no-store` when Luxir is down (middleware.ts only rewrites
   200 HTML), and the rest of the site keeps working. Do not add `/search/text/` to the sitemap; it is `noindex`
 - Limits: OCR damage in the text ("provinsinusa", "diff erance") is found only when typed that way; no stemming (the
   word "buruh" does not match "perburuhan"; use fuzzy or a longer word); snippets are plain chunks, not page-accurate
@@ -473,28 +493,29 @@ Two live search systems (plus the legacy advanced-search form):
 
 ### Video and subtitle search (same page as the text search, 2026-12-04; results combined 2026-12-05)
 - `pages/search/text.astro` queries both corpora for the same `q` in parallel: `frontend/src/utils/fulltext.ts` and
-  `frontend/src/utils/video-fulltext.ts` (same `matchExpression()` and exact-then-`fuzzy=1, distance=1` rules, same
-  20/25 paging). SSR, `noindex`. One result per video (`group by video_key within group order by weight() desc, kind
-  asc`), best passage, highlighted snippet; a subtitle hit links to the watch URL at `?t=<seconds>s`, a title hit says
-  so. Counts are `count(distinct video_key)`. A failing corpus shows its own notice and the other corpus still renders;
-  503 + `no-store` only when EVERY configured index fails. `pages/search/video.astro` is only a 301 to
+  `frontend/src/utils/video-fulltext.ts` (same `parseQuery()` and exact-then-`fuzziness: "1"` rules, same 20/25
+  paging). SSR, `noindex`. One result per video (`collapse` on `video_key` with `head_sort: ["score desc", "kind
+  asc"]`), best passage, app-side highlighted snippet; a subtitle hit links to the watch URL at `?t=<seconds>s`, a
+  title hit says so. Counts are the collapsed group count. A failing corpus shows its own notice and the other corpus
+  still renders; 503 + `no-store` only when EVERY configured index fails. `pages/search/video.astro` is only a 301 to
   `/search/text/` (query and page kept, `corpus` dropped)
-- A SEPARATE Manticore table `video_chunks(body, video_id, video_key, kind, ts, seq)` (same `min_infix_len=2,
-  index_exact_words=1` options), because `text_chunks`' id scheme, `searchableBooks()` and `lastChunks()` assume every
-  row is a book. id = `key*100_000 + kind*50_000 + seq` (`fulltext::video_chunk_id`); `kind` 0 = title, 1 = subtitle
-  line; `key` is 1-based over the video ids sorted ascending; one document per subtitle line (max 710 characters seen),
-  longer text is cut at 900 characters
+- A SEPARATE Luxir collection `video_chunks(body, video_id, video_key, kind, ts, seq)`, because `text_chunks`' id
+  scheme, traversal and book facets assume every row is a book. id = `key*100_000 + kind*50_000 + seq`
+  (`fulltext::video_chunk_id`); `kind` 0 = title, 1 = subtitle line; `key` is 1-based over the video ids sorted
+  ascending; one document per subtitle line (max 710 characters seen), longer text is cut at 900 characters
 - Source is the read-only mounted seed data (`frontend/src/data/wordpress-videos.json` +
   `video-transcripts/<id>.json`, directory from `VIDEO_DATA_DIR`, else the parent of `BOOK_SLUGS_PATH`), read by
   `rust/backend/src/video_index.rs` and STRICT: a malformed catalogue or transcript file fails the run instead of
-  indexing less. The index is rebuilt wholesale (`truncate` + bulk insert, ~13 s for 3,702 videos / 90,026 passages
-  on a scratch Manticore) by the admin button "Rebuild Full-Text Index Now" (`POST /fulltext/run`, after the books),
-  as the same visible "Full-text Index" task. It does NOT follow a reseed by itself: run the button after new
-  transcripts or videos. Until the first run the table does not exist: book results still render and the video group
+  indexing less. The index is rebuilt wholesale into `video_chunks_next` and published by a single `_swap` (a failed
+  rebuild leaves the old collection searchable), by the admin button "Rebuild Full-Text Index Now"
+  (`POST /fulltext/run`, after the books), as the same visible "Full-text Index" task, or by
+  `taratsa_backend fulltext-reindex`. It does NOT follow a reseed by itself: run the button after new transcripts or
+  videos. Until the first run the collection does not exist: book results still render and the video group
   says its search is unavailable. `/search/video/` is a 301 to `/search/text/`, so old links still work
-- Checked 2026-12-04 on a scratch Manticore 32.1.3 (`cargo test --release --test video_index_live -- --ignored` with
-  `MANTICORE_URL`/`VIDEO_DATA_DIR`) and a throwaway Astro image: 302 videos for "reformasi", 20 results per page, no
-  horizontal overflow at 390 and 1365 px. NOT checked on production
+- Checked on a scratch Luxir (`cargo test --release --test video_index_live -- --ignored` with
+  `LUXIR_URL`/`VIDEO_DATA_DIR`) and `tests/luxir_live.rs` (replace, delete, swap/search); the Nov 2026 production
+  check against the old Manticore had 302 videos for "reformasi", 20 results per page, no horizontal overflow at 390
+  and 1365 px
 
 ### `/tasks` history
 - Visible tasks are stored in `app.db` (`task_history`, `task_history_sequence`; created by the backend at start-up) on
@@ -776,10 +797,9 @@ Two live search systems (plus the legacy advanced-search form):
   `cargo test` covers it). Corpus rebuild 175 s -> 91 s. Where `add()` spends its time (3,946 documents): tokenizing
   ~55%, n-gram counting ~35% (bigrams and trigrams hash into shared tables, so it is not parallelised), vocabulary
   interning ~8%. ASCII tokens are lower-cased bytewise instead of through Unicode case folding (identical for ASCII).
-  Full-text reindex: the Manticore writes dominate, so `TaskFulltextIndex` hands each document to 4 writer threads
-  (1 writer 2,087 chunks/s, 4 writers 3,336, 8 writers 3,434 on a populated table; bulk size 1000 vs 5000 made no
-  difference) and locks per book instead of globally: 303 s -> 181 s. `optimize index text_chunks option cutoff=1,
-  sync=1` afterwards still takes ~145 s and is not parallelisable
+  The old Manticore full-text reindex gave the `TaskFulltextIndex` writer pool its numbers (1 writer 2,087 chunks/s,
+  4 writers 3,336, 8 writers 3,434 on a populated table); the Luxir migration (2026-12-22) keeps 4 writers and locks
+  per book, and the same 1.64M-chunk index builds in 55 s. Luxir merges segments in the background
   - Sentence tone ("Nada kalimat (model)"): a multilingual transformer reads a
   sample of the book's sentences, so it works for every language in the library and is not fooled by context-free
   words. Model `Horizon-Labs/multilingual-sentiment-small` (Apache-2.0, ModernBERT-small, 3-way negative/neutral/
@@ -1450,7 +1470,7 @@ Two live search systems (plus the legacy advanced-search form):
   15-33 s). `books_delete.rs` removes the folder (refusing a folder with sub folders, which Flask half-deletes), the
   catalogue row (trigger cascades), `metadata_dirtied`, the app.db rows (shelves, read state, bookmarks, archive, Kobo
   sync/reading state with bookmark+statistics, downloads, thumbnail ROWS, duplicate key), sets `scan_pending`, deletes
-  the Manticore chunks (best effort) and audits each book. 8 books took **0.21 s** through the manager on the sandbox.
+  the Luxir chunks (best effort) and audits each book. 8 books took **0.21 s** through the manager on the sandbox.
   The thumbnail cache FILES of deleted books are left for the nightly task.
 - **Caddy**: `@rust_manager` sends `/admin/books /admin/books/*` to Rust first with Flask as the failover, applied with
   image `calibre-web:webhook` (2026-11-28; backups `Caddyfile.pre-rust-webhook.2026-11-28`,
@@ -2323,7 +2343,7 @@ Two live search systems (plus the legacy advanced-search form):
   ID first, then older, with each book's formats in descending order), used by
   `OcrScan` and by `docker exec calibre-web-automated /usr/local/bin/taratsa_backend ocr-scan [ids]` (comma-separated
   book ids, omit for the whole library). It exists because the admin "Scan" button needs a browser session, and it retries
-  the books an outage skipped. The CLI is not a queue task (`/tasks` shows nothing) and its pushes into Manticore go
+  the books an outage skipped. The CLI is not a queue task (`/tasks` shows nothing) and its pushes into Luxir go
   through the running server; progress prints one "Scanning ..." line per file and the final summary.
 - **The OCR scan's `/tasks` message says what is NEW** (2026-12-12): "OCR scan complete: 27453 ready, 15 skipped" made a
   rerun look like a full pass, because a cache hit and a fresh extraction both counted as "ready". `scan_book_ocr` now

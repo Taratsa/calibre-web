@@ -130,7 +130,7 @@ pub struct Context<'a> {
     pub library: &'a Path,
     pub metadata_db: &'a Path,
     pub app_db: &'a Path,
-    pub manticore: Option<&'a str>,
+    pub luxir: Option<&'a str>,
     pub unicode: bool,
     pub actor: i64,
     pub ip: &'a str,
@@ -142,7 +142,7 @@ pub fn merge_books(cx: &Context, target: i64, sources: &[i64]) -> Result<Merged,
         library,
         metadata_db,
         app_db,
-        manticore,
+        luxir,
         unicode,
         actor,
         ip,
@@ -253,9 +253,8 @@ pub fn merge_books(cx: &Context, target: i64, sources: &[i64]) -> Result<Merged,
             continue;
         }
         formats = formats_for_source;
-        let deleted =
-            books_delete::delete_books(library, metadata_db, app_db, manticore, &[source])
-                .map_err(|error| error.to_string())?;
+        let deleted = books_delete::delete_books(library, metadata_db, app_db, luxir, &[source])
+            .map_err(|error| error.to_string())?;
         if !deleted.deleted.contains(&source) {
             // The target now has the source's extra formats; the source remains, as requested in Flask's own comment.
             result.errors.extend(

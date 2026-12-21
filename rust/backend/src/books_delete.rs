@@ -11,7 +11,7 @@
 //! - the app.db state: shelves, read state, bookmarks, archive flag, Kobo sync/reading state (with its bookmarks and
 //!   statistics), download counters, cover-thumbnail rows, the duplicate-index key. `scan_pending` is set so the next
 //!   duplicate scan rebuilds; the thumbnail FILES stay for the nightly task, and the full-text chunks are deleted in
-//!   Manticore when `MANTICORE_URL` is set (a failure is logged, never fatal).
+//!   Luxir when `LUXIR_URL` is set (a failure is logged, never fatal).
 //!
 //! Every book gets an `audit_log` row, like `_bulk_delete`.
 
@@ -101,19 +101,15 @@ fn forget_in_app_db(app_db: &Path, id: i64) -> rusqlite::Result<()> {
 
 /// `fulltext_store.delete_book`: drop the book's chunks so `/search/text/` cannot link to a deleted book. The caller
 /// runs inside a blocking task with a tokio runtime handle, so the async client is fine here.
-fn forget_in_manticore(url: Option<&str>, id: i64) {
+fn forget_in_luxir(url: Option<&str>, id: i64) {
     let Some(url) = url else {
         return;
     };
-    let endpoint = format!("{}/sql?mode=raw", url.trim_end_matches('/'));
-    let body = format!("DELETE FROM text_chunks WHERE book = {id}");
-    let send = async move {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()?;
-        client.post(endpoint).body(body).send().await?;
-        Ok::<(), reqwest::Error>(())
+    let admin = std::env::var("LUXIR_ADMIN_URL").ok();
+    let Some(luxir) = crate::luxir::Luxir::for_base(url, admin.as_deref()) else {
+        return;
     };
+    let send = async move { luxir.delete_book(id).await };
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => {
             if let Err(error) = handle.block_on(send) {
@@ -129,7 +125,7 @@ pub fn delete_books(
     library: &Path,
     metadata_db: &Path,
     app_db: &Path,
-    manticore: Option<&str>,
+    luxir: Option<&str>,
     ids: &[i64],
 ) -> Result<Deleted, String> {
     let mut conn = open_library(metadata_db, None).map_err(|error| error.to_string())?;
@@ -167,7 +163,7 @@ pub fn delete_books(
         if let Err(error) = forget_in_app_db(app_db, *id) {
             tracing::warn!("book {id}: app.db cleanup failed: {error}");
         }
-        forget_in_manticore(manticore, *id);
+        forget_in_luxir(luxir, *id);
         crate::gallery::forget(app_db, *id, None);
         deleted.push(*id);
     }

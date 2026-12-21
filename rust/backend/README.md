@@ -33,7 +33,7 @@ response (404/405/501) unless the route is listed as supported.
 | `/opds`, `/opds/…` | `src/opds.rs`, `src/opds_guard.rs` | public anonymous OPDS; optional Basic identity, 2FA Basic refusal (403), and explicit Rust 404/400/500/501 responses for unsupported shapes/settings |
 | `/opds/cover/<id>`, `/opds/thumb_240_240/<id>`, `/opds/cover_240_240/<id>`, `/opds/cover_90_90/<id>` | `src/cover.rs` | original JPEG shape, Rust-owned |
 | `/oai`, `/oai/` | `src/oai.rs` | OAI-PMH 2.0 with `oai_dc`: Identify, ListMetadataFormats, ListSets (`noSetHierarchy`), GetRecord, ListIdentifiers, ListRecords; guest visibility, `from`/`until`, 100 per page, stateless tokens, `deletedRecord=no` |
-| `/fulltext/run`, `/admin/fulltext/status` | `src/fulltext_index.rs` (chunker `src/fulltext.rs`, writer `src/manticore.rs`) | the full-text index rebuild the dashboard button queues: walks every PDF/EPUB `data` row, indexes the formats with cached text, removes books that left the library; one job at a time, `status` returns its progress. Chunker output and the written rows are identical to the deleted `cps/fulltext.py`/`fulltext_store.py` (2,961 chunks of book 19235, hash equal) |
+| `/fulltext/run`, `/admin/fulltext/status` | `src/fulltext_index.rs` (chunker `src/fulltext.rs`, writer `src/luxir.rs`) | the full-text index rebuild the dashboard button queues: walks every PDF/EPUB `data` row, indexes the formats with cached text, removes books that left the library; one job at a time, `status` returns its progress. Chunker output and the written rows are identical to the deleted `cps/fulltext.py`/`fulltext_store.py` (2,961 chunks of book 19235, hash equal). `taratsa_backend fulltext-reindex` runs the same rebuild from the shell |
 | `/internal/fulltext/{replace,delete-book,delete-format}` | `src/fulltext_index.rs` | loopback-only pushes from Flask after fresh OCR text, a deleted book or a deleted format (403 for any other peer) |
 | `/admin/clippings[/…]` | `src/clippings_admin.rs` (store: `src/clippings.rs`) | the clippings dashboard: list with search/status/publication filters and paging, the editor, `raw`, `delete` (to `.trash`), the multipart import, and the admin role check; the files it writes are byte-identical to Flask's (PyYAML-shaped frontmatter, checked by `tests/data/clippings.json`). `POST /admin/clippings/preview` renders locally with pulldown-cmark + ammonia; its CommonMark/fence whitespace differs from markdown2 |
 | `/admin/pdf-audit`, `POST /admin/pdf-audit/run`, `POST /admin/pdf-audit/book/audit`, `POST /admin/pdf-audit/book/compress`, `GET /admin/pdf-audit/compressed/{id}` | `src/pdf_audit.rs` | PDF compression audit: parses the largest N PDFs (default 500, `0` = all; checkpoints every 10 books) into `analysis/pdf_audit.json`, audits one book on demand, and compresses one book with Ghostscript into `processed_books/pdf_compression/<id>/` (download via the last route); no library file is modified |
@@ -88,7 +88,9 @@ catch-all. Tests: `tests/oai.rs`.
 
 ### Photo scan
 
-`taratsa_backend gallery-scan [book id] [page limit]` resumes from `gallery.db` beside `app.db`.
+`taratsa_backend gallery-scan [book id] [page limit]` resumes from `gallery.db` beside `app.db`. `taratsa_backend
+fulltext-reindex` rebuilds Luxir's `text_chunks` from the OCR cache and `video_chunks` from the video catalogue, for
+migrations and repairs without a browser session.
 Each completed page and its photos are saved together. Do not run a CLI scan and a dashboard scan
 at the same time. `PHOTO_THREADS` controls CPU inference threads (default half the available cores,
 at most four by default). An explicit setting can use all cores in the scanner's CPU affinity mask.
@@ -414,7 +416,7 @@ Production uses neither (`config_use_google_drive=0`; 0 kepub formats in the lib
 
 ### Timing targeted operations
 
-The backend and `pustaka-rebuildd` already use `tracing`; expensive request, OCR, corpus-analysis, full-text, Manticore,
+The backend and `pustaka-rebuildd` already use `tracing`; expensive request, OCR, corpus-analysis, full-text, Luxir,
 cover-render, export, OPDS and rebuild boundaries are `debug` spans. They intentionally record no passwords, cookies,
 search terms, titles or file contents.
 
@@ -435,6 +437,8 @@ APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_DB_PATH` | `/config/app.db` | Flask's app database |
+| `LUXIR_URL` | none | Luxir data listener (`http://luxir:9400`); unset disables full-text search and indexing |
+| `LUXIR_ADMIN_URL` | data port + 2 | Luxir admin listener (`http://luxir:9402`) for schema creation and the video-index swap |
 | `LISTEN` | `127.0.0.1:8084` | bind address |
 | `MAX_EXPORTS` | `1` | concurrent `calibredb export` processes (calibre locks the library, so more only fail on each other) |
 | `EXPORT_CACHE_MB` | `2048` | size cap for metadata-embedded exports in `CACHE_DIRECTORY/exports`; `0` disables storing, oldest evicted first |

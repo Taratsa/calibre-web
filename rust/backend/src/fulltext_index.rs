@@ -29,11 +29,11 @@ use futures_util::stream::{self, StreamExt};
 
 use crate::AppState;
 use crate::admin::require_admin;
-use crate::manticore::Manticore;
+use crate::luxir::Luxir;
 use crate::ocr_status::{CacheKey, load_ready, mtime_ns};
 use crate::twofa::now;
 
-/// Manticore writers: four is where the measured throughput stops improving.
+/// Index writers: four is where the measured throughput stops improving.
 const WRITERS: usize = 4;
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -195,9 +195,9 @@ async fn run(
         );
     }
     let _ = uri;
-    let Some(manticore) = Manticore::from_env() else {
+    let Some(luxir) = Luxir::from_env() else {
         return json(
-            serde_json::json!({"success": false, "message": "Full-text search is not configured (MANTICORE_URL)"}),
+            serde_json::json!({"success": false, "message": "Full-text search is not configured (LUXIR_URL)"}),
             StatusCode::SERVICE_UNAVAILABLE,
         );
     };
@@ -222,9 +222,9 @@ async fn run(
     let data = crate::video_index::data_directory();
     tokio::spawn(async move {
         let result = async {
-            rebuild(state, manticore.clone(), progress.clone(), &task).await?;
+            rebuild(state, luxir.clone(), progress.clone(), &task).await?;
             let (videos, passages) =
-                rebuild_videos(manticore, data, progress.clone(), &task).await?;
+                rebuild_videos(luxir, data, progress.clone(), Some(&task)).await?;
             Ok::<_, String>((videos, passages))
         }
         .await;
@@ -265,11 +265,31 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     json(PROGRESS.json(), StatusCode::OK)
 }
 
+fn fresh_progress() -> Arc<Progress> {
+    Arc::new(Progress {
+        running: AtomicBool::new(false),
+        done: AtomicUsize::new(0),
+        total: AtomicUsize::new(0),
+        indexed: AtomicUsize::new(0),
+        skipped: AtomicUsize::new(0),
+        removed: AtomicUsize::new(0),
+        message: Mutex::new(String::new()),
+    })
+}
+
+pub struct ReindexReport {
+    pub indexed: usize,
+    pub skipped: usize,
+    pub removed: usize,
+    pub videos: usize,
+    pub passages: usize,
+}
+
 /// Index every cached format, then drop the books that have left the library.
-#[tracing::instrument(level = "debug", skip(state, manticore, progress, task))]
+#[tracing::instrument(level = "debug", skip(state, luxir, progress, task))]
 async fn rebuild(
     state: Arc<AppState>,
-    manticore: Arc<Manticore>,
+    luxir: Arc<Luxir>,
     progress: Arc<Progress>,
     task: &crate::jobs::Tracker,
 ) -> Result<(), String> {
@@ -295,20 +315,37 @@ async fn rebuild(
             return Err(error.to_string());
         }
     };
+    index_rows(
+        luxir,
+        rows,
+        settings.book_path().to_path_buf(),
+        state.ocr_cache_directory.clone(),
+        progress,
+        Some(task),
+    )
+    .await
+}
+
+async fn index_rows(
+    luxir: Arc<Luxir>,
+    rows: Vec<Row>,
+    library: std::path::PathBuf,
+    cache: std::path::PathBuf,
+    progress: Arc<Progress>,
+    task: Option<&crate::jobs::Tracker>,
+) -> Result<(), String> {
     progress.total.store(rows.len(), Ordering::Relaxed);
     let total = rows.len().max(1) as f64;
-    if let Err(error) = manticore.ensure_table().await {
+    if let Err(error) = luxir.ensure_table().await {
         tracing::error!("full-text rebuild: {error}");
-        progress.set_message(format!("Manticore unavailable: {error}"));
+        progress.set_message(format!("Luxir unavailable: {error}"));
         return Err(error.to_string());
     }
-    let library = settings.book_path().to_path_buf();
-    let cache = state.ocr_cache_directory.clone();
     let mut pending: Vec<Row> = rows.clone();
     pending.shrink_to_fit();
     let writes = stream::iter(pending.into_iter().map(|row| {
-        let (manticore, progress, library, cache) = (
-            manticore.clone(),
+        let (luxir, progress, library, cache) = (
+            luxir.clone(),
             progress.clone(),
             library.clone(),
             cache.clone(),
@@ -323,11 +360,11 @@ async fn rebuild(
             .ok()
             .flatten();
             let outcome = match text {
-                Some(markup) => manticore
+                Some(markup) => luxir
                     .replace_format(row.book, &row.format, &markup)
                     .await
                     .map(|_| ()),
-                None => Err(crate::manticore::FulltextError("no cached text".to_owned())),
+                None => Err(crate::luxir::LuxirError("no cached text".to_owned())),
             };
             match outcome {
                 Ok(()) => progress.indexed.fetch_add(1, Ordering::Relaxed),
@@ -336,11 +373,17 @@ async fn rebuild(
             let done = progress.done.fetch_add(1, Ordering::Relaxed) + 1;
             // The books take ~95% of the run; the video pass is the rest.
             if done.is_multiple_of(100) {
-                task.progress(done as f64 / total * 0.95);
-                task.message(format!(
+                progress.set_message(format!(
                     "Indexing books: {done} of {}",
                     progress.total.load(Ordering::Relaxed)
                 ));
+                if let Some(task) = task {
+                    task.progress(done as f64 / total * 0.95);
+                    task.message(format!(
+                        "Indexing books: {done} of {}",
+                        progress.total.load(Ordering::Relaxed)
+                    ));
+                }
             }
         }
     }))
@@ -349,7 +392,7 @@ async fn rebuild(
     .await;
     let _ = writes;
     let in_library: std::collections::HashSet<i64> = rows.iter().map(|row| row.book).collect();
-    let mut stale: Vec<i64> = manticore
+    let mut stale: Vec<i64> = luxir
         .indexed_book_ids()
         .await
         .difference(&in_library)
@@ -357,7 +400,7 @@ async fn rebuild(
         .collect();
     stale.sort_unstable();
     for book in stale {
-        if manticore.delete_book(book).await.is_ok() {
+        if luxir.delete_book(book).await.is_ok() {
             progress.removed.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -369,16 +412,18 @@ async fn rebuild(
     );
     tracing::info!("{message}");
     progress.set_message(message.clone());
-    task.message(message);
-    task.progress(0.95);
+    if let Some(task) = task {
+        task.message(message);
+        task.progress(0.95);
+    }
     Ok(())
 }
 
 async fn rebuild_videos(
-    manticore: Arc<Manticore>,
+    luxir: Arc<Luxir>,
     data_directory: std::path::PathBuf,
     progress: Arc<Progress>,
-    task: &crate::jobs::Tracker,
+    task: Option<&crate::jobs::Tracker>,
 ) -> Result<(usize, usize), String> {
     let source = tokio::task::spawn_blocking(move || crate::video_index::load(&data_directory))
         .await
@@ -389,11 +434,13 @@ async fn rebuild_videos(
     ));
     progress.total.store(source.len(), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
-    task.message(format!(
-        "Indexing {} video titles and subtitles",
-        source.len()
-    ));
-    let (videos, passages) = manticore
+    if let Some(task) = task {
+        task.message(format!(
+            "Indexing {} video titles and subtitles",
+            source.len()
+        ));
+    }
+    let (videos, passages) = luxir
         .rebuild_videos(&source)
         .await
         .map_err(|error| error.to_string())?;
@@ -402,6 +449,47 @@ async fn rebuild_videos(
         "Video index complete: {videos} videos, {passages} passages"
     ));
     Ok((videos, passages))
+}
+
+/// The admin rebuild from the shell (`taratsa_backend fulltext-reindex`), so a migration or repair needs no browser
+/// session. Reads the same settings, OCR cache and video catalogue the queue task does.
+pub async fn reindex(
+    metadata_db: &Path,
+    library: &Path,
+    cache: &Path,
+    data_directory: Option<&Path>,
+) -> Result<ReindexReport, String> {
+    let Some(luxir) = Luxir::from_env() else {
+        return Err("Luxir is not configured (LUXIR_URL)".to_owned());
+    };
+    let metadata_db = metadata_db.to_path_buf();
+    let rows = tokio::task::spawn_blocking(move || rows(&metadata_db))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let progress = fresh_progress();
+    index_rows(
+        luxir.clone(),
+        rows,
+        library.to_path_buf(),
+        cache.to_path_buf(),
+        progress.clone(),
+        None,
+    )
+    .await?;
+    let (videos, passages) = match data_directory {
+        Some(directory) => {
+            rebuild_videos(luxir, directory.to_path_buf(), progress.clone(), None).await?
+        }
+        None => (0, 0),
+    };
+    Ok(ReindexReport {
+        indexed: progress.indexed.load(Ordering::Relaxed),
+        skipped: progress.skipped.load(Ordering::Relaxed),
+        removed: progress.removed.load(Ordering::Relaxed),
+        videos,
+        passages,
+    })
 }
 
 // --------------------------------------------------------------------------- the Flask -> Rust push
@@ -416,8 +504,8 @@ struct Target {
     format: String,
 }
 
-fn manticore_or_503() -> Result<Arc<Manticore>, Box<Response>> {
-    Manticore::from_env().ok_or_else(|| {
+fn luxir_or_503() -> Result<Arc<Luxir>, Box<Response>> {
+    Luxir::from_env().ok_or_else(|| {
         Box::new(json(
             serde_json::json!({"error": "full-text search is not configured"}),
             StatusCode::SERVICE_UNAVAILABLE,
@@ -454,8 +542,8 @@ async fn internal_replace(
             StatusCode::SERVICE_UNAVAILABLE,
         );
     };
-    let manticore = match manticore_or_503() {
-        Ok(manticore) => manticore,
+    let luxir = match luxir_or_503() {
+        Ok(luxir) => luxir,
         Err(response) => return *response,
     };
     let row = Row {
@@ -510,10 +598,7 @@ async fn internal_replace(
             StatusCode::NOT_FOUND,
         );
     };
-    match manticore
-        .replace_format(row.book, &row.format, &markup)
-        .await
-    {
+    match luxir.replace_format(row.book, &row.format, &markup).await {
         Ok(chunks) => json(serde_json::json!({"chunks": chunks}), StatusCode::OK),
         Err(error) => json(
             serde_json::json!({"error": error.to_string()}),
@@ -539,11 +624,11 @@ async fn internal_delete_book(
             StatusCode::BAD_REQUEST,
         );
     };
-    let manticore = match manticore_or_503() {
-        Ok(manticore) => manticore,
+    let luxir = match luxir_or_503() {
+        Ok(luxir) => luxir,
         Err(response) => return *response,
     };
-    match manticore.delete_book(target.book).await {
+    match luxir.delete_book(target.book).await {
         Ok(()) => json(serde_json::json!({"deleted": target.book}), StatusCode::OK),
         Err(error) => json(
             serde_json::json!({"error": error.to_string()}),
@@ -575,11 +660,11 @@ async fn internal_delete_format(
             StatusCode::BAD_REQUEST,
         );
     }
-    let manticore = match manticore_or_503() {
-        Ok(manticore) => manticore,
+    let luxir = match luxir_or_503() {
+        Ok(luxir) => luxir,
         Err(response) => return *response,
     };
-    match manticore.delete_format(target.book, &target.format).await {
+    match luxir.delete_format(target.book, &target.format).await {
         Ok(()) => json(
             serde_json::json!({"deleted": target.book, "format": target.format}),
             StatusCode::OK,

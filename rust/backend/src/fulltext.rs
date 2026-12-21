@@ -2,11 +2,11 @@
 //!
 //! A port of `cps/fulltext.py` (deleted 2026-11-30). The blocks come from `text_html::html_to_blocks`, the same
 //! splitter the corpus statistics use, so a document cut here matches one cut for `/data`. `tests/data/fulltext.json`
-//! holds Flask's own output for the cases below; `manticore.rs` writes what this module lays out.
+//! holds Flask's own output for the cases below; `luxir.rs` writes what this module lays out.
 //!
 //! Each (book, format) is cut into chunks of about [`CHUNK_CHARS`] characters on paragraph boundaries and every chunk is
-//! one Manticore document, so a hit points to a passage. Measured on the real corpus (745,872 chunks of 8,371 books):
-//! about 1.0 GB of index, replacing one book in about 80 ms.
+//! one Luxir document, so a hit points to a passage. The `last` field holds the highest `seq` of a book format, so
+//! "where in the book" needs no second query. Measured on the 1.64M-chunk corpus (2026-12-22): 55 s to build, 1.9 GB.
 
 pub const TABLE: &str = "text_chunks";
 pub const CHUNK_CHARS: usize = 900;
@@ -66,16 +66,6 @@ pub fn chunk_text(markup: &str, size: usize) -> Vec<String> {
     out
 }
 
-/// The chunk table. `book`, `fmt` and `seq` are attributes (group and filter without touching the text).
-///
-/// `min_infix_len=2` lets `option fuzzy=1` tolerate typos; it measured 1.12 GB against 1.0 GB without.
-/// `index_exact_words=1` keeps exact-form matching next to the morphology-free default.
-pub fn create_table_sql() -> String {
-    format!(
-        "create table if not exists {TABLE}(body text, book integer, fmt integer, seq integer) \
-         min_infix_len='2' index_exact_words='1'"
-    )
-}
 /// The independent video index: do not reuse `text_chunks` or its book-only id and count assumptions.
 pub const VIDEO_TABLE: &str = "video_chunks";
 pub const VIDEO_CHUNK_CHARS: usize = 900;
@@ -93,13 +83,6 @@ pub fn video_chunk_id(video_key: i64, kind: i64, sequence: usize) -> Option<i64>
         .checked_mul(VIDEO_STRIDE)?
         .checked_add(kind.checked_mul(VIDEO_KIND_STRIDE)?)?
         .checked_add(i64::try_from(sequence).ok()?)
-}
-
-pub fn create_video_table_sql() -> String {
-    format!(
-        "create table if not exists {VIDEO_TABLE}(body text, video_id string, video_key bigint, kind integer, ts integer, seq integer) \
-         min_infix_len='2' index_exact_words='1'"
-    )
 }
 
 /// Split a transcript paragraph into contiguous UTF-8 slices of at most `size` Unicode characters.
@@ -136,10 +119,6 @@ mod video_tests {
         assert_eq!(video_chunk_id(1, 1, 9999), Some(159_999));
         assert_eq!(video_chunk_id(0, 0, 0), None);
         assert_eq!(video_chunk_id(1, 1, 10_000), None);
-        assert_eq!(
-            create_video_table_sql(),
-            "create table if not exists video_chunks(body text, video_id string, video_key bigint, kind integer, ts integer, seq integer) min_infix_len='2' index_exact_words='1'"
-        );
     }
 
     #[test]
@@ -227,10 +206,6 @@ mod tests {
                 "{book} {format:?}"
             );
         }
-        assert_eq!(
-            create_table_sql(),
-            vectors["create_table"].as_str().unwrap()
-        );
         assert_eq!(
             format_index("pdf"),
             Some(vectors["format_index"]["pdf"].as_u64().unwrap() as usize)
