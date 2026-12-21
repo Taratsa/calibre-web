@@ -35,6 +35,124 @@ const PAGE_MIN_EDGE: u32 = 1000;
 const PAGE_WHITE_SHARE: f64 = 0.75;
 const DEFAULT_MODEL: &str = "/app/calibre-web/assets/sentiment_model/rfdetr-medium.onnx";
 
+/// A box found on a page: `(x1, y1, x2, y2, score)` in page pixels.
+type Detection = (f32, f32, f32, f32, f32);
+
+/// Where pages are sent for detection: the model loaded in this process, or the `rfdetr_server` named by `PHOTO_URL`
+/// (`rust/rfdetr_photo/src/bin/rfdetr_server.rs`, `POST /detect?threshold=`; same model, same guardrails, so the boxes
+/// are the same either way).
+enum Backend {
+    Local(rfdetr_photo::Detector),
+    Remote(RemoteDetector),
+}
+
+impl Backend {
+    fn detect(&mut self, page: &RgbImage, threshold: f32) -> Result<Vec<Detection>> {
+        match self {
+            Self::Local(detector) => detector.detect(page, threshold),
+            Self::Remote(remote) => remote.detect(page, threshold),
+        }
+    }
+}
+
+/// The remote detector stopped answering: every later page would fail the same way, so the scan ends and what was
+/// committed stays, to be resumed once the service is back.
+#[derive(Debug)]
+struct DetectorDown;
+
+impl std::fmt::Display for DetectorDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("remote photo detector unreachable")
+    }
+}
+
+impl std::error::Error for DetectorDown {}
+
+struct RemoteDetector {
+    base: String,
+    client: reqwest::blocking::Client,
+}
+
+#[derive(serde::Deserialize)]
+struct RemoteReply {
+    detections: Vec<RemoteBox>,
+}
+
+#[derive(serde::Deserialize)]
+struct RemoteBox {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    score: f32,
+}
+
+impl RemoteDetector {
+    /// The server answers `/healthz` before any page is sent; a refusal here is a configuration error, not a page error.
+    fn connect(base: &str) -> Result<Self> {
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            // One page takes 7 s on the CPU server and its requests are served one at a time.
+            .timeout(std::time::Duration::from_secs(180))
+            .build()?;
+        let base = base.trim().trim_end_matches('/').to_owned();
+        client
+            .get(format!("{base}/healthz"))
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .with_context(|| format!("remote photo detector {base} is not answering"))?;
+        Ok(Self { base, client })
+    }
+
+    fn detect(&self, page: &RgbImage, threshold: f32) -> Result<Vec<Detection>> {
+        use image::ImageEncoder;
+        // Lossless, so the boxes match the in-process detector (JPEG moved scores by 0.002 on a test page).
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new_with_quality(
+            &mut png,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Sub,
+        )
+        .write_image(
+            page.as_raw(),
+            page.width(),
+            page.height(),
+            image::ExtendedColorType::Rgb8,
+        )?;
+        let url = format!("{}/detect?threshold={threshold}", self.base);
+        let mut last = None;
+        for attempt in 0..4u64 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_secs(attempt));
+            }
+            match self.client.post(&url).body(png.clone()).send() {
+                // Busy (the server takes four connections): wait and ask again.
+                Ok(response) if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                    last = Some(anyhow!("remote detector busy"));
+                }
+                Ok(response) if response.status().is_success() => {
+                    let reply: RemoteReply =
+                        response.json().context("reading the detector's answer")?;
+                    return Ok(reply
+                        .detections
+                        .into_iter()
+                        .map(|b| (b.x1, b.y1, b.x2, b.y2, b.score))
+                        .collect());
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    let body = response.text().unwrap_or_default();
+                    bail!("remote detector answered {status}: {body}");
+                }
+                Err(error) => last = Some(anyhow::Error::new(error)),
+            }
+        }
+        Err(last
+            .unwrap_or_else(|| anyhow!("remote detector gave no answer"))
+            .context(DetectorDown))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Pdf,
@@ -62,7 +180,7 @@ struct Run<'a, P: Fn(f64, String), C: Fn() -> bool> {
     limit: usize,
     progress: P,
     cancelled: C,
-    detector: Option<rfdetr_photo::Detector>,
+    detector: Option<Backend>,
     pages: usize,
     photos: usize,
     skipped: usize,
@@ -130,7 +248,9 @@ pub fn scan(
             break;
         }
         if let Err(error) = run.book(pdf, index, total) {
-            if run.detector.is_none() && is_model_error(&error) {
+            if (run.detector.is_none() && is_model_error(&error))
+                || error.downcast_ref::<DetectorDown>().is_some()
+            {
                 // Nothing can be scanned without the model; every other book would fail the same way.
                 return Err(error);
             }
@@ -316,8 +436,21 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         Ok(())
     }
 
-    fn detector(&mut self) -> Result<&mut rfdetr_photo::Detector> {
+    fn detector(&mut self) -> Result<&mut Backend> {
         if self.detector.is_none() {
+            if let Some(url) = std::env::var("PHOTO_URL")
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+            {
+                self.detector = Some(Backend::Remote(
+                    RemoteDetector::connect(&url).map_err(|error| error.context(ModelError))?,
+                ));
+                return self
+                    .detector
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("photo detector unavailable"));
+            }
             let model = std::env::var("PHOTO_MODEL_PATH")
                 .ok()
                 .filter(|value| !value.is_empty())
@@ -332,11 +465,11 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             let detector = environment.and_then(|environment| {
                 rfdetr_photo::Detector::with_environment(environment, &model, threads)
             });
-            self.detector = Some(
+            self.detector = Some(Backend::Local(
                 detector
                     .with_context(|| format!("loading photo model {model}"))
                     .map_err(|error| error.context(ModelError))?,
-            );
+            ));
         }
         self.detector
             .as_mut()
@@ -712,6 +845,89 @@ fn read_ppm(input: &mut impl BufRead) -> Result<RgbImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One-connection-at-a-time HTTP server that answers each request with the next canned `(status, body)`.
+    fn canned_server(
+        replies: Vec<(&'static str, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                seen.push(line.trim().to_owned());
+                let mut length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    let header = header.trim_end().to_ascii_lowercase();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                std::io::copy(
+                    &mut reader.by_ref().take(length as u64),
+                    &mut std::io::sink(),
+                )
+                .unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        (base, handle)
+    }
+
+    #[test]
+    fn the_remote_detector_retries_a_busy_server_and_reads_the_boxes() {
+        let (base, server) = canned_server(vec![
+            ("200 OK", "{\"ok\":true,\"provider\":\"cpu\"}"),
+            ("503 Service Unavailable", "{\"error\":\"busy\"}"),
+            (
+                "200 OK",
+                "{\"width\":8,\"height\":8,\"threshold\":0.65,\"detections\":[{\"x1\":1.5,\"y1\":2.0,\"x2\":6.0,\"y2\":7.5,\"score\":0.9123}]}",
+            ),
+        ]);
+        let remote = RemoteDetector::connect(&base).unwrap();
+        let boxes = remote.detect(&RgbImage::new(8, 8), 0.65).unwrap();
+        assert_eq!(boxes, vec![(1.5, 2.0, 6.0, 7.5, 0.9123)]);
+        let seen = server.join().unwrap();
+        assert_eq!(seen[0], "GET /healthz HTTP/1.1");
+        assert_eq!(seen[1], "POST /detect?threshold=0.65 HTTP/1.1");
+        assert_eq!(
+            seen[2], seen[1],
+            "the busy answer is retried with the same request"
+        );
+    }
+
+    #[test]
+    fn a_server_error_is_a_page_error_but_an_unreachable_server_stops_the_scan() {
+        let (base, server) = canned_server(vec![
+            ("200 OK", "{\"ok\":true,\"provider\":\"cpu\"}"),
+            ("400 Bad Request", "{\"error\":\"cannot decode image\"}"),
+        ]);
+        let remote = RemoteDetector::connect(&base).unwrap();
+        let error = remote.detect(&RgbImage::new(8, 8), 0.65).unwrap_err();
+        assert!(error.downcast_ref::<DetectorDown>().is_none(), "{error:#}");
+        assert!(format!("{error:#}").contains("400"), "{error:#}");
+        server.join().unwrap();
+
+        // Nothing listens on the port any more: every retry fails to connect.
+        let error = remote.detect(&RgbImage::new(8, 8), 0.65).unwrap_err();
+        assert!(error.downcast_ref::<DetectorDown>().is_some(), "{error:#}");
+        assert!(RemoteDetector::connect(&base).is_err());
+    }
 
     #[test]
     fn crops_are_encoded_as_lossy_webp_of_the_crop_size() {

@@ -93,6 +93,13 @@ Each completed page and its photos are saved together. Do not run a CLI scan and
 at the same time. `PHOTO_THREADS` controls CPU inference threads (default half the available cores,
 at most four by default). An explicit setting can use all cores in the scanner's CPU affinity mask.
 
+`PHOTO_URL` (e.g. `http://100.73.167.16:8091`) sends each page to a remote `rfdetr_server`
+(`rust/rfdetr_photo/src/bin/rfdetr_server.rs`) instead of loading the model in this process. The page goes over as
+a fast-compressed PNG (lossless, so boxes match the local detector; a JPEG moved scores by 0.002), `/healthz` is
+checked once at start (a refusal fails the run like a missing model file), a 503 "busy" is retried, and a server
+that stays unreachable ends the scan with what was committed kept. Unset, the local model is used.
+The remote server is CPU-only and serves one page at a time.
+
 ### Read-only operator API
 
 `GET /api/admin/v1/{health,tasks,queue,users,audit,ocr,entities,gallery,fixity,library}` (`src/admin_api.rs`) answer
