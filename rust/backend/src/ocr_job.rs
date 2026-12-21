@@ -30,8 +30,9 @@ use tokio::sync::mpsc;
 pub const MAX_PENDING_JOBS: usize = 5;
 /// How long a failed job stays visible to the reader page before it is forgotten.
 pub const FAILED_VISIBLE_SECONDS: u64 = 600;
-/// A scan stops after this many TurboOCR requests got no answer at all.
-pub const MAX_UNREACHABLE_RUN: usize = 3;
+/// A scan stops after this many TurboOCR requests in a row got no answer at all (10 since 2026-12-21, was 3: a short
+/// network blip on the GPU host ended a multi-hour scan). A book's own retry counts, so it is five books tried twice.
+pub const MAX_UNREACHABLE_RUN: usize = 10;
 /// Pause before the one retry of a book whose request got no answer.
 const RETRY_PAUSE: Duration = Duration::from_secs(1);
 

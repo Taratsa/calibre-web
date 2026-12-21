@@ -2269,7 +2269,7 @@ Two live search systems (plus the legacy advanced-search form):
   host stopped answering, and the scheduled scan "completed" with `0 ready, 1275 skipped, 0 failed` in under 8 s, because every
   request failed in ~200 ms and `Unavailable` counted as a skip. `OcrError::is_server_unreachable()` (the request got no answer:
   `TurboOCR request failed`, now only the `.send()` error; a client-build fault has its own text) tells it apart from a file
-  the server could not read. `OcrScan` now FAILS after `MAX_UNREACHABLE_RUN` (3) such answers in a row with "OCR server
+  the server could not read. `OcrScan` now FAILS after `MAX_UNREACHABLE_RUN` (10; was 3 until 2026-12-21) such answers in a row with "OCR server
   unreachable: ... Start TurboOCR and run the scan again" (visible on `/tasks`), and the books it did not reach stay unattempted
   and are retried by the next scan. A reader-queue job that failed this way reports `reason: "server_unreachable"` in its
   state JSON, and `/read/<id>/ocr/<fmt>/` says the OCR server cannot be reached instead of the generic failure text. HTTP
