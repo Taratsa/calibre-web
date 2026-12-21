@@ -88,6 +88,8 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
       : <>Menampilkan {number.format(firstShown)}–{number.format(lastShown)} dari {number.format(rows.length)}{q ? <> nama yang memuat "<strong>{q}</strong>"</> : ' nama'}.</>}
   </p>
 
+  <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label={`Halaman ${label.toLowerCase()}`} position="top" />
+
   {rows.length === 0 ? (
     <p class="kind-empty">
       Periksa ejaan atau coba satu kata saja. <a href={`/search/text/?q=${encodeURIComponent(q)}`}>Cari "{q}" di dalam teks buku</a>.
