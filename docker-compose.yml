@@ -148,6 +148,7 @@ services:
       - PGID=1000
       - TZ=UTC
       - PEERPORT=51413
+      - TORRENT_UPLOAD_LIMIT_KBPS=${TORRENT_UPLOAD_LIMIT_KBPS:-2500}
     volumes:
       - ./data/torrents/seeder:/config
       - ./data/torrents/stage:/downloads/complete
