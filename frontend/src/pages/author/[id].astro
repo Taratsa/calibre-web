@@ -58,6 +58,7 @@ const jsonLd = {
 
     {decade === undefined && cloud && <AuthorCloud text={cloud} />}
 
+    <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} hrefFor={decade === undefined ? undefined : (target) => decadeHref(baseUrl, decade, target)} position="top" />
     {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} />}
 
     <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} hrefFor={decade === undefined ? undefined : (target) => decadeHref(baseUrl, decade, target)} />

@@ -1747,6 +1747,19 @@ Two live search systems (plus the legacy advanced-search form):
   cloud (Pramoedya, Soekarno, Tan Malaka) show it on the plain page and not on `?dekade=1960`. Layout: seen on a local build
   at 1365 px (screenshot) and measured at 820 and 390 px (one scrolling row above the books, no page overflow); not a
   screen reader.
+- **Pagination (2026-12-21)**: ONE pager, `components/Pagination.astro` + `utils/pagination.ts` (`pageWindow`, `jumpTarget`,
+  `jumpHref`; 6 tests incl. a check over every list up to 40 pages). It replaced three copies (galeri's inline pager,
+  `EntityPager.astro` and their two `pageWindow` functions, all deleted). `<Pagination>` takes `page`, `totalPages`,
+  `baseUrl` (path form `/<base>/page/<n>/`) or `hrefFor` (query pages), `label` and `position="top"|"bottom"`. Bottom: two
+  pages either side of the current one (a gap of exactly one page shows that page, not a lone `…`), "Halaman X dari Y", and
+  from 8 pages a "Ke halaman" box. The box is a script enhancement (hidden without JS: a path-style list cannot be reached by
+  a plain GET form); it builds links by asking `hrefFor` once for the placeholder page `999999999` and swapping the typed
+  number, page 1 being the list's own URL; native `min`/`max` validation refuses out-of-range numbers. Top: a compact
+  "Halaman X dari Y" with previous/next above the grid (every list page, galeri and the entity name page; no `rel=prev/next`
+  there, only the bottom carries it). Under 600 px the numbers give way to `‹ Halaman X dari Y ›`. Checked in Chromium on a
+  local build: jump on a path list (`/category/1391/page/23/` -> `12`, `1` -> the plain URL, `999` refused, current page a
+  no-op), a query list keeping its sort (`/page/?urut=unduh-banyak&page=3` -> `10`) and galeri keeping `?decade=`; no overflow at
+  390 px. Not checked: a screen reader, a browser without script.
 - **Gallery decade rail (2026-12-20)**: `/galeri/` shows "Dekade terbit buku" to the left of the grid (sticky under the
   top bar; one scrolling row of chips under 900 px). It filters by `?decade=1960` (the decade a book came out in, the
   catalogue's reliable year as in `reliablePubdate`) or `?decade=none` (no trusted year). The counts come from

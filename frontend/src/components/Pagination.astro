@@ -1,13 +1,20 @@
 ---
+import { JUMP_MIN_PAGES, PAGE_PLACEHOLDER, pageWindow } from '~/utils/pagination';
+
 export interface Props {
   page: number;
   totalPages: number;
-  baseUrl: string;
-  /** Builds each page's link; the default is the `/<base>/page/<n>/` path form. A page with query parameters passes its own. */
+  /** The list's own URL; used for the default `/<base>/page/<n>/` path form. Not needed when `hrefFor` is given. */
+  baseUrl?: string;
+  /** Builds each page's link. A list whose pages are query parameters passes its own. */
   hrefFor?: (page: number) => string;
+  /** The name of the navigation landmark. */
+  label?: string;
+  /** `top` is the compact bar above a list (status, previous, next); `bottom` has the page numbers and the jump box. */
+  position?: 'top' | 'bottom';
 }
 
-const { page, totalPages, baseUrl, hrefFor } = Astro.props;
+const { page, totalPages, baseUrl = '', hrefFor, label = 'Halaman', position = 'bottom' } = Astro.props;
 const rootUrl = baseUrl.replace(/\/+$/, '');
 const pageRootUrl = rootUrl.endsWith('/page') ? rootUrl.slice(0, -5) : rootUrl;
 
@@ -17,28 +24,24 @@ function pageHref(p: number) {
   return `${pageRootUrl}/page/${p}/`;
 }
 
-const pages: (number | '…')[] = [];
-const window = 1;
-for (let i = 1; i <= totalPages; i++) {
-  if (i === 1 || i === totalPages || (i >= page - window && i <= page + window)) {
-    pages.push(i);
-  } else if (pages[pages.length - 1] !== '…') {
-    pages.push('…');
-  }
-}
-
+const isTop = position === 'top';
 const hasPrev = page > 1;
 const hasNext = page < totalPages;
-const prevHref = pageHref(page - 1);
-const nextHref = pageHref(page + 1);
+const entries = isTop ? [] : pageWindow(page, totalPages);
+const status = `Halaman ${page} dari ${totalPages}`;
+const showJump = !isTop && totalPages >= JUMP_MIN_PAGES;
+// The top bar repeats the bottom one's links, so only the bottom carries rel=prev/next.
+const prevRel = isTop ? undefined : 'prev';
+const nextRel = isTop ? undefined : 'next';
 ---
 
 {totalPages > 1 && (
-  <nav class="pagination" aria-label="Halaman">
-    <ol>
+  <nav class:list={['pagination', isTop && 'pagination--top']} aria-label={isTop ? `${label} (atas)` : label}>
+    {isTop && <p class="pagination__status">{status}</p>}
+    <ol class="pagination__list">
       <li class="pagination__item pagination__item--nav">
         {hasPrev ? (
-          <a class="pagination__link" href={prevHref} rel="prev" aria-label="Halaman sebelumnya">
+          <a class="pagination__link" href={pageHref(page - 1)} rel={prevRel} aria-label="Halaman sebelumnya">
             <svg class="pagination__icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="15 18 9 12 15 6"></polyline>
             </svg>
@@ -53,24 +56,25 @@ const nextHref = pageHref(page + 1);
           </span>
         )}
       </li>
-      {pages.map((p) =>
-        p === '…' ? (
+      {!isTop && <li class="pagination__item pagination__item--status" aria-hidden="true">{status}</li>}
+      {entries.map((entry) =>
+        entry === '…' ? (
           <li class="pagination__item pagination__item--ellipsis" aria-hidden="true">
             <span>…</span>
           </li>
-        ) : p === page ? (
-          <li class="pagination__item pagination__item--current">
-            <span aria-current="page" aria-label={`Halaman ${p}, saat ini`}>{p}</span>
+        ) : entry === page ? (
+          <li class="pagination__item pagination__item--page pagination__item--current">
+            <span aria-current="page" aria-label={`Halaman ${entry}, saat ini`}>{entry}</span>
           </li>
         ) : (
-          <li class="pagination__item">
-            <a class="pagination__link" href={pageHref(p as number)} aria-label={`Halaman ${p}`}>{p}</a>
+          <li class="pagination__item pagination__item--page">
+            <a class="pagination__link" href={pageHref(entry)} aria-label={`Halaman ${entry}`}>{entry}</a>
           </li>
         )
       )}
       <li class="pagination__item pagination__item--nav">
         {hasNext ? (
-          <a class="pagination__link" href={nextHref} rel="next" aria-label="Halaman selanjutnya">
+          <a class="pagination__link" href={pageHref(page + 1)} rel={nextRel} aria-label="Halaman selanjutnya">
             <span class="pagination__label">Selanjutnya</span>
             <svg class="pagination__icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="9 18 15 12 9 6"></polyline>
@@ -86,24 +90,61 @@ const nextHref = pageHref(page + 1);
         )}
       </li>
     </ol>
+    {!isTop && <p class="pagination__status pagination__status--desktop">{status}</p>}
+    {showJump && (
+      <form class="pagination__jump" hidden data-total={totalPages} data-current={page} data-first={pageHref(1)} data-template={pageHref(Number(PAGE_PLACEHOLDER))}>
+        <label for="pagination-jump">Ke halaman</label>
+        <input id="pagination-jump" name="halaman" type="number" min="1" max={totalPages} step="1" inputmode="numeric" enterkeyhint="go" required />
+        <button type="submit">Buka</button>
+      </form>
+    )}
   </nav>
 )}
+
+<script>
+  import { jumpHref, jumpTarget } from '~/utils/pagination';
+
+  // Without script the box stays hidden: a path-style list (`/category/3/page/12/`) cannot be reached by a plain GET form.
+  for (const form of document.querySelectorAll<HTMLFormElement>('form.pagination__jump')) {
+    form.hidden = false;
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const input = form.elements.namedItem('halaman') as HTMLInputElement;
+      const target = jumpTarget(input.value, Number(form.dataset.total));
+      if (target === null) {
+        input.reportValidity();
+        return;
+      }
+      if (target !== Number(form.dataset.current)) location.assign(jumpHref(target, form.dataset.first ?? '', form.dataset.template ?? ''));
+    });
+  }
+</script>
 
 <style>
   .pagination {
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
     margin: 2.5rem 0 1rem;
   }
-  .pagination ol {
+  .pagination--top {
+    flex-direction: row;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin: 0.5rem 0 1rem;
+  }
+  .pagination__list {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: center;
     gap: 0.25rem;
     margin: 0;
     padding: 0;
     list-style: none;
   }
+  .pagination--top .pagination__list { flex: none; flex-wrap: nowrap; }
   .pagination__item {
     display: inline-flex;
   }
@@ -148,6 +189,8 @@ const nextHref = pageHref(page + 1);
     border-color: transparent;
     background: transparent;
     color: var(--muted);
+    min-width: 1.5rem;
+    padding: 0;
   }
   .pagination__link--disabled {
     color: var(--muted);
@@ -158,6 +201,65 @@ const nextHref = pageHref(page + 1);
   }
   .pagination__icon {
     flex: 0 0 auto;
+  }
+
+  .pagination__status {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+  }
+  /* On a narrow screen the status sits between previous and next and the numbers go: a row of small targets is hard to hit. */
+  .pagination__item--status {
+    display: none;
+    align-items: center;
+    padding: 0 0.5rem;
+    color: var(--muted-strong);
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .pagination__jump {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted-strong);
+    font-size: 0.85rem;
+  }
+  .pagination__jump[hidden] { display: none; }
+  .pagination__jump input {
+    width: 4.5rem;
+    min-height: 2.25rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+  .pagination__jump button {
+    min-height: 2.25rem;
+    padding: 0 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    cursor: pointer;
+  }
+  .pagination__jump button:hover { background: var(--surface-3); border-color: var(--muted-soft); }
+  .pagination__jump input:focus-visible,
+  .pagination__jump button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  @media (max-width: 600px) {
+    .pagination:not(.pagination--top) .pagination__list { flex-wrap: nowrap; justify-content: space-between; width: 100%; }
+    .pagination__item--page,
+    .pagination__item--ellipsis { display: none; }
+    .pagination__item--status { display: inline-flex; }
+    .pagination__status--desktop { display: none; }
   }
   @media (max-width: 480px) {
     .pagination__label {

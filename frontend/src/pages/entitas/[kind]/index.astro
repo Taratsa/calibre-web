@@ -1,7 +1,7 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import EntityKindNav from '~/components/EntityKindNav.astro';
-import EntityPager from '~/components/EntityPager.astro';
+import Pagination from '~/components/Pagination.astro';
 import { getEntityNames } from '~/data';
 import {
   ENTITY_KIND_HINTS,
@@ -115,7 +115,7 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
     </div>
   )}
 
-  <EntityPager page={page} totalPages={totalPages} href={hrefFor} label={`Halaman ${label.toLowerCase()}`} />
+  <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label={`Halaman ${label.toLowerCase()}`} />
 </BaseLayout>
 
 <style>

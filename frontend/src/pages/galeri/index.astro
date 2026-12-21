@@ -1,12 +1,12 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import GalleryGrid from '~/components/GalleryGrid.astro';
+import Pagination from '~/components/Pagination.astro';
 import {
   GALLERY_PAGE_SIZE,
   fetchDecades,
   fetchGalleryPage,
   galleryHref,
-  pageWindow,
   parseBookParam,
   parseDecadeParam,
   parsePageParam,
@@ -117,45 +117,10 @@ const description =
       <p class="gallery-summary" aria-live="polite">
         Menampilkan {numberFormat.format(from)}–{numberFormat.format(to)} dari {numberFormat.format(total)} gambar
       </p>
+      <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label="Halaman galeri" position="top" />
       <GalleryGrid photos={items} label="Foto dan gambar dari buku" titles={!book} />
 
-      {totalPages > 1 && (
-        <nav class="gallery-pager" aria-label="Halaman galeri">
-          <ol>
-            <li>
-              {page > 1 ? (
-                <a href={hrefFor(page - 1)} rel="prev" aria-label="Halaman sebelumnya">
-                  <span aria-hidden="true">&lsaquo;</span><span class="gallery-pager__label">Sebelumnya</span>
-                </a>
-              ) : (
-                <span class="is-disabled" aria-disabled="true">
-                  <span aria-hidden="true">&lsaquo;</span><span class="gallery-pager__label">Sebelumnya</span>
-                </span>
-              )}
-            </li>
-            {pageWindow(page, totalPages).map((entry) =>
-              entry === '…' ? (
-                <li class="gallery-pager__gap" aria-hidden="true"><span>…</span></li>
-              ) : entry === page ? (
-                <li><span class="is-current" aria-current="page" aria-label={`Halaman ${entry}, saat ini`}>{entry}</span></li>
-              ) : (
-                <li><a href={hrefFor(entry)} aria-label={`Halaman ${entry}`}>{entry}</a></li>
-              ),
-            )}
-            <li>
-              {page < totalPages ? (
-                <a href={hrefFor(page + 1)} rel="next" aria-label="Halaman selanjutnya">
-                  <span class="gallery-pager__label">Selanjutnya</span><span aria-hidden="true">&rsaquo;</span>
-                </a>
-              ) : (
-                <span class="is-disabled" aria-disabled="true">
-                  <span class="gallery-pager__label">Selanjutnya</span><span aria-hidden="true">&rsaquo;</span>
-                </span>
-              )}
-            </li>
-          </ol>
-        </nav>
-      )}
+      <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label="Halaman galeri" />
     </>
   )}
   </div>
@@ -202,25 +167,9 @@ const description =
   }
   .gallery-status { padding: 3rem 0; color: var(--muted); text-align: center; }
 
-  .gallery-pager { display: flex; justify-content: center; margin: 2.25rem 0 1rem; }
-  .gallery-pager ol { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
-  .gallery-pager li { display: inline-flex; }
-  .gallery-pager a, .gallery-pager li > span {
-    display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem;
-    min-width: 2.75rem; min-height: 2.75rem; padding: 0 0.75rem;
-    border: 1px solid var(--border); border-radius: 4px; background: var(--surface);
-    color: var(--fg); font-size: 0.9rem; line-height: 1; text-decoration: none;
-  }
-  .gallery-pager a:hover { background: var(--surface-3); border-color: var(--muted-soft); }
-  .gallery-pager a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .gallery-pager .is-current { background: var(--fg); border-color: var(--fg); color: var(--inverse-fg); font-weight: 600; }
-  .gallery-pager .is-disabled { color: var(--muted); background: var(--surface-2); border-color: var(--border-subtle); }
-  .gallery-pager__gap > span { border-color: transparent; background: transparent; color: var(--muted); min-width: 1.5rem; padding: 0; }
-
   .gallery-note { max-width: 44rem; margin: 2rem 0 0; color: var(--muted); font-size: 0.85rem; line-height: 1.6; }
 
   @media (max-width: 640px) {
     .gallery-head { flex-direction: column; gap: 0; }
-    .gallery-pager__label { display: none; }
   }
 </style>

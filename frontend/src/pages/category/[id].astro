@@ -36,6 +36,7 @@ const { items, page: p, totalPages, total } = paginate(shown, decade === undefin
       {decade === undefined ? `${total} buku dalam kategori ini.` : `${total} dari ${all.length} buku dalam kategori ini, terbit ${decadeLabel(decade)}.`}
     </p>
 
+    <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={decade === undefined ? undefined : (target) => decadeHref(base, decade, target)} position="top" />
     {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} />}
 
     <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={decade === undefined ? undefined : (target) => decadeHref(base, decade, target)} />

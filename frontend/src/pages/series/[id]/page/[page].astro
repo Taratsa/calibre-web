@@ -28,6 +28,7 @@ if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
   <h1>{series.name}</h1>
   <p>{total} buku dalam seri ini.</p>
 
+  <Pagination page={p} totalPages={totalPages} baseUrl={`/series/${series.id}`} position="top" />
   <BookGrid books={items} />
   <Pagination page={p} totalPages={totalPages} baseUrl={`/series/${series.id}`} />
 </BaseLayout>

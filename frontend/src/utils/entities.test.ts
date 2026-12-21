@@ -1,7 +1,6 @@
 import {
   filterNames,
   foldName,
-  pageWindow,
   resolveSort,
   sortNames,
   sortsFor,
@@ -52,14 +51,6 @@ describe("entity name sorting", () => {
     expect(resolveSort("tokoh", "tahun")).toBe("sebutan");
     expect(resolveSort("tokoh", "nama")).toBe("nama");
     expect(resolveSort("tahun", null)).toBe("tahun");
-  });
-});
-
-describe("page window", () => {
-  test("keeps the ends and the neighbours, with gaps marked", () => {
-    expect(pageWindow(1, 3)).toEqual([1, 2, 3]);
-    expect(pageWindow(10, 20)).toEqual([1, "…", 9, 10, 11, "…", 20]);
-    expect(pageWindow(2, 20)).toEqual([1, 2, 3, "…", 20]);
   });
 });
 

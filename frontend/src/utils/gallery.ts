@@ -166,16 +166,6 @@ export function thumbSize(photo: Pick<Photo, 'width' | 'height'>): { width: numb
 export const photoPath = (id: number): string => `/galeri/${id}/`;
 export const photoImagePath = (id: number, size?: 'sm'): string => `/galeri/${id}/image${size ? `?size=${size}` : ''}`;
 
-/** Page numbers to link: the first, the last and one either side of the current page, with '…' for each gap. */
-export function pageWindow(page: number, totalPages: number): (number | '…')[] {
-  const pages: (number | '…')[] = [];
-  for (let i = 1; i <= totalPages; i++) {
-    if (i === 1 || i === totalPages || Math.abs(i - page) <= 1) pages.push(i);
-    else if (pages[pages.length - 1] !== '…') pages.push('…');
-  }
-  return pages;
-}
-
 async function getJson<T>(path: string, parse: (raw: unknown) => T | null, timeoutMs: number): Promise<Fetched<T>> {
   try {
     const response = await fetch(new URL(path, backendUrl()), {

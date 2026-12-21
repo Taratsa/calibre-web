@@ -38,6 +38,7 @@ const decadeBase = baseUrl;
   <DecadeLayout counts={counts} base={decadeBase}>
     <p>{total} buku oleh pengarang ini.</p>
 
+    <Pagination page={page} totalPages={totalPages} baseUrl={baseUrl} position="top" />
     <BookGrid books={items} />
 
     <Pagination page={page} totalPages={totalPages} baseUrl={baseUrl} />

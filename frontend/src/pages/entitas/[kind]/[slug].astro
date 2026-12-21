@@ -1,7 +1,7 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
-import EntityPager from '~/components/EntityPager.astro';
+import Pagination from '~/components/Pagination.astro';
 import { getAllBooks, getEntityPage, getEntityRelated } from '~/data';
 import { ENTITY_KIND_LABELS, entityHref, kindCategory, kindPath, textSearchHref } from '~/utils/entities';
 import { reliablePubdate } from '~/utils/pubdate';
@@ -107,13 +107,14 @@ const otherRelated = related.filter(([cat]) => cat !== category);
   {books.length > 0 && (
     <p class="entity-note" role="status">Menampilkan {number.format(firstShown)}–{number.format(lastShown)} dari {number.format(entry.books.length)} buku, yang paling sering menyebutnya lebih dulu.</p>
   )}
+  <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label="Halaman buku" position="top" />
   {books.length === 0 ? (
     <p>Buku untuk nama ini tidak ada di katalog saat ini.</p>
   ) : (
     <BookGrid books={books} level={3} />
   )}
 
-  <EntityPager page={page} totalPages={totalPages} href={hrefFor} label="Halaman buku" />
+  <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label="Halaman buku" />
 </BaseLayout>
 
 <style>

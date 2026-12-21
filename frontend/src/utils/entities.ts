@@ -113,16 +113,6 @@ export function sortNames<T extends NameRow>(rows: T[], sort: NameSort): T[] {
   return [...rows].sort(compare[sort]);
 }
 
-/** Page numbers to show: first, last and one either side of the current page, with `…` for the gaps. */
-export function pageWindow(page: number, total: number): Array<number | '…'> {
-  const shown: Array<number | '…'> = [];
-  for (let n = 1; n <= total; n++) {
-    if (n === 1 || n === total || Math.abs(n - page) <= 1) shown.push(n);
-    else if (shown[shown.length - 1] !== '…') shown.push('…');
-  }
-  return shown;
-}
-
 /** A full-text search link for a name: the exact phrase when it has several words, the bare word otherwise. */
 export function textSearchHref(name: string): string {
   const phrase = name.trim().includes(' ') ? `"${name.trim().replaceAll('"', '')}"` : name.trim();
