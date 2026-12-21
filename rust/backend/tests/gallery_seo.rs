@@ -76,7 +76,23 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
                (1, 'Buku Satu', '1965-03-01 00:00:00+00:00', '2026-11-23 10:00:00+00:00'),
                (2, 'Buku Dua', '2026-11-20 00:00:00+00:00', '2026-11-23 10:00:00+00:00'),
                (3, 'Buku Tiga', '1989-12-31 00:00:00+00:00', '2026-11-23 10:00:00+00:00'),
-               (4, 'Buku Empat', NULL, NULL);",
+               (4, 'Buku Empat', NULL, NULL);
+             CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER, author INTEGER);
+             CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER, tag INTEGER);
+             CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INTEGER, series INTEGER);
+             CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);
+             INSERT INTO authors VALUES (1, 'Pramoedya Ananta Toer');
+             INSERT INTO books_authors_link (book, author) VALUES (1, 1);
+             INSERT INTO tags VALUES (1, 'Sejarah');
+             INSERT INTO books_tags_link (book, tag) VALUES (3, 1);
+             INSERT INTO series VALUES (1, 'Seri Biru');
+             INSERT INTO books_series_link (book, series) VALUES (4, 1);
+             INSERT INTO publishers VALUES (1, 'Lentera Dipantara');
+             INSERT INTO books_publishers_link (book, publisher) VALUES (2, 1);",
         )
         .unwrap();
 
@@ -102,6 +118,13 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
             )
             .unwrap();
     }
+    // Photo 6 (book 2) carries an EPUB caption.
+    store
+        .execute(
+            "UPDATE photos SET alt = 'Peta Jakarta tahun 1930' WHERE id = 6",
+            [],
+        )
+        .unwrap();
     drop(store);
 
     let mut state = Arc::new(AppState::new(app_db.clone(), 1));
@@ -198,6 +221,41 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
         total_of("/api/gallery?per_book=1&decade=1960".into()).await,
         (1, vec![1])
     );
+    // `?q=` keeps photographs whose book (title, author, tag, series, publisher) or caption contains EVERY word,
+    // case-insensitively; quotes are ignored and a blank query filters nothing.
+    for (q, want_total) in [
+        ("satu", 5),                // title of book 1
+        ("PRAMOEDYA", 5),           // author of book 1, any case
+        ("sejarah", 1),             // tag of book 3
+        ("lentera", 3),             // publisher of book 2
+        ("seri%20biru", 1),         // series of book 4, two words
+        ("peta%20jakarta", 1),      // caption of photo 6 only
+        ("pramoedya%20sejarah", 0), // words from two different books
+        ("zzzxqj", 0),
+        ("%22satu%22", 5), // quotes are stripped
+        ("", 10),
+        ("%20%20", 10),
+    ] {
+        assert_eq!(
+            total_of(format!("/api/gallery?q={q}")).await.0,
+            want_total,
+            "q={q:?}"
+        );
+    }
+    // It combines with one-per-book and a decade.
+    assert_eq!(
+        total_of("/api/gallery?q=satu&per_book=1".into()).await,
+        (1, vec![1])
+    );
+    assert_eq!(
+        total_of("/api/gallery?q=buku&decade=1960".into()).await.0,
+        5
+    );
+    assert_eq!(
+        total_of("/api/gallery?q=buku&decade=1980".into()).await.0,
+        1
+    );
+
     // A decade combines with a book and still pages.
     assert_eq!(
         total_of("/api/gallery?decade=1960&book=2".into()).await.0,
