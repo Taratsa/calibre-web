@@ -82,6 +82,7 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
     {filtered && <a class="kind-tools__reset" href={`/entitas/${kind}/`}>Atur ulang</a>}
   </form>
 
+  <div class="kind-list">
   <p class="kind-status" id="kind-status" role="status">
     {rows.length === 0
       ? <>Tidak ada nama yang memuat "<strong>{q}</strong>".</>
@@ -118,6 +119,7 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
   )}
 
   <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label={`Halaman ${label.toLowerCase()}`} />
+  </div>
 </BaseLayout>
 
 <style>
@@ -135,6 +137,8 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
   .kind-tools button { min-height: 44px; padding: 0.5rem 1.2rem; border: 0; border-radius: 4px; background: var(--fg); color: var(--inverse-fg); font: inherit; font-size: 0.9rem; cursor: pointer; }
   .kind-tools button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .kind-tools__reset { display: inline-flex; align-items: center; min-height: 44px; padding: 0 0.4rem; font-size: 0.85rem; color: var(--muted-strong); }
+  /* Same measure as .kind-note: a name and its two counts stay in one glance instead of 1,300 px apart. */
+  .kind-list { max-width: 46rem; }
   .kind-status { margin: 0 0 0.75rem; font-size: 0.85rem; color: var(--muted-strong); }
   .kind-empty { max-width: 46rem; font-size: 0.9rem; color: var(--muted-strong); }
   .kind-table-wrap { overflow-x: auto; }
