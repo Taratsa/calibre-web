@@ -1,7 +1,9 @@
 //! Minimal HTTP front for the RF-DETR photo detector. CPU only.
 //!
 //! Usage:
-//!   rfdetr_server --model <rfdetr-medium.onnx> --bind <tailscale-ip>:<port>
+//!   rfdetr_server --model <rfdetr-medium.onnx> --bind <tailscale-ip>:<port> [--threads N]
+//!
+//! `--threads` sets ONNX Runtime intra-op threads; default is half the available cores.
 //!
 //! `ORT_DYLIB_PATH` must point at libonnxruntime.so (the `ort` crate loads it at run time).
 //!
@@ -23,14 +25,27 @@ use std::thread;
 const MAX_BODY: usize = 64 * 1024 * 1024;
 const MAX_CONNS: usize = 4;
 
-fn parse_args() -> Result<(String, SocketAddr)> {
+struct Config {
+    model: String,
+    bind: SocketAddr,
+    threads: usize,
+}
+
+/// Default: half the available cores (at least 1).
+fn default_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(1).max(1)
+}
+
+fn parse_args() -> Result<Config> {
     let mut model = None;
     let mut bind = None;
+    let mut threads = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--model" => model = args.next(),
             "--bind" => bind = args.next(),
+            "--threads" => threads = Some(args.next().context("--threads needs a number")?.parse::<usize>()?),
             other => bail!("unknown argument {other}"),
         }
     }
@@ -40,7 +55,11 @@ fn parse_args() -> Result<(String, SocketAddr)> {
         std::net::IpAddr::V4(ip) if is_tailscale(ip) => {}
         ip => bail!("refusing to bind {ip}: only Tailscale addresses (100.64.0.0/10) are allowed"),
     }
-    Ok((model, bind))
+    let threads = threads.unwrap_or_else(default_threads);
+    if threads == 0 {
+        bail!("--threads must be at least 1");
+    }
+    Ok(Config { model, bind, threads })
 }
 
 fn is_tailscale(ip: Ipv4Addr) -> bool {
@@ -151,9 +170,10 @@ fn handle(stream: &mut TcpStream, det: &Arc<Mutex<Detector>>) {
 }
 
 fn main() -> Result<()> {
-    let (model, bind) = parse_args()?;
-    let det = Detector::new_cpu(&model)?;
-    eprintln!("rfdetr_server: model loaded on {:?}", det.provider());
+    let Config { model, bind, threads } = parse_args()?;
+    let env = ort::init().build()?;
+    let det = Detector::with_environment(&env, &model, threads)?;
+    eprintln!("rfdetr_server: model loaded on {:?} with {threads} intra-op threads", det.provider());
     let det = Arc::new(Mutex::new(det));
     let listener = TcpListener::bind(bind)?;
     eprintln!("rfdetr_server: listening on http://{bind}");
