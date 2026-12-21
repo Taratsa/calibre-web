@@ -320,42 +320,28 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         })
     }
 
-    /// Commit the crops of one unit and move the file counter, in one transaction.
+    /// Commit the crops of one unit and move the file counter, in one transaction. `false` means another scan got there
+    /// first (see [`advance`]): nothing was written and this scan leaves the file to it.
     fn commit(
         &mut self,
         conn: &mut rusqlite::Connection,
         file: &Source,
         unit: i64,
         crops: &[Crop],
-    ) -> Result<()> {
-        let format = file.kind.name();
-        let tx = conn.transaction()?;
-        for crop in crops {
-            tx.execute(
-                "INSERT INTO photos (book, format, page, width, height, score, alt, image)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    file.id,
-                    format,
-                    unit,
-                    crop.width,
-                    crop.height,
-                    crop.score,
-                    crop.alt,
-                    crop.image
-                ],
-            )?;
+    ) -> Result<bool> {
+        if !advance(conn, file.id, file.kind.name(), unit, crops)? {
+            tracing::warn!(
+                "[galeri] book {} {} unit {unit} was already committed by another scan; leaving the file to it",
+                file.id,
+                file.kind.name()
+            );
+            return Ok(false);
         }
-        tx.execute(
-            "UPDATE scans SET done = ?3 WHERE book = ?1 AND format = ?2",
-            params![file.id, format, unit],
-        )?;
-        tx.commit()?;
         self.photos += crops.len();
         self.pages += 1;
         self.file.units += 1;
         self.file.photos += crops.len() as u64;
-        Ok(())
+        Ok(true)
     }
 
     fn report(&self, file: &Source, unit: i64, pages: i64, index: usize, total: usize, done: i64) {
@@ -437,7 +423,9 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             let started = std::time::Instant::now();
             let crops = crops_of(&image, boxes)?;
             self.file.encode += started.elapsed();
-            self.commit(conn, file, unit, &crops)?;
+            if !self.commit(conn, file, unit, &crops)? {
+                return Ok(done);
+            }
             done = unit;
         }
     }
@@ -470,7 +458,9 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             let crops = self
                 .epub_crops(archive, image)
                 .with_context(|| format!("image {unit} ({})", image.member))?;
-            self.commit(conn, file, unit, &crops)?;
+            if !self.commit(conn, file, unit, &crops)? {
+                break;
+            }
             done = unit;
         }
         Ok(done)
@@ -629,6 +619,46 @@ fn fit_within(rgb: RgbImage, edge: u32) -> RgbImage {
     let width = ((f64::from(rgb.width()) * scale).round() as u32).max(1);
     let height = ((f64::from(rgb.height()) * scale).round() as u32).max(1);
     image::imageops::resize(&rgb, width, height, image::imageops::FilterType::Lanczos3)
+}
+
+/// Claim unit `unit` of a file and store its crops, atomically. The counter moves first and only from `unit - 1`, so of
+/// two scans that both read `done = 13` and both detected page 14, exactly one passes: the other's UPDATE matches no
+/// row once the first has committed (SQLite serialises the writers; the open connection waits up to its busy timeout),
+/// so it inserts nothing. Before this the photos were inserted first and the counter set unconditionally, and two scans
+/// running at once stored a page twice. Returns whether this call stored the unit.
+fn advance(
+    conn: &mut rusqlite::Connection,
+    book: i64,
+    format: &str,
+    unit: i64,
+    crops: &[Crop],
+) -> Result<bool> {
+    let tx = conn.transaction()?;
+    let claimed = tx.execute(
+        "UPDATE scans SET done = ?3 WHERE book = ?1 AND format = ?2 AND done = ?3 - 1",
+        params![book, format, unit],
+    )?;
+    if claimed == 0 {
+        return Ok(false);
+    }
+    for crop in crops {
+        tx.execute(
+            "INSERT INTO photos (book, format, page, width, height, score, alt, image)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                book,
+                format,
+                unit,
+                crop.width,
+                crop.height,
+                crop.score,
+                crop.alt,
+                crop.image
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 struct Crop {
@@ -875,6 +905,98 @@ fn read_ppm(input: &mut impl BufRead) -> Result<RgbImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn crop(width: u32, image: &[u8]) -> Crop {
+        Crop {
+            width,
+            height: 10,
+            score: Some(0.9),
+            alt: String::new(),
+            image: image.to_vec(),
+        }
+    }
+
+    #[test]
+    fn two_scans_cannot_store_the_same_page_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app.db");
+        let mut first = crate::gallery::open(&app).unwrap();
+        let mut second = crate::gallery::open(&app).unwrap();
+        first
+            .execute(
+                "INSERT INTO scans (book, format, source, done, pages) VALUES (7, 'pdf', 's', 13, 20)",
+                [],
+            )
+            .unwrap();
+        // Both scanners read done = 13 and both detected page 14; the second to commit must lose.
+        assert!(advance(&mut first, 7, "pdf", 14, &[crop(100, b"a")]).unwrap());
+        assert!(
+            !advance(
+                &mut second,
+                7,
+                "pdf",
+                14,
+                &[crop(100, b"a"), crop(200, b"b")]
+            )
+            .unwrap()
+        );
+        let (rows, done): (i64, i64) = first
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM photos WHERE book = 7), (SELECT done FROM scans WHERE book = 7)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (rows, done),
+            (1, 14),
+            "the loser stored nothing and the counter moved once"
+        );
+        // The next page is still open to either scanner, and a page already passed is refused.
+        assert!(advance(&mut second, 7, "pdf", 15, &[]).unwrap());
+        assert!(!advance(&mut first, 7, "pdf", 14, &[crop(100, b"a")]).unwrap());
+        // A skipped page (done 15, page 17) is not accepted either: units are committed strictly in order.
+        assert!(!advance(&mut first, 7, "pdf", 17, &[]).unwrap());
+    }
+
+    #[test]
+    fn scans_running_on_different_threads_store_every_page_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app.db");
+        crate::gallery::open(&app)
+            .unwrap()
+            .execute(
+                "INSERT INTO scans (book, format, source, done, pages) VALUES (9, 'pdf', 's', 0, 60)",
+                [],
+            )
+            .unwrap();
+        let workers: Vec<_> = (0..4)
+            .map(|id| {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let mut conn = crate::gallery::open(&app).unwrap();
+                    let mut won = 0;
+                    // Every worker walks all 60 pages, as two scans of one book would.
+                    for unit in 1..=60 {
+                        if advance(&mut conn, 9, "pdf", unit, &[crop(id, &[id as u8])]).unwrap() {
+                            won += 1;
+                        }
+                    }
+                    won
+                })
+            })
+            .collect();
+        let won: i64 = workers.into_iter().map(|w| w.join().unwrap()).sum();
+        let conn = crate::gallery::open(&app).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0))
+            .unwrap();
+        let pages: i64 = conn
+            .query_row("SELECT COUNT(DISTINCT page) FROM photos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(won, 60, "each page has exactly one winner");
+        assert_eq!((rows, pages), (60, 60), "one row per page, none doubled");
+    }
 
     #[test]
     fn crops_are_encoded_as_lossy_webp_of_the_crop_size() {

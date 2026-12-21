@@ -1670,8 +1670,13 @@ Two live search systems (plus the legacy advanced-search form):
   oldest page holds the window shut. With a window of `engines + 1` (3) the remote server's 8-25 s page left the local
   engine idle after two quick pages: 0.09 pages/s with both engines up, against 0.45 for the local alone. `Pool::window()`
   is `4 x engines + 2` now (10 pages, ~13 MB each as RGB); the same scan then ran 0.7-1.9 pages/s. A second scan started by
-  hand (`docker exec ... gallery-scan`) beside the queue job halves both and writes duplicate photos: check
-  `docker top` for a running `gallery-scan` before starting one.
+  hand (`docker exec ... gallery-scan`) beside the queue job halves both and, until `advance()` (2026-12-21), wrote
+  duplicate photos (5 rows, found at ids 11706-11716 and deleted): the old commit inserted the crops first and set `done`
+  unconditionally. `gallery_scan::advance` now claims the unit with `UPDATE scans SET done = ?unit WHERE done = ?unit - 1`
+  in the same transaction as the INSERTs, so of two scanners on one page exactly one stores it and the other stops that
+  file (logged); tests `two_scans_cannot_store_the_same_page_twice` and
+  `scans_running_on_different_threads_store_every_page_exactly_once`. Still check `docker top` for a second `gallery-scan`:
+  it is now harmless to the data but halves the speed.
 - **Shared inference and cost (2026-12-21)**: `gallery_engines.rs` runs the in-process model and every remote server in
   `PHOTO_URL` (comma separated) as one pool on a shared page queue (`PHOTO_LOCAL=1` adds the local model; production has
   both). Measured on book 704, 40 pages with the production setup: 0.47 pages/s against 0.21-0.23 on the remote alone;
