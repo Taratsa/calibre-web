@@ -1728,6 +1728,21 @@ Two live search systems (plus the legacy advanced-search form):
   not a decade. Filtered views are `noindex,follow` with a canonical to themselves, are not in the sitemap and are not
   shown on a single book's gallery. The same SQL rule lives in `gallery.rs` `reliable_year!`; keep it with `pubdate.ts`.
   Reference: https://huggingface.co/spaces/davanstrien/press-cuttings (its "Filter by decade" aside).
+- **Galeri on Beranda (2026-12-21)**: `pages/index.astro` shows 12 photographs in one sideways-scrolling row
+  (`components/HomeGallery.astro`) between "Daftar Terbaru" and the entity ranking, with "Lihat galeri →". They come from
+  `GET /api/gallery?per_book=1`: ONE photograph per book (its highest-scoring detection; a whole EPUB image has a NULL
+  score and loses to any detected photo), newest book first, so the strip shows different books, where the normal list is
+  ordered by book and page and page 1 can be one book. The fetch has a 2.5 s timeout and a failure only hides the section.
+  The newest books are mostly EPUB articles, so many cards are charts and figures rather than photographs. Test:
+  `rust/backend/tests/gallery_seo.rs` (`per_book`). The Rust side was tested with `scripts/fast-rust.sh test --test gallery_seo`.
+- **Do not run two photo scans at once (found 2026-12-21)**: `gallery::scan` has no lock. The dashboard's "Photo Gallery
+  Scan" (a queue task inside the server) and `taratsa_backend gallery-scan` from `docker exec` were both running, on the
+  same book (two `pdftoppm` processes on book 717, one from page 1 and one from page 198), with one shared `scans`
+  checkpoint. Four duplicate photo rows in books 704 and 708 had just been removed by someone (record in
+  `/tmp/dup-photos-removed.tsv`); that the overlap caused them is INFERRED, not shown. After any run:
+  `select count(*) from (select 1 from photos group by book,format,page,width,height,score,length(image) having count(*)>1)`
+  must be 0. A restart or recreate of the backend kills BOTH kinds; the CLI one is resumed by hand, the queue task is not
+  re-run (see "Job queue").
 - **Gallery SEO**: every public photo page is indexable and included in the image sitemaps regardless of dimensions,
   aspect ratio or detector confidence. Guest visibility rules still apply.
   - **Sitemaps**: `/sitemap.xml` becomes an index that lists the catalogue's `/sitemaps/<n>.xml` plus
