@@ -8,6 +8,7 @@ import {
   parsePhoto,
   parseSitemapPage,
   photoAlt,
+  photoCreators,
   photoDescription,
 } from './gallery';
 import { galleryChunkCount, galleryChunkPath, renderGallerySitemap } from './gallery-sitemap';
@@ -179,5 +180,36 @@ describe('photoAlt', () => {
   test('keeps a long unbroken string within the cap', () => {
     const own = photoAlt({ ...epub, alt: 'x'.repeat(500) }).split(' (')[0];
     expect(own.length).toBe(201);
+  });
+});
+
+describe('photoCreators', () => {
+  const site = 'https://pustaka.taratsa.id';
+  const publisher = { id: 572, name: 'Lembaga Informasi Perburuhan Sedane (LIPS)' };
+
+  test('real authors are the creators, each linked to their page', () => {
+    expect(photoCreators([{ id: 4, name: 'Soekarno' }, { id: 9, name: 'Hatta| Mohammad' }], publisher, site)).toEqual([
+      { '@type': 'Person', name: 'Soekarno', url: `${site}/author/4/` },
+      { '@type': 'Person', name: 'Hatta, Mohammad', url: `${site}/author/9/` },
+    ]);
+  });
+
+  test('placeholder authors give way to the publisher, as on the book cards', () => {
+    expect(photoCreators([{ id: 1, name: 'Tidak diketahui' }], publisher, site)).toEqual([
+      { '@type': 'Organization', name: publisher.name, url: `${site}/publisher/572/` },
+    ]);
+    expect(photoCreators([{ id: 1, name: 'Unknown' }], publisher, site)?.[0]['@type']).toBe('Organization');
+  });
+
+  test('a name with no letters names nobody', () => {
+    expect(photoCreators([{ id: 1, name: '1667-1745.' }, { id: 2, name: 'Swift' }], null, site)).toEqual([
+      { '@type': 'Person', name: 'Swift', url: `${site}/author/2/` },
+    ]);
+  });
+
+  test('entities are decoded once; nothing real to name returns null, so no creator is claimed', () => {
+    expect(photoCreators([{ id: 3, name: 'Pramoedya &amp; Co' }], null, site)?.[0].name).toBe('Pramoedya & Co');
+    expect(photoCreators([{ id: 1, name: 'Anonim' }], { id: 2, name: '[s.n.]' }, site)).toBeNull();
+    expect(photoCreators([], null, site)).toBeNull();
   });
 });

@@ -2,6 +2,9 @@
 // (rust/backend/src/gallery.rs). GET /api/gallery?page=N (24 per page, newest book first) -> { total, items },
 // GET /api/gallery/<id> -> Photo, GET /api/gallery/<id>/image[?size=sm] -> the image as WebP. A 404 means a missing photo or a disabled gallery.
 
+import { decodeHTML } from 'entities';
+import { isUnknownAuthor, isUnknownPublisher } from './authors';
+
 export const GALLERY_PAGE_SIZE = 24;
 /** Longest side of the grid thumbnail the backend serves for `?size=sm`. */
 export const THUMB_EDGE = 480;
@@ -87,6 +90,33 @@ export function photoAlt(photo: Pick<Photo, 'format' | 'page' | 'title' | 'alt'>
   return photo.format === 'epub'
     ? `Gambar ke-${photo.page} dari buku ${title}`
     : `Foto dari halaman ${photo.page} buku ${title}`;
+}
+
+/** schema.org `creator` of a photo: the book's authors, or its publisher when no real author is recorded. */
+export type PhotoCreator = { '@type': 'Person' | 'Organization'; name: string; url?: string };
+
+/**
+ * Who the structured data credits as creator. The picture's own maker is not recorded, so by decision (2026-12-21) the
+ * book's authors stand in for it, and the publisher when every author is a placeholder ("Tidak diketahui", "Unknown").
+ * Returns null when there is nothing real to name, so no `creator` is claimed. Names are decoded once (the catalogue
+ * stores HTML entities) and the JSON-LD writer escapes them.
+ */
+export function photoCreators(
+  authors: { id: number; name: string }[],
+  publisher: { id: number; name: string } | null,
+  site: string,
+): PhotoCreator[] | null {
+  const real = authors
+    // Calibre stores a comma inside a name as `|`.
+    .map((author) => ({ id: author.id, name: decodeHTML(author.name).replace(/\s*\|\s*/g, ', ').replace(/\s+/g, ' ').trim() }))
+    // A name with no letter ("1667-1745.", a life-dates fragment some records carry as an author) names nobody.
+    .filter((author) => /\p{L}/u.test(author.name) && !isUnknownAuthor(author.name) && !/^(anonim|dkk\.?)$/i.test(author.name));
+  if (real.length > 0) {
+    return real.map((author) => ({ '@type': 'Person', name: author.name, url: `${site}/author/${author.id}/` }));
+  }
+  const name = publisher ? decodeHTML(publisher.name).replace(/\s+/g, ' ').trim() : '';
+  if (!publisher || !name || isUnknownPublisher(name)) return null;
+  return [{ '@type': 'Organization', name, url: `${site}/publisher/${publisher.id}/` }];
 }
 
 /**

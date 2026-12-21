@@ -12,6 +12,7 @@ import {
   fetchPhoto,
   galleryHref,
   photoAlt,
+  photoCreators,
   photoDescription,
   photoImagePath,
   photoPath,
@@ -46,12 +47,17 @@ let heading = 'Foto tidak tersedia';
 let metaDescription: string | undefined;
 let imageAlt = '';
 let year: string | null = null;
+let creators: ReturnType<typeof photoCreators> = null;
 const isEpub = photo?.format === 'epub';
 if (photo) {
   // A book the seeded catalogue does not know yet (added since the last reseed) is reached by its id, which redirects.
   const known = getAllBooks().find((book) => book.id === photo.book);
-  // The book's author or publisher says nothing about who made the picture, so only when the book came out is shown.
+  // The book's author or publisher says nothing for certain about who made the picture; the page shows them as the
+  // BOOK's authors and says so in the notice below the facts.
   year = known ? reliablePubdate(known)?.slice(0, 4) ?? null : null;
+  // Structured data only: the page itself still names no author (who wrote the book is not who made the picture), but
+  // the maker is not recorded, so the book's authors, or its publisher when they are placeholders, are the creator.
+  creators = known ? photoCreators(known.authors ?? [], known.publisher ?? null, SITE) : null;
   bookHref = known ? `${bookPath(known)}/` : `/book/${photo.book}/`;
   // pdf.js reads `#page=N` as the page to open; an EPUB image has a position in the book, not a page.
   readerHref = isEpub ? `/read/${photo.book}/epub` : `/read/${photo.book}/pdf#page=${photo.page}`;
@@ -73,8 +79,8 @@ if (photo) {
     height: photo.height,
     encodingFormat: 'image/webp',
     creditText: photo.title,
-    // Who made the picture is not recorded, and no per-image licence is known, so neither `creator` nor `license` is
-    // claimed. What the site does say is that rights stay with the creator and publisher (/kebijakan-preservasi/).
+    // No per-image licence is recorded, so `license` is not claimed. `creator` is the book's authors or publisher.
+    ...(creators ? { creator: creators.length === 1 ? creators[0] : creators } : {}),
     copyrightNotice: `Gambar dari buku “${photo.title}”${year ? ` (${year})` : ''}. Hak atas gambar tetap pada penciptanya dan penerbit buku; Pustaka Taratsa hanya mengarsipkannya.`,
     acquireLicensePage: `${SITE}/kebijakan-preservasi/#hak-cipta`,
     isPartOf: {
@@ -130,6 +136,16 @@ if (photo) {
         <dl class="photo-facts">
           <div><dt>Buku</dt><dd><a href={bookHref}>{photo.title}</a></dd></div>
           {year && <div><dt>Terbit</dt><dd>{year}</dd></div>}
+          {creators && (
+            <div>
+              <dt>{creators[0]['@type'] === 'Organization' ? 'Penerbit buku' : 'Penulis buku'}</dt>
+              <dd>
+                {creators.map((creator, index) => (
+                  <>{index > 0 && ', '}<a href={creator.url?.replace(SITE, '')}>{creator.name}</a></>
+                ))}
+              </dd>
+            </div>
+          )}
           <div><dt>{isEpub ? 'Gambar ke' : 'Halaman'}</dt><dd>{numberFormat.format(photo.page)}</dd></div>
           <div><dt>Ukuran</dt><dd>{numberFormat.format(photo.width)} × {numberFormat.format(photo.height)} piksel</dd></div>
           {photo.score !== null && <div><dt>Keyakinan deteksi</dt><dd>{Math.round(photo.score * 100)}%</dd></div>}
@@ -140,6 +156,17 @@ if (photo) {
             : 'Foto dikenali dan dipotong otomatis dari halaman PDF, jadi bisa terpotong atau keliru'}. Hak atas gambar tetap
           pada pencipta dan penerbit aslinya (lihat <a href="/about/">Tentang Kami</a>).
         </p>
+        <aside class="photo-notice" aria-labelledby="photo-notice-title">
+          <h2 id="photo-notice-title">Tentang pencipta dan lisensi</h2>
+          <p>
+            Nama penulis atau penerbit di halaman ini diambil dari data buku, bukan dari gambarnya, jadi belum tentu orang
+            yang membuat atau memotret gambar ini. Gambar bisa saja karya fotografer, ilustrator, atau kantor berita lain.
+            Lisensi gambar ini tidak tercatat dan tidak kami ketahui; jangan menganggapnya berlisensi bebas atau domain
+            publik hanya karena ada di sini. Bila Anda tahu pembuat atau status hak yang sebenarnya, atau ingin gambar ini
+            dicabut, hubungi <a href="mailto:redaksi@taratsa.id">redaksi@taratsa.id</a> atau lihat
+            <a href="/kebijakan-preservasi/#hak-cipta">kebijakan hak cipta</a>.
+          </p>
+        </aside>
       </div>
     </article>
 
@@ -180,6 +207,9 @@ if (photo) {
   .photo-facts dt { color: var(--muted); font-size: 0.9rem; }
   .photo-facts dd { margin: 0; overflow-wrap: anywhere; }
   .photo-note { color: var(--muted); font-size: 0.85rem; line-height: 1.6; }
+  .photo-notice { margin-top: 1rem; padding: 0.85rem 1rem; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-2); }
+  .photo-notice h2 { margin: 0 0 0.35rem; font-size: 0.9rem; }
+  .photo-notice p { margin: 0; color: var(--muted); font-size: 0.85rem; line-height: 1.6; }
   .photo-more { margin-top: 2.5rem; padding-top: 1.75rem; border-top: 1px solid var(--border-subtle); }
   .photo-more h2 { margin: 0 0 0.25rem; font-size: 1.15rem; }
   .photo-more__count { margin: 0 0 1.25rem; color: var(--muted); font-size: 0.9rem; }
