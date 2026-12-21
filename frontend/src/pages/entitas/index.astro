@@ -37,6 +37,7 @@ const sourced = index.books;
   ogImage="https://pustaka.taratsa.id/og/entitas.png"
   ogImageAlt="Entitas di Pustaka Taratsa"
 >
+  <div class="entitas-page">
   <h1>Entitas</h1>
   <p class="entitas-note">
     Nama yang dikenali model dalam seluruh teks {number.format(sourced)} buku yang sudah diproses. Klik nama untuk
@@ -104,10 +105,13 @@ const sourced = index.books;
       ))}
     </>
   )}
+  </div>
 </BaseLayout>
 
 <style>
-  .entitas-note { max-width: 46rem; margin: 0 0 1.25rem; color: var(--muted-strong); font-size: 0.9rem; }
+  /* One centered column: a name and its counts stay in one glance, and the page is not pinned to the left edge. */
+  .entitas-page { max-width: 46rem; margin-inline: auto; }
+  .entitas-note { margin: 0 0 1.25rem; color: var(--muted-strong); font-size: 0.9rem; }
   .entitas-search { margin: 0 0 1rem; max-width: 36rem; }
   .entitas-search label { display: block; margin-bottom: 0.3rem; font-size: 0.85rem; font-weight: 600; }
   .entitas-search__row { display: flex; gap: 0.5rem; align-items: center; }
@@ -118,8 +122,7 @@ const sourced = index.books;
   .entitas-search__reset { display: inline-flex; align-items: center; min-height: 44px; padding: 0 0.4rem; color: var(--muted-strong); font-size: 0.85rem; }
   .entitas-status { margin: 0 0 1rem; color: var(--muted-strong); font-size: 0.9rem; }
   .entitas-empty { max-width: 46rem; color: var(--muted-strong); font-size: 0.9rem; }
-  /* Same measure as .entitas-note: a name and its counts stay in one glance. */
-  .entitas-section { max-width: 46rem; margin-bottom: 2rem; }
+  .entitas-section { margin-bottom: 2rem; }
   .entitas-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 0.25rem; padding-bottom: 0.4rem; border-bottom: 1px solid var(--border-subtle); }
   .entitas-head h2 { margin: 0; font-size: 1.05rem; }
   .entitas-head a { display: inline-flex; align-items: center; min-height: 32px; font-size: 0.85rem; color: var(--muted-strong); }
