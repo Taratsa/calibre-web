@@ -46,6 +46,7 @@ const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOM
         <h2 id="home-populer">Buku Terpopuler</h2>
         <a href="/page/?urut=unduh-banyak">Lihat semua →</a>
       </div>
+      <p class="section-desc">Buku yang paling sering diunduh dari situs ini.</p>
       <div class="popular-scroll" role="region" aria-labelledby="home-populer" tabindex="0">
         <BookGrid books={topPopular} level={3} />
       </div>
@@ -57,6 +58,7 @@ const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOM
       <h2 id="home-terbaru">Daftar Terbaru</h2>
       {totalPages > 1 && <a href="/page/">Telusuri semua {formatCount.format(total)} buku →</a>}
     </div>
+    <p class="section-desc">Buku yang terakhir ditambahkan ke koleksi, dari yang paling baru.</p>
     <div class="popular-scroll" role="region" aria-labelledby="home-terbaru" tabindex="0">
       <BookGrid books={items} level={3} />
     </div>
@@ -68,6 +70,7 @@ const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOM
         <h2 id="home-galeri">Galeri</h2>
         <a href="/galeri/">Lihat galeri →</a>
       </div>
+      <p class="section-desc">Satu foto atau gambar dari tiap buku yang baru ditambahkan, diambil dari halaman PDF dan berkas EPUB. Klik untuk membuka asalnya di buku.</p>
       <HomeGallery photos={galleryPhotos} labelledby="home-galeri" />
     </section>
   )}
@@ -105,6 +108,7 @@ const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOM
     border-bottom: 1px solid var(--border-subtle);
   }
   .section-head h2 { margin: 0; font-size: 1.1rem; }
+  .section-desc { margin: 0.5rem 0 0.9rem; max-width: 46rem; font-size: 0.85rem; color: var(--muted-strong); }
   .section-head a { font-size: 0.85rem; color: var(--muted-strong); text-decoration: none; min-height: 0; }
   .section-head a:hover { text-decoration: underline; color: var(--fg); }
   .popular-scroll { overflow-x: auto; }

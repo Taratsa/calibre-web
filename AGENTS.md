@@ -1072,7 +1072,11 @@ Two live search systems (plus the legacy advanced-search form):
   `entity_attempts.jsonl` exists) the latest-per-book attempt summary from `collection-analytics.json`; the full
   duration/series summary object is still not rendered in a panel.
 
-- **Entity directory (`/entitas/`, 2026-12-08)**: `pages/entitas/index.astro` lists the top 20 of each of the six kinds
+- **Entity directory (`/entitas/`, 2026-12-08; grid 2026-12-22)**: the page is a centered 72rem container whose six kind sections sit in a
+  CSS grid (`repeat(auto-fit, minmax(min(100%, 21rem), 1fr))`: 3 columns at 1365 px, 2 at 820, 1 at 390; measured, no
+  overflow, equal margins); intro text keeps a 46rem measure. Every homepage heading now has a one-line description
+  (`.section-desc` in `pages/index.astro`; the entity columns reuse `ENTITY_KIND_HINTS`): add one to any new section.
+  `pages/entitas/index.astro` lists the top 20 of each of the six kinds
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
   homepage ten), each linking to its name page, with "Semua N →" to the full list. `pages/entitas/[kind]/index.astro` is
   that full list, 100 names a page with `?page=N` (years chronological, the rest by mentions); an unknown kind is a 404.
