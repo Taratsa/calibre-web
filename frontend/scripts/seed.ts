@@ -33,6 +33,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -730,16 +731,33 @@ async function loadBooks(
 
   const index: BookSummary[] = [];
   const slugMap = buildSlugMap(books, authorsByBook);
+  // The cover URL's `?v=` busts the CDN, the thumbnail cache and the OG image cache (its key hashes `cover_url`). Calibre
+  // moves `last_modified` when it edits a book, but a cover file rewritten in place (a regenerated footer) does not, so
+  // a cover file that is more than COVER_REWRITE_GRACE_S newer than `last_modified` counts as rewritten and its mtime is
+  // the version. A cover is normally written within minutes of the row (21.8k of 26.8k are a few seconds to hours
+  // newer), and bumping every one of those would invalidate every cover URL at the CDN for nothing.
+  const COVER_REWRITE_GRACE_S = 86_400;
+  const libraryRoot = dirname(DB_PATH);
   function coverVersion(book: BookRow): number {
+    let version = 0;
     const ts = book.last_modified || book.timestamp;
     if (ts) {
       const d = new Date(String(ts));
-      if (!isNaN(d.getTime())) return Math.floor(d.getTime() / 1000);
+      if (!isNaN(d.getTime())) version = Math.floor(d.getTime() / 1000);
     }
-    return book.id;
+    if (book.has_cover === 1) {
+      try {
+        const coverMtime = Math.floor(statSync(join(libraryRoot, book.path, "cover.jpg")).mtimeMs / 1000);
+        if (coverMtime - version > COVER_REWRITE_GRACE_S) version = coverMtime;
+      } catch {
+        // No cover.jpg on disk: the book falls back to last_modified.
+      }
+    }
+    return version || book.id;
   }
 
   for (const book of books) {
+    const version = coverVersion(book);
     const authors = authorsByBook.get(book.id) || [];
     const tags = tagsByBook.get(book.id) || [];
     const series = seriesByBook.get(book.id) || [];
@@ -772,8 +790,8 @@ async function loadBooks(
       formats: [...new Set(formats.map((f) => f.format))].filter(Boolean),
       // Books without a cover are served a generated title/publisher card by Flask (rust/backend/src/cover_render.rs) from the
       // same URLs, so every book has a /cover_thumb and /cover URL.
-      cover_url: `/cover_thumb/${book.id}?v=${coverVersion(book)}`,
-      cover_og_url: `/cover/${book.id}/og?v=${coverVersion(book)}`,
+      cover_url: `/cover_thumb/${book.id}?v=${version}`,
+      cover_og_url: `/cover/${book.id}/og?v=${version}`,
       // True only for a real cover file; false means Flask serves the generated text card. The sitemap lists images
       // for real covers only (Google advises against indexing generic or text-only images).
       has_cover: book.has_cover === 1,

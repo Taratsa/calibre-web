@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { getAllBooks } from '~/data';
 import { bookByPathSegment } from '~/utils/book-url';
+import { coverVersion } from '~/utils/cover-version';
 import { fetchCoverDataUri, renderBookOgImageCached } from '~/utils/og-image';
 
 // The cover is cheap (Rust answers a cached one in about 5 ms); the 5 s budget below is for rendering the PNG, so the
@@ -35,7 +36,7 @@ export const GET: APIRoute = async ({ params, request }) => {
         'Content-Length': String(image.byteLength),
         'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
         'Cloudflare-CDN-Cache-Control': 'public, max-age=86400',
-        'ETag': `W/\"${book.id}-${book.last_modified || book.timestamp || 'current'}\"`,
+        'ETag': `W/\"${book.id}-${book.last_modified || book.timestamp || 'current'}-${coverVersion(book) ?? ''}\"`,
       },
     });
   } catch (error) {

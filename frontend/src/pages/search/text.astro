@@ -202,7 +202,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
             {results.map(({ hit, book }) => (
                <li class="ft-result">
                 <a class="ft-result__cover" href={`${bookPath(book)}/`} tabindex="-1" aria-hidden="true">
-                  <Cover image={book.cover_url.replace(/\?.*$/, '')} alt="" width={72} height={108} loading="lazy" />
+                  <Cover image={book.cover_url} alt="" width={72} height={108} loading="lazy" />
                 </a>
                 <div class="ft-result__body">
                   <h3 class="ft-result__title"><a href={`${bookPath(book)}/`}>{decodeHTML(book.title.trim())}</a></h3>

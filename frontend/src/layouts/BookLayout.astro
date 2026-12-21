@@ -3,6 +3,7 @@ import type { BookSummary } from '~/data/types';
 import BaseLayout from './BaseLayout.astro';
 import { languageTag, ogLocale } from '~/data';
 import { bookPath } from '~/utils/book-url';
+import { ogImageVersion } from '~/utils/cover-version';
 import { jsonLdText } from '~/utils/jsonld';
 import { reliablePubdate } from '~/utils/pubdate';
 
@@ -14,7 +15,7 @@ export interface Props {
 const { book, description: customDescription } = Astro.props;
 const siteUrl = 'https://pustaka.taratsa.id';
 const bookUrl = `${siteUrl}${bookPath(book)}/`;
-const ogImageUrl = `${siteUrl}/og/book/${book.slug}.png?v=${encodeURIComponent(book.last_modified || book.timestamp || 'current')}`;
+const ogImageUrl = `${siteUrl}/og/book/${book.slug}.png?v=${ogImageVersion(book)}`;
 
 const providedDescription = customDescription?.trim();
 const usefulDescription = providedDescription && (providedDescription.length >= 80 || /[.!?](\s|$)/.test(providedDescription))

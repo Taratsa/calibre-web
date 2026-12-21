@@ -20,17 +20,16 @@ const isCoverPath = image.startsWith('/cover/');
 
 // Strip any existing query string so we can append our own size suffixes cleanly.
 const [basePath, existingQuery = ''] = image.split('?');
-const querySep = existingQuery ? '&' : '';
 
 function withSize(path: string, suffix: string): string {
-  return `${path}${suffix}${existingQuery ? querySep + existingQuery : ''}`;
+  return `${path}${suffix}${existingQuery ? `?${existingQuery}` : ''}`;
 }
 
 // Resolution targets: sm=255h (~165w), md=510h (~340w), lg=1020h (~680w)
 const srcsetSm = withSize(basePath, '/sm');
 const srcsetMd = withSize(basePath, '/md');
 const srcsetLg = withSize(basePath, '/lg');
-const fallbackSrc = withSize(basePath, existingQuery ? '?' + existingQuery : '');
+const fallbackSrc = withSize(basePath, '');
 ---
 
 {isCoverThumbPath ? (

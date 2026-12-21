@@ -174,7 +174,7 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
 <BookLayout book={book} description={cleanComment || undefined}>
   <article class="book-detail">
     <div class="cover">
-      <Cover image={book.cover_url.replace(/\?.*$/, '')} alt={book.title} width={320} height={480} loading="eager" fetchpriority="high" />
+      <Cover image={book.cover_url} alt={book.title} width={320} height={480} loading="eager" fetchpriority="high" />
     </div>
     <div class="body">
       <h1>{book.title}</h1>

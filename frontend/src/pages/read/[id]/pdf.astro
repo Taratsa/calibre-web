@@ -71,7 +71,7 @@ let coverImage: string | null = null;
 try {
   const profile = JSON.parse(readFileSync(join(process.cwd(), 'src', 'data', 'books', `${bookId}.json`), 'utf8'));
   textProfile = profile.text ?? null;
-  if (profile.has_cover && profile.cover_url) coverImage = String(profile.cover_url).replace(/\?.*$/, '');
+  if (profile.has_cover && profile.cover_url) coverImage = String(profile.cover_url);
 } catch {}
 const topWords = (textProfile?.top ?? []).slice(0, 12);
 const entityGroups = [

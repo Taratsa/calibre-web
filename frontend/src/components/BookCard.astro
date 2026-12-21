@@ -22,7 +22,7 @@ const widths = { sm: 120, md: 200, lg: 320 };
 const w = widths[size];
 const authorHtml = bylineHtml(book.authors ?? [], book.publisher ?? null, 60);
 const showAuthors = (book.authors ?? []).length > 0;
-const coverImg = book.cover_url.replace(/\?.*$/, '');
+const coverImg = book.cover_url;
 const coverH = Math.round(w * 1.5);
 const href = `${bookPath(book)}/`;
 ---
