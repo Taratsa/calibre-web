@@ -14,6 +14,8 @@ use std::sync::Arc;
 /// `ROLE_ADMIN` and `ROLE_EDIT` in `cps/constants.py`: the roles `/admin/book/<id>` accepts.
 const ROLE_ADMIN: i64 = 1;
 const ROLE_EDIT: i64 = 1 << 3;
+/// `ROLE_UPLOAD`: may post to `/upload/books`.
+const ROLE_UPLOAD: i64 = 1 << 2;
 
 /// Name of the marker cookie; `login.rs` sets it for staff and the page script reads it.
 pub const MARKER_COOKIE: &str = "pustaka_staff";
@@ -27,18 +29,20 @@ pub fn can_edit(role: i64) -> bool {
 }
 
 async fn whoami(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (edit, admin) = match state.settings().await {
+    let (edit, admin, upload) = match state.settings().await {
         Ok(settings) => match session::identify(&state, &settings, &headers).await {
-            Ok(session::Who::User(access)) => {
-                (can_edit(access.role), access.role & ROLE_ADMIN != 0)
-            }
-            _ => (false, false),
+            Ok(session::Who::User(access)) => (
+                can_edit(access.role),
+                access.role & ROLE_ADMIN != 0,
+                access.role & ROLE_UPLOAD != 0,
+            ),
+            _ => (false, false, false),
         },
-        Err(_) => (false, false),
+        Err(_) => (false, false, false),
     };
     let mut response = (
         StatusCode::OK,
-        format!("{{\"edit\":{edit},\"admin\":{admin}}}"),
+        format!("{{\"edit\":{edit},\"admin\":{admin},\"upload\":{upload}}}"),
     )
         .into_response();
     let out = response.headers_mut();

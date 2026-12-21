@@ -397,7 +397,10 @@ async fn whoami_answers_from_the_session_and_login_sets_a_marker_only_for_staff(
     let f = fixture();
     let anonymous = call(&f, "GET", "/api/whoami", None, None).await;
     assert_eq!(anonymous.status, StatusCode::OK);
-    assert_eq!(anonymous.body, r#"{"edit":false,"admin":false}"#);
+    assert_eq!(
+        anonymous.body,
+        r#"{"edit":false,"admin":false,"upload":false}"#
+    );
     assert_eq!(
         anonymous.headers[header::CACHE_CONTROL],
         "private, no-store"
@@ -405,7 +408,10 @@ async fn whoami_answers_from_the_session_and_login_sets_a_marker_only_for_staff(
 
     // a forged marker proves nothing
     let forged = call(&f, "GET", "/api/whoami", Some("pustaka_staff=1"), None).await;
-    assert_eq!(forged.body, r#"{"edit":false,"admin":false}"#);
+    assert_eq!(
+        forged.body,
+        r#"{"edit":false,"admin":false,"upload":false}"#
+    );
 
     let page = call(&f, "GET", "/login", None, None).await;
     let cookie = page.cookie_pair().unwrap();
@@ -426,7 +432,7 @@ async fn whoami_answers_from_the_session_and_login_sets_a_marker_only_for_staff(
     );
     let session = admin.cookie_pair().unwrap();
     let who = call(&f, "GET", "/api/whoami", Some(&session), None).await;
-    assert_eq!(who.body, r#"{"edit":true,"admin":true}"#);
+    assert_eq!(who.body, r#"{"edit":true,"admin":true,"upload":true}"#);
 
     let hermes = call(&f, "POST", "/login", Some(&cookie), Some(post("hermes"))).await;
     assert!(
@@ -445,7 +451,8 @@ async fn whoami_answers_from_the_session_and_login_sets_a_marker_only_for_staff(
         None,
     )
     .await;
-    assert_eq!(who.body, r#"{"edit":false,"admin":false}"#);
+    // hermes may upload (the bot's webhook) but cannot edit, so the topbar offers it no manager link
+    assert_eq!(who.body, r#"{"edit":false,"admin":false,"upload":true}"#);
 }
 
 #[tokio::test]
