@@ -83,6 +83,9 @@ struct Run<'a, P: Fn(f64, String), C: Fn() -> bool> {
     /// Wall time spent on the pages of this run (rendering and detecting overlap, the database is not counted), the
     /// base of the speed shown.
     busy: std::time::Duration,
+    /// When the loop of the file in hand began, so the speed counts its pages while it is still running (`busy` takes
+    /// the file's time only once it ends, so the first, long book of a run showed no speed at all).
+    loop_started: Option<std::time::Instant>,
     /// Counters of the file in hand, reset per file and written to the attempt log when it ends.
     file: FileCost,
 }
@@ -144,6 +147,7 @@ pub fn scan(
         photos: 0,
         skipped: 0,
         busy: std::time::Duration::ZERO,
+        loop_started: None,
         file: FileCost::default(),
     };
     let total = books.len();
@@ -297,6 +301,7 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         };
         let last = pages.min(done.saturating_add(remaining));
         let loop_started = std::time::Instant::now();
+        self.loop_started = Some(loop_started);
         let reached = if file.kind == Kind::Pdf {
             self.pdf_pages(file, &mut conn, done, last, pages, index, total)
         } else {
@@ -313,6 +318,7 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             )
         };
         self.busy += loop_started.elapsed();
+        self.loop_started = None;
         Ok(if reached? >= pages {
             FileEnd::Done
         } else {
@@ -354,7 +360,10 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             Kind::Pdf => "page",
             Kind::Epub => "image",
         };
-        let rate = speed(self.pages, self.busy)
+        let running = self
+            .loop_started
+            .map_or(std::time::Duration::ZERO, |at| at.elapsed());
+        let rate = speed(self.pages, self.busy + running)
             .map(|rate| format!(", {rate}"))
             .unwrap_or_default();
         let engines = self
