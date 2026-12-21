@@ -1147,6 +1147,19 @@ Two live search systems (plus the legacy advanced-search form):
 - **Covers:** covers, thumbnails and placeholder cards are Rust and share the cache layout. Google Drive libraries and
   kepub-with-metadata answer 501 on purpose.
 - **Errors:** 404/500 carry `no-store, no-cache, must-revalidate` + `Cloudflare-CDN-Cache-Control: no-store`.
+- **The image is compiled with Forge (2026-12-21)**: the `Dockerfile` builder installs https://github.com/0xtlt/forge
+  (`FORGE_VERSION`, v0.2.3, SHA-256 checked by its installer) and runs `forge build --release --locked` instead of
+  `cargo build`; the builder is `rust:1.100.1-trixie` now because the forge binary needs glibc 2.38 (bookworm has 2.36).
+  `~/.forge/store` is a BuildKit cache mount beside the registry and target dir. Measured in identical 4-CPU
+  `rust:1.100.1-trixie` containers, backend only: cold build forge **5m29s** against Cargo **7m13s** (peak RSS 2.19 against
+  1.81 GB), one-line edit **47 s against 2m18s**, `taratsa_backend` **34.5 MB against 43.9 MB**; `cargo test --lib` and
+  `forge test --lib` both 396 passed, 2 ignored. No `forge: warning:` fallback line appeared, so every crate was compiled by
+  Forge. In the image the build took 3m09s and the binary is 43.8 MB (the image build is not a cold store-less build, and
+  the cache mounts persist). Smoke checks on the live container: `/`, `/search/`, `/opds`, `/opds/new`, `/healthz/live`,
+  covers. NOT checked: performance of the Forge-generated code at run time under production load (the vendor reports
+  -21% to -28% run time on its own benchmarks, not measured here), and the Rust test suite beyond `--lib`. Rollback image:
+  `calibre-web:pre-forge-20261221`; or revert the two Dockerfile hunks (the `FROM` line and the `forge build` step).
+  The `rforge`/`FORGE_BIN_NAME` alias is for hosts that also have Foundry; the image has no Foundry.
 - **Checks:** `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
 - **Fast dev loop (decided 2026-12-20)**: while editing, do NOT use `--release` for tests that do not need it: run the
   one test target in the dev profile (`cargo test --test gallery_seo`, `cargo check --lib`). Use `--release` only for the
@@ -1653,6 +1666,12 @@ Two live search systems (plus the legacy advanced-search form):
   page by page (a book resumes at its first unscanned page; a changed PDF size/mtime restarts that book), a failed book
   does not stop the others, and a book or PDF format deleted through the Rust paths is dropped (`gallery::forget`; the
   job also prunes books whose PDF is gone).
+- **The in-flight window must outlast the slowest engine's page (2026-12-21)**: results are committed in page order, so the
+  oldest page holds the window shut. With a window of `engines + 1` (3) the remote server's 8-25 s page left the local
+  engine idle after two quick pages: 0.09 pages/s with both engines up, against 0.45 for the local alone. `Pool::window()`
+  is `4 x engines + 2` now (10 pages, ~13 MB each as RGB); the same scan then ran 0.7-1.9 pages/s. A second scan started by
+  hand (`docker exec ... gallery-scan`) beside the queue job halves both and writes duplicate photos: check
+  `docker top` for a running `gallery-scan` before starting one.
 - **Shared inference and cost (2026-12-21)**: `gallery_engines.rs` runs the in-process model and every remote server in
   `PHOTO_URL` (comma separated) as one pool on a shared page queue (`PHOTO_LOCAL=1` adds the local model; production has
   both). Measured on book 704, 40 pages with the production setup: 0.47 pages/s against 0.21-0.23 on the remote alone;

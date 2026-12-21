@@ -349,9 +349,13 @@ impl Pool {
         &self.kinds
     }
 
-    /// Pages worth keeping in flight: one per engine, plus one rendering ahead so none waits for poppler.
+    /// Pages kept in flight. Results are committed in page order, so the oldest page holds the window shut until it is
+    /// back: with a window of `engines + 1` a remote page that takes 8-25 s left the local engine idle after two quick
+    /// pages (measured 2026-12-21: 0.09 pages/s with both engines up, against 0.45 for the local one alone). The
+    /// window must cover what the fastest engine finishes while the slowest holds one page, so it is generous:
+    /// four per engine plus two, i.e. ten pages (about 13 MB each as RGB) for the local model and one server.
     pub(crate) fn window(&self) -> usize {
-        self.kinds.len() + 1
+        self.kinds.len() * 4 + 2
     }
 
     /// Pages an engine handed back because its server stopped answering, since the pool started.
@@ -632,7 +636,7 @@ mod tests {
         let (slow, _slow_up, slow_served) = fake_detector(Duration::from_millis(120));
         let pool = Pool::start(vec![remote(&fast), remote(&slow)]).unwrap();
         assert_eq!(pool.kinds().len(), 2);
-        assert_eq!(pool.window(), 3);
+        assert_eq!(pool.window(), 10);
         let pending: Vec<_> = (0..20)
             .map(|_| pool.submit(page(), 0.45).unwrap())
             .collect();

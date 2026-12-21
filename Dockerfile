@@ -6,7 +6,9 @@ ARG PYTHON_VERSION=3.15
 ARG MODELS_PYTHON_VERSION=3.12
 
 FROM ghcr.io/linuxserver/unrar:latest AS unrar
-FROM rust:1.100.1-bookworm AS builder
+# Trixie, not bookworm: the forge binary needs glibc 2.38 (bookworm has 2.36) and the runtime stage is trixie anyway, so the
+# backend now links the same libc and ImageMagick it runs against.
+FROM rust:1.100.1-trixie AS builder
 
 ARG BUILD_DATE
 ARG VERSION
@@ -37,10 +39,20 @@ RUN find /app/calibre-web/rust -type f -exec touch {} +
 # ~1 MiB larger. The binary is copied out because a cache mount is not part of the layer. `--locked` still pins every
 # dependency.
 ENV CARGO_INCREMENTAL=1
+# Forge (https://github.com/0xtlt/forge, Apache-2.0/MIT): a Rust codegen backend plus a `forge` CLI that wraps Cargo, with a
+# content-addressed store of compiled crates. The installer checks the release's SHA-256 and `forge setup` its signature.
+# Pinned to the release below; Rust 1.100.1 is one of the backends it ships, matching rust-toolchain.toml. Anything forge
+# cannot compile falls back to LLVM crate by crate, with a `forge: warning:` line.
+ARG FORGE_VERSION=v0.2.3
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version "${FORGE_VERSION}" && \
+    ln -s /root/.forge/bin/forge /usr/local/bin/forge && forge --version
+# The store (~/.forge/store) is a cache mount like the registry and target dir, so an unchanged crate is never compiled
+# twice. `forge build` is `cargo build` with the Forge backend; the flags are Cargo's.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/root/.forge/store,sharing=locked \
     --mount=type=cache,target=/app/calibre-web/rust/backend/target \
-    cargo build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml && \
+    forge build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml && \
     cp /app/calibre-web/rust/backend/target/release/taratsa_backend /usr/local/bin/ && \
     cp /app/calibre-web/rust/backend/target/release/ner_server /usr/local/bin/
 
