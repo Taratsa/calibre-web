@@ -68,6 +68,10 @@ services:
       context: ./frontend
     image: pustaka-astro:local
     container_name: pustaka-astro
+    # The AOT server runs as PID 1 and ignores SIGTERM, so every recreate (rebuildd does one per reseed, ~13 a day while
+    # uploads arrive) waited the full 10 s stop grace period and answered 502 meanwhile. With an init process `docker stop`
+    # takes 0.7 s (measured: 10.5 s, exit 137, without it), leaving only the ~3 s start.
+    init: true
     environment:
       - HOST=0.0.0.0
       - PORT=4321
