@@ -73,6 +73,10 @@ if (photo) {
     height: photo.height,
     encodingFormat: 'image/webp',
     creditText: photo.title,
+    // Who made the picture is not recorded, and no per-image licence is known, so neither `creator` nor `license` is
+    // claimed. What the site does say is that rights stay with the creator and publisher (/kebijakan-preservasi/).
+    copyrightNotice: `Gambar dari buku “${photo.title}”${year ? ` (${year})` : ''}. Hak atas gambar tetap pada penciptanya dan penerbit buku; Pustaka Taratsa hanya mengarsipkannya.`,
+    acquireLicensePage: `${SITE}/kebijakan-preservasi/#hak-cipta`,
     isPartOf: {
       '@type': 'Book',
       name: photo.title,
