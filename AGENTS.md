@@ -1077,6 +1077,10 @@ Two live search systems (plus the legacy advanced-search form):
   CSS grid (`repeat(auto-fit, minmax(min(100%, 21rem), 1fr))`: 3 columns at 1365 px, 2 at 820, 1 at 390; measured, no
   overflow, equal margins); intro text keeps a 46rem measure. Every homepage heading now has a one-line description
   (`.section-desc` in `pages/index.astro`; the entity columns reuse `ENTITY_KIND_HINTS`): add one to any new section.
+  The kind pages (`/entitas/<jenis>/`) and name pages use the same centered 72rem container (2026-12-22): the kind list is a
+  grid of cards ("<name>" over "<N> sebutan · <M> buku", read row by row in the chosen order, 4/2/1 columns at 1365/820/390
+  px; the old 100-row table is gone) and a name page shows "Berkaitan dengan" and "Menurut dekade terbit" side by side as
+  cards above a full-width book grid (6/4/2 columns).
   `pages/entitas/index.astro` lists the top 20 of each of the six kinds
   from `getEntityNames()` (`src/data`, built from `entity-pages.json`, so it covers every name with a page, not only the
   homepage ten), each linking to its name page, with "Semua N →" to the full list. `pages/entitas/[kind]/index.astro` is

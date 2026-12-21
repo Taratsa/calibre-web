@@ -58,6 +58,7 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
   ogImage={`https://pustaka.taratsa.id/og/entitas/${kind}.png`}
   ogImageAlt={`${label} — Entitas di Pustaka Taratsa`}
 >
+  <div class="kind-page">
   <nav class="kind-crumbs" aria-label="Jejak halaman"><a href="/entitas/">Entitas</a> <span aria-hidden="true">›</span> <span aria-current="page">{label}</span></nav>
   <h1>{label}</h1>
   <p class="kind-note">
@@ -96,33 +97,25 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
       Periksa ejaan atau coba satu kata saja. <a href={`/search/text/?q=${encodeURIComponent(q)}`}>Cari "{q}" di dalam teks buku</a>.
     </p>
   ) : (
-    <div class="kind-table-wrap">
-      <table class="kind-table">
-        <thead>
-          <tr>
-            <th scope="col">{kind === 'tahun' ? 'Tahun' : 'Nama'}</th>
-            <th scope="col" class="num">Sebutan</th>
-            <th scope="col" class="num">Buku</th>
-          </tr>
-        </thead>
-        <tbody>
-          {slice.map((row) => (
-            <tr>
-              <th scope="row"><a href={`/entitas/${kind}/${row.slug}/`}>{row.name}</a></th>
-              <td class="num">{number.format(row.mentions)}</td>
-              <td class="num">{number.format(row.books)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <ul class="kind-grid">
+      {slice.map((row) => (
+        <li>
+          <a href={`/entitas/${kind}/${row.slug}/`}>{row.name}</a>
+          <span class="kind-grid__meta">{number.format(row.mentions)} sebutan · {number.format(row.books)} buku</span>
+        </li>
+      ))}
+    </ul>
   )}
 
   <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label={`Halaman ${label.toLowerCase()}`} />
   </div>
+  </div>
 </BaseLayout>
 
 <style>
+  /* A centered page whose names sit in a grid of cards (3 columns on desktop, 2 on tablet, 1 on phone), read row by row in
+     the chosen order; running text keeps a readable measure. */
+  .kind-page { max-width: 72rem; margin-inline: auto; }
   .kind-crumbs { margin: 0; font-size: 0.85rem; color: var(--muted-strong); }
   .kind-crumbs a { display: inline-flex; align-items: center; min-height: 28px; color: var(--muted-strong); }
   .kind-note { max-width: 46rem; margin: 0.5rem 0 1.25rem; font-size: 0.9rem; color: var(--muted-strong); }
@@ -137,16 +130,10 @@ const lastShown = Math.min(page * PER_PAGE, rows.length);
   .kind-tools button { min-height: 44px; padding: 0.5rem 1.2rem; border: 0; border-radius: 4px; background: var(--fg); color: var(--inverse-fg); font: inherit; font-size: 0.9rem; cursor: pointer; }
   .kind-tools button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .kind-tools__reset { display: inline-flex; align-items: center; min-height: 44px; padding: 0 0.4rem; font-size: 0.85rem; color: var(--muted-strong); }
-  /* Same measure as .kind-note: a name and its two counts stay in one glance instead of 1,300 px apart. */
-  .kind-list { max-width: 46rem; }
   .kind-status { margin: 0 0 0.75rem; font-size: 0.85rem; color: var(--muted-strong); }
   .kind-empty { max-width: 46rem; font-size: 0.9rem; color: var(--muted-strong); }
-  .kind-table-wrap { overflow-x: auto; }
-  .kind-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-  .kind-table th,
-  .kind-table td { padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--border-subtle); text-align: left; }
-  .kind-table tbody th { font-weight: 400; overflow-wrap: anywhere; }
-  .kind-table tbody th a { display: inline-flex; align-items: center; min-height: 32px; }
-  .kind-table thead th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-soft); }
-  .kind-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .kind-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0.6rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+  .kind-grid li { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; padding: 0.45rem 0.75rem 0.5rem; border: 1px solid var(--border-subtle); border-radius: 4px; }
+  .kind-grid a { display: inline-flex; align-items: center; min-height: 32px; font-weight: 600; overflow-wrap: anywhere; }
+  .kind-grid__meta { font-size: 0.78rem; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
 </style>
