@@ -1742,9 +1742,11 @@ Two live search systems (plus the legacy advanced-search form):
   ignored. The sidebar is hidden when the entity has one bucket only (nothing to choose). Under 900 px it is one
   scrolling row above the books. Checked on a local build against decade counts recomputed from raw `books.json` in
   Python: category Koran (3,864), publisher YPKP (819) and author Onno Widodo Purbo (10,181) matched, and the filtered
-  totals and pages (47 pages of 30, last 14) were exact. The author cloud hiding was NOT run (the local snapshot has no
-  `author-text.json` profiles). Layout: seen on a local build at 1365 px (screenshot) and measured at 820 and 390 px (one
-  scrolling row above the books, no page overflow); not a screen reader.
+  totals and pages (47 pages of 30, last 14) were exact. LIVE 2026-12-21 (image `pustaka-astro:local` `1a308ca37079`;
+  rollback `pustaka-astro:pre-decades-20261221`): the same 1,394 of 3,864, filtered views `noindex`, and 3 authors with a word
+  cloud (Pramoedya, Soekarno, Tan Malaka) show it on the plain page and not on `?dekade=1960`. Layout: seen on a local build
+  at 1365 px (screenshot) and measured at 820 and 390 px (one scrolling row above the books, no page overflow); not a
+  screen reader.
 - **Gallery decade rail (2026-12-20)**: `/galeri/` shows "Dekade terbit buku" to the left of the grid (sticky under the
   top bar; one scrolling row of chips under 900 px). It filters by `?decade=1960` (the decade a book came out in, the
   catalogue's reliable year as in `reliablePubdate`) or `?decade=none` (no trusted year). The counts come from
