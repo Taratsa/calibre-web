@@ -9,7 +9,7 @@
 use crate::AppState;
 use crate::jobs::{Ctx, Job};
 use axum::Router;
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{ConnectInfo, Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -247,7 +247,7 @@ pub async fn scan_handler(
     State(state): State<Arc<AppState>>,
     request: axum::extract::Request,
 ) -> Response {
-    use crate::analysis_job::{authorize, json_response};
+    use crate::analysis_job::authorize;
     let (parts, body) = request.into_parts();
     let body = axum::body::to_bytes(body, 1024 * 1024)
         .await
@@ -256,6 +256,29 @@ pub async fn scan_handler(
         Ok(admin) => admin,
         Err(response) => return *response,
     };
+    queue_scan(&state, Some(&admin.name)).await
+}
+
+/// `POST /internal/gallery/scan`: the same job for a caller on this machine (`docker exec … curl`), with no session. It
+/// exists so a scan started from the shell is a queue task: it shows on `/tasks` with progress and a cancel button
+/// instead of being an invisible process. Loopback only, like `/internal/fulltext/*` (Caddy reaches the backend from
+/// another container, so a 127.0.0.1 peer proves a local caller).
+pub async fn internal_scan_handler(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(address): ConnectInfo<std::net::SocketAddr>,
+) -> Response {
+    use crate::analysis_job::json_response;
+    if !address.ip().is_loopback() {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({"success": false, "message": "loopback only"}),
+        );
+    }
+    queue_scan(&state, None).await
+}
+
+async fn queue_scan(state: &Arc<AppState>, user: Option<&str>) -> Response {
+    use crate::analysis_job::json_response;
     if state
         .queue()
         .tasks()
@@ -283,7 +306,7 @@ pub async fn scan_handler(
         );
     }
     let task_id = state.queue().add(
-        Some(&admin.name),
+        user,
         GalleryScan {
             app_db: state.app_db.clone(),
             settings,

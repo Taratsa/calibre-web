@@ -1685,6 +1685,13 @@ Two live search systems (plus the legacy advanced-search form):
   (before, one remote timeout ended the whole run). `gallery_stats.rs` logs one line per file to
   `analysis/gallery_attempts.jsonl` and adds a `gallery` object to `corpus.json` (panel "Sumber daya pemindaian foto" on
   `/data`, after the next corpus rebuild); host load of a remote server is not visible and not estimated.
+- **Start it as a queue task so `/tasks` shows it (2026-12-21)**: a `taratsa_backend gallery-scan` started with `docker exec`
+  is an invisible process (not in `/tasks`, no progress, no cancel) and a backend restart kills it without a history row.
+  Use `docker exec calibre-web-automated curl -s -X POST http://127.0.0.1:8084/internal/gallery/scan`: loopback only
+  (`gallery::internal_scan_handler`, 403 from any other address; from outside Caddy it is 404), it queues the same
+  "Photo Gallery Scan" job as the dashboard button and answers `{"task_id"}`, or refuses while one is queued/running.
+  Progress and the cancel button are on `/tasks` (admin login). A restart still marks a running scan "Interrupted by
+  backend restart"; it resumes at the first unscanned page when queued again.
 - Run: dashboard button "Scan PDFs for photographs (Galeri)" (`POST /admin/gallery/scan`, queue job "Photo Gallery Scan"),
   or `taratsa_backend gallery-scan [book id] [page limit]`. The model (`rfdetr-medium.onnx`, 134 MB, SHA-256 pinned in the
   Dockerfile `models` stage) lands in `assets/sentiment_model/`; `PHOTO_MODEL_PATH` overrides it.
