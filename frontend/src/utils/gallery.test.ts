@@ -38,6 +38,11 @@ describe('galleryHref', () => {
     expect(galleryHref(1, undefined, 'none')).toBe('/galeri/?decade=none');
     expect(galleryHref(2, 7, 1980)).toBe('/galeri/?book=7&decade=1980&page=2');
   });
+
+  test('keeps a search query on every page and beside a decade', () => {
+    expect(galleryHref(1, undefined, undefined, 'reformasi')).toBe('/galeri/?q=reformasi');
+    expect(galleryHref(2, undefined, 1960, 'hak asasi')).toBe('/galeri/?decade=1960&q=hak+asasi&page=2');
+  });
 });
 
 describe('parseDecadeParam', () => {

@@ -195,6 +195,8 @@ export function parseDecadeParam(value: string | null): DecadeFilter | undefined
 export interface GalleryQuery {
   /** Only this book's photographs. */
   book?: number;
+  /** Only photographs whose book metadata or EPUB caption contains every word of this query. */
+  q?: string;
   /** Only photographs of books published in this decade. */
   decade?: DecadeFilter;
   /** Leave this photo out (the one the visitor is already looking at). */
@@ -206,6 +208,7 @@ export interface GalleryQuery {
 export const fetchGalleryPage = (page: number, query: GalleryQuery = {}, timeoutMs = 5000): Promise<Fetched<GalleryPage>> => {
   const params = new URLSearchParams({ page: String(page) });
   if (query.book) params.set('book', String(query.book));
+  if (query.q) params.set('q', query.q);
   if (query.decade !== undefined) params.set('decade', String(query.decade));
   if (query.exclude) params.set('exclude', String(query.exclude));
   if (query.perBook) params.set('per_book', '1');
@@ -246,11 +249,12 @@ export function parseDecades(raw: unknown): DecadeCounts | null {
 export const fetchDecades = (timeoutMs = 4000): Promise<Fetched<DecadeCounts>> =>
   getJson('/api/gallery/decades', parseDecades, timeoutMs);
 
-/** The grid's URL for a page of the whole gallery, of one book's photographs, or of one decade's. */
-export function galleryHref(page: number, book?: number, decade?: DecadeFilter): string {
+/** The grid's URL for a page of the whole gallery, one book's photographs, one decade or a gallery search. */
+export function galleryHref(page: number, book?: number, decade?: DecadeFilter, q?: string): string {
   const params = new URLSearchParams();
   if (book) params.set('book', String(book));
   if (decade !== undefined) params.set('decade', String(decade));
+  if (q) params.set('q', q);
   if (page > 1) params.set('page', String(page));
   const query = params.toString();
   return query ? `/galeri/?${query}` : '/galeri/';

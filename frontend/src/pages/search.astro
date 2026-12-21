@@ -2,6 +2,7 @@
 import { decodeHTML } from "entities";
 import BaseLayout from "~/layouts/BaseLayout.astro";
 import BookGrid from "~/components/BookGrid.astro";
+import HomeGallery from "~/components/HomeGallery.astro";
 import { getAllBooks, localeLanguageName } from "~/data";
 import { videos } from "~/data/videos";
 import { formatTimestamp } from "~/data/video-transcripts";
@@ -17,9 +18,11 @@ import {
 import {
   FulltextUnavailable,
   fulltextConfigured,
+  parseQuery,
   searchFulltext,
   type FulltextHit,
 } from "~/utils/fulltext";
+import { fetchGalleryPage, galleryHref, type Photo } from "~/utils/gallery";
 import {
   VideoFulltextUnavailable,
   searchVideoFulltext,
@@ -162,18 +165,28 @@ const languageName = (code: string) =>
   localeLanguageName(code === "ind" ? "id" : code === "eng" ? "en" : code === "msa" ? "ms" : code);
 
 // One search box: every plain query also asks Luxir for the best passages inside the books and for video titles
-// and subtitles, so the catalogue never hides a hit that lives in the text. The two lookups run together; a failure
-// of either only hides (and names) its own block, the catalogue result never depends on them. Advanced criteria
-// narrow the catalogue only, so they skip the text indexes. The full paged lists stay on /search/text/.
+// and subtitles, and asks Galeri for photographs of matching books, so the catalogue never hides a hit that lives
+// in the text or in an image. The lookups run together; a failure of one only hides (and names) its own block, the
+// catalogue result never depends on them. Advanced criteria narrow the catalogue only, so they skip the text indexes.
+// The full paged text/video lists stay on /search/text/.
 const TEXT_HITS_SHOWN = 5;
+const GALLERY_HITS_SHOWN = 12;
 const plainQuery = Boolean(request.q) && !hasAdvancedCriteria(request);
 const wantText = plainQuery && page === 1;
 let textHits: Array<{ hit: FulltextHit; book: BookSummary }> = [];
 let textTotal = 0;
 let videoHits: Array<{ hit: VideoFulltextHit; video: (typeof videos)[number] }> = [];
 let videoTotal = 0;
+let galleryHits: Photo[] = [];
+let galleryTotal = 0;
+let galleryQuery: string | undefined;
 let textDown = false;
 let videoDown = false;
+let galleryDown = false;
+if (wantText && request.q) {
+  const parsed = parseQuery(request.q);
+  if (parsed) galleryQuery = [...parsed.plain, ...parsed.phrases].join(" ").slice(0, 200);
+}
 const textJobs: Promise<void>[] = [];
 if (wantText && fulltextConfigured()) {
   textJobs.push(
@@ -219,6 +232,25 @@ if (wantText && videoFulltextConfigured()) {
     ),
   );
 }
+if (wantText && galleryQuery) {
+  textJobs.push(
+    fetchGalleryPage(1, { q: galleryQuery, perBook: true }, 2500).then(
+      (result) => {
+        if (result.status === "ok") {
+          galleryTotal = result.value.total;
+          galleryHits = result.value.items.slice(0, GALLERY_HITS_SHOWN);
+        } else if (result.status === "unavailable") {
+          console.error("[gallery] gallery unavailable");
+          galleryDown = true;
+        }
+      },
+      (error: unknown) => {
+        console.error(`[gallery] ${error instanceof Error ? error.message : String(error)}`);
+        galleryDown = true;
+      },
+    ),
+  );
+}
 await Promise.all(textJobs);
 const moreTextHref = `/search/text/?q=${encodeURIComponent(request.q ?? "")}`;
 const watchAt = (video: (typeof videos)[number], seconds: number) => {
@@ -231,8 +263,14 @@ const sectionLinks = [
   { id: "hasil-katalog", label: "Katalog", count: matches.length, unit: "buku" },
   { id: "hasil-teks", label: "Teks buku", count: textTotal, unit: "buku" },
   { id: "hasil-video", label: "Video & subtitle", count: videoTotal, unit: "video" },
+  { id: "hasil-galeri", label: "Galeri", count: galleryTotal, unit: "buku" },
 ].filter((section) => section.count > 0);
-const nothingFound = searched && matches.length === 0 && textHits.length === 0 && videoHits.length === 0;
+const nothingFound =
+  searched &&
+  matches.length === 0 &&
+  textHits.length === 0 &&
+  videoHits.length === 0 &&
+  galleryHits.length === 0;
 ---
 
 <BaseLayout title={title} description="Cari buku di Pustaka Taratsa." noindex>
@@ -260,7 +298,7 @@ const nothingFound = searched && matches.length === 0 && textHits.length === 0 &
           <input
             type="search"
             name="q"
-            placeholder="Cari judul, penulis, kategori, isi buku, video…"
+            placeholder="Cari judul, penulis, kategori, isi buku, video, gambar…"
             value={request.q}
             autofocus={!searched}
             autocomplete="off"
@@ -340,8 +378,8 @@ const nothingFound = searched && matches.length === 0 && textHits.length === 0 &
       </div>
       <p class="filters__note">
         Saringan ini hanya berlaku untuk katalog (judul, penulis, kategori); pencarian di dalam
-        teks buku dan video dilewati saat saringan dipakai. Tahun hanya mencakup buku yang tahun
-        terbitnya pasti.
+        teks buku, video, dan gambar dilewati saat saringan dipakai. Tahun hanya mencakup buku yang
+        tahun terbitnya pasti.
       </p>
 
       <details class="advanced" open={advancedOpen}>
@@ -429,6 +467,11 @@ const nothingFound = searched && matches.length === 0 && textHits.length === 0 &
     {videoDown && (
       <p class="search-note" role="status">
         Pencarian video dan subtitel sedang tidak tersedia; hasil lain tetap ditampilkan.
+      </p>
+    )}
+    {galleryDown && (
+      <p class="search-note" role="status">
+        Pencarian galeri sedang tidak tersedia; hasil lain tetap ditampilkan.
       </p>
     )}
 
@@ -651,11 +694,25 @@ const nothingFound = searched && matches.length === 0 && textHits.length === 0 &
       </section>
     )}
 
+    {galleryHits.length > 0 && (
+      <section class="search-passages" id="hasil-galeri" aria-labelledby="search-gallery-title">
+        <h2 id="search-gallery-title" class="search-section-title">
+          Galeri <span class="search-count">{formatCount.format(galleryTotal)} buku bergambar</span>
+        </h2>
+        <HomeGallery photos={galleryHits} labelledby="search-gallery-title" />
+        <p class="search-passages__more">
+          <a href={galleryHref(1, undefined, undefined, galleryQuery)}>
+            Lihat di Galeri{galleryQuery ? ` untuk "${galleryQuery}"` : ""}
+          </a>
+        </p>
+      </section>
+    )}
+
     {nothingFound && (
       <div id="search-empty" class="search-empty">
         <p>
           {request.q && plainQuery
-            ? "Tidak ada buku, teks buku, atau video yang cocok."
+            ? "Tidak ada buku, teks buku, video, atau gambar yang cocok."
             : "Tidak ada buku yang cocok dengan judul, penulis, atau kategorinya."}
         </p>
         <p class="search-empty__suggest">

@@ -356,16 +356,17 @@ Two live search systems (plus the legacy advanced-search form):
   each crawled query twice (302 to `/search/stored`, then the search itself): 1,246 of 1,513 requests in 29 minutes on that
   host, mostly from one cloud network. After it, Flask logged 0 `GET /search*` in 3 minutes. Roll back by deleting the
   `@oldsearch`/`@oldsearchbare` block (backup `Caddyfile.pre-old-search.2026-11-27`). The Cloudflare side was left alone.
-- **One search, three sources (2026-12-20)**: every plain query (no advanced criteria, page 1) on `/search/` shows the
-  catalogue AND, in parallel, Luxir's best 5 book passages (`searchFulltext`) and best 5 video title/subtitle hits
-  (`searchVideoFulltext`), each under its own heading ("Katalog", "Teks buku", "Video & subtitle") with a count, and a
-  "Lihat N ..." link to the full paged list on `/search/text/`. When more than one block has hits a row of jump links
-  with the counts sits above the results. It used to run only when the catalogue had fewer than 5 hits. A failure of
-  either index only shows a note for that block (logged as `[fulltext]` / `[video-fulltext]`); the catalogue never
-  depends on them (6 s timeout each). Advanced criteria and pages 2+ skip Luxir. Helpers (`highlight`, `where`, and
-  the app-side `buildSnippet`) live in `frontend/src/utils/fulltext-snippet.ts`. Checked on a build against the live
-  index: "reformasi" 1,053 books /
-  2,176 books of text / 646 videos, "pembebasan nasional rakyat tertindas" text only, a nonsense word the empty state,
+- **One search, four sources (2026-12-20; Galeri 2026-12-22)**: every plain query (no advanced criteria, page 1) on
+  `/search/` shows the catalogue AND, in parallel, Luxir's best 5 book passages (`searchFulltext`), best 5 video
+  title/subtitle hits (`searchVideoFulltext`) and Galeri's best 12 photographs of matching books
+  (`GET /api/gallery?q=...&per_book=1`, 2.5 s timeout), each under its own heading ("Katalog", "Teks buku", "Video &
+  subtitle", "Galeri") with a count and a link to its full list (`/search/text/` or `/galeri/?q=`). When more than one
+  block has hits a row of jump links with the counts sits above the results. It used to run only when the catalogue had
+  fewer than 5 hits. A failure of one lookup only shows a note for that block (logged as `[fulltext]` /
+  `[video-fulltext]` / `[gallery]`); the catalogue never depends on them. Advanced criteria and pages 2+ skip the
+  Luxir/Galeri lookups. Helpers (`highlight`, `where`, and the app-side `buildSnippet`) live in
+  `frontend/src/utils/fulltext-snippet.ts`. Checked on a build against the live index: "reformasi" 2,172 books of text /
+  646 videos / 83 gallery photos, "pembebasan nasional rakyat tertindas" text only, a nonsense word the empty state,
   `lang=ind` no text blocks; no horizontal overflow at 390/820/1365 px. Not checked by eye (no vision model).
 
 ### Backend search (OPDS)
@@ -1789,6 +1790,11 @@ Two live search systems (plus the legacy advanced-search form):
   local build: jump on a path list (`/category/1391/page/23/` -> `12`, `1` -> the plain URL, `999` refused, current page a
   no-op), a query list keeping its sort (`/page/?urut=unduh-banyak&page=3` -> `10`) and galeri keeping `?decade=`; no overflow at
   390 px. Not checked: a screen reader, a browser without script.
+- **Gallery search (2026-12-22)**: `GET /api/gallery?q=` keeps photos whose book title, authors, tags, series or
+  publisher, or EPUB `alt`/caption, contains every whitespace-separated word (case-insensitive `LIKE`, up to 12 words /
+  200 chars; quotes stripped). `/galeri/?q=` is the paged gallery with a search box, `noindex` with a canonical to
+  itself; `/search/?q=` shows the first 12 books with photos (`per_book=1`) and links to `/galeri/?q=`. Measured on the
+  live gallery (11,837 photos): 147-212 ms per backend query for 1-3 words.
 - **Gallery decade rail (2026-12-20)**: `/galeri/` shows "Dekade terbit buku" to the left of the grid (sticky under the
   top bar; one scrolling row of chips under 900 px). It filters by `?decade=1960` (the decade a book came out in, the
   catalogue's reliable year as in `reliablePubdate`) or `?decade=none` (no trusted year). The counts come from

@@ -475,6 +475,24 @@ async fn list(
     // `?per_book=1` lists one photograph per book (its highest-scoring detection, else the first) with the newest books
     // first, for a strip that should show different books rather than the pages of one.
     let per_book = query.get("per_book").is_some_and(|value| value == "1");
+    // `?q=` keeps photographs whose book (title, authors, tags, series, publisher) or EPUB caption contains every
+    // word. Each word is matched case-insensitively with LIKE; quotes are stripped, at most 12 words, 200 chars.
+    let words: Vec<String> = query
+        .get("q")
+        .map(|value| {
+            value
+                .trim()
+                .chars()
+                .take(200)
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|word| word.trim_matches('"').to_owned())
+        .filter(|word| !word.is_empty())
+        .take(12)
+        .collect();
     // `?decade=1960` keeps the photographs of books published in 1960-1969, `?decade=none` those whose book has no
     // trustworthy year. Anything else is ignored, like `page`.
     let decade = match query.get("decade").map(String::as_str) {
@@ -500,6 +518,23 @@ async fn list(
         if let Some(exclude) = exclude {
             filter.push_str(" AND p.id <> ?");
             values.push(exclude.into());
+        }
+        for word in &words {
+            let like = format!("%{word}%");
+            filter.push_str(
+                " AND (lower(COALESCE(b.title, '')) LIKE ? OR lower(p.alt) LIKE ? \
+                   OR EXISTS (SELECT 1 FROM calibre.books_authors_link l JOIN calibre.authors a ON a.id = l.author \
+                       WHERE l.book = b.id AND lower(a.name) LIKE ?) \
+                   OR EXISTS (SELECT 1 FROM calibre.books_tags_link l JOIN calibre.tags t ON t.id = l.tag \
+                       WHERE l.book = b.id AND lower(t.name) LIKE ?) \
+                   OR EXISTS (SELECT 1 FROM calibre.books_series_link l JOIN calibre.series s ON s.id = l.series \
+                       WHERE l.book = b.id AND lower(s.name) LIKE ?) \
+                   OR EXISTS (SELECT 1 FROM calibre.books_publishers_link l JOIN calibre.publishers p2 ON p2.id = l.publisher \
+                       WHERE l.book = b.id AND lower(p2.name) LIKE ?))",
+            );
+            for _ in 0..6 {
+                values.push(like.clone().into());
+            }
         }
         if per_book {
             // SQLite sorts NULL scores (whole EPUB images) last in DESC order, so a detected photo wins over them.

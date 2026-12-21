@@ -19,17 +19,19 @@ export const prerender = false;
 
 const requested = parsePageParam(Astro.url.searchParams.get('page'));
 const book = parseBookParam(Astro.url.searchParams.get('book'));
+const q = (Astro.url.searchParams.get('q') ?? '').trim().slice(0, 200);
+const search = q || undefined;
 // One book's gallery has no decade filter: a book came out in one year, so the rail would be a single row.
 const decade = book ? undefined : parseDecadeParam(Astro.url.searchParams.get('decade'));
 // The rail counts the whole gallery. A failure only hides it, the grid is the page.
 const [result, decadeResult] = await Promise.all([
-  fetchGalleryPage(requested, { book, decade }),
+  fetchGalleryPage(requested, { book, decade, q: search }),
   book ? Promise.resolve(null) : fetchDecades(),
 ]);
 if (result.status === 'missing') return new Response(null, { status: 404 });
 if (result.status === 'unavailable') Astro.response.status = 503;
 
-const hrefFor = (target: number) => galleryHref(target, book, decade);
+const hrefFor = (target: number) => galleryHref(target, book, decade, search);
 const decades = decadeResult?.status === 'ok' ? decadeResult.value : null;
 const decadeLabel = (value: number | 'none') => (value === 'none' ? 'Tanpa tahun terbit pasti' : `${value}–${value + 9}`);
 const gallery = result.status === 'ok' ? result.value : null;
@@ -53,11 +55,11 @@ const description =
 ---
 
 <BaseLayout
-  title={`${book && bookTitle ? `Galeri: ${bookTitle}` : decade !== undefined ? `Galeri foto dan gambar, buku terbitan ${decade === 'none' ? 'tanpa tahun pasti' : decadeLabel(decade)}` : 'Galeri foto dan gambar'}${page > 1 ? `, halaman ${page}` : ''}`}
+  title={`${book && bookTitle ? `Galeri: ${bookTitle}` : q ? `Galeri: “${q}”` : decade !== undefined ? `Galeri foto dan gambar, buku terbitan ${decade === 'none' ? 'tanpa tahun pasti' : decadeLabel(decade)}` : 'Galeri foto dan gambar'}${page > 1 ? `, halaman ${page}` : ''}`}
   description={description}
-  canonical={galleryHref(1, book, decade)}
+  canonical={galleryHref(1, book, decade, search)}
   ogType="website"
-  noindex={page > 1 || !gallery || Boolean(book) || decade !== undefined}
+  noindex={page > 1 || !gallery || Boolean(book) || decade !== undefined || Boolean(q)}
 >
   <header class="gallery-head">
     <div>
@@ -71,6 +73,23 @@ const description =
     {gallery && <p class="gallery-count"><strong>{numberFormat.format(total)}</strong> gambar</p>}
   </header>
 
+  {!book && (
+    <form class="gallery-search" action="/galeri/" method="GET" role="search">
+      {decade !== undefined && <input type="hidden" name="decade" value={decade} />}
+      <input
+        id="gallery-q"
+        type="search"
+        name="q"
+        value={q}
+        maxlength="200"
+        placeholder="Cari judul, penulis, kategori, atau keterangan gambar"
+        aria-label="Cari di galeri"
+      />
+      <button type="submit">Cari</button>
+      {q && <a href={galleryHref(1, undefined, decade)}>Hapus</a>}
+    </form>
+  )}
+
   <div class:list={['gallery-layout', decades && 'has-rail']}>
   {decades && (
     <aside class="decade-rail" aria-labelledby="decade-rail-title">
@@ -81,14 +100,14 @@ const description =
       </p>
       <ul class="decade-rail__list">
         <li>
-          <a href="/galeri/" aria-current={decade === undefined ? 'page' : undefined}>
+          <a href={galleryHref(1, undefined, undefined, search)} aria-current={decade === undefined ? 'page' : undefined}>
             <span>Semua</span>
             <span class="decade-rail__count">{numberFormat.format(decades.total)}</span>
           </a>
         </li>
         {decades.decades.map(([from, count]) => (
           <li>
-            <a href={galleryHref(1, undefined, from)} aria-current={decade === from ? 'page' : undefined}>
+            <a href={galleryHref(1, undefined, from, search)} aria-current={decade === from ? 'page' : undefined}>
               <span>{decadeLabel(from)}</span>
               <span class="decade-rail__count">{numberFormat.format(count)}</span>
             </a>
@@ -96,7 +115,7 @@ const description =
         ))}
         {decades.undated > 0 && (
           <li>
-            <a href={galleryHref(1, undefined, 'none')} aria-current={decade === 'none' ? 'page' : undefined}>
+            <a href={galleryHref(1, undefined, 'none', search)} aria-current={decade === 'none' ? 'page' : undefined}>
               <span>{decadeLabel('none')}</span>
               <span class="decade-rail__count">{numberFormat.format(decades.undated)}</span>
             </a>
@@ -110,7 +129,9 @@ const description =
     <p class="gallery-status" role="status">Galeri sedang tidak dapat dihubungi. Coba lagi beberapa saat lagi.</p>
   ) : items.length === 0 ? (
     <p class="gallery-status" role="status">
-      {decade !== undefined ? <>Tidak ada gambar untuk dekade ini. <a href="/galeri/">Lihat seluruh galeri</a></> : 'Belum ada foto atau gambar yang ditemukan di koleksi.'}
+      {q
+        ? <>Tidak ada gambar yang cocok dengan “{q}”. <a href={galleryHref(1, undefined, decade)}>Hapus pencarian</a></>
+        : decade !== undefined ? <>Tidak ada gambar untuk dekade ini. <a href="/galeri/">Lihat seluruh galeri</a></> : 'Belum ada foto atau gambar yang ditemukan di koleksi.'}
     </p>
   ) : (
     <>
@@ -138,6 +159,19 @@ const description =
   .gallery-head p { margin: 0 0 1.5rem; color: var(--muted); }
   .gallery-head .gallery-count { padding: 0.5rem 0; font-size: 0.9rem; white-space: nowrap; }
   .gallery-count strong { color: var(--fg); }
+  .gallery-search { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 1.5rem; max-width: 42rem; }
+  .gallery-search input[type="search"] {
+    flex: 1; min-width: 0; padding: 0.5rem 0.75rem; border: 1px solid var(--border);
+    border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit;
+  }
+  .gallery-search input[type="search"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .gallery-search button {
+    padding: 0.5rem 1rem; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--surface-2); color: var(--fg); font: inherit; cursor: pointer;
+  }
+  .gallery-search button:hover { background: var(--border-subtle); }
+  .gallery-search button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .gallery-search a { color: var(--muted); font-size: 0.875rem; }
   .gallery-summary { margin: 0 0 1rem; color: var(--muted); font-size: 0.875rem; }
 
   /* The decade rail sits to the left of the grid (as in the Press Cuttings reference) and follows the page while the
