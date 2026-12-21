@@ -2,7 +2,9 @@
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import EntityRanking from '~/components/EntityRanking.astro';
+import HomeGallery from '~/components/HomeGallery.astro';
 import { getAllAuthors, getAllBooks, getAllCategories, getAllPublishers, getPopularBooks, paginate } from '~/data';
+import { fetchGalleryPage } from '~/utils/gallery';
 
 const books = getAllBooks();
 const { items, page, totalPages, total } = paginate(books, 1);
@@ -16,6 +18,11 @@ const stats = [
   { label: 'Kategori', value: getAllCategories().length },
 ];
 const formatCount = new Intl.NumberFormat('id-ID');
+
+// One photograph from each of the newest books that have any. A slow or failing gallery only hides the section.
+const HOME_GALLERY_PHOTOS = 12;
+const gallery = await fetchGalleryPage(1, { perBook: true }, 2500);
+const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOME_GALLERY_PHOTOS) : [];
 ---
 
 <BaseLayout title="Beranda" description="Pustaka Taratsa — katalog buku langka, zine, dan literatur Indonesia." ogImageAlt="Pustaka Taratsa">
@@ -54,6 +61,16 @@ const formatCount = new Intl.NumberFormat('id-ID');
       <BookGrid books={items} level={3} />
     </div>
   </section>
+
+  {galleryPhotos.length > 0 && (
+    <section aria-labelledby="home-galeri">
+      <div class="section-head">
+        <h2 id="home-galeri">Galeri</h2>
+        <a href="/galeri/">Lihat galeri →</a>
+      </div>
+      <HomeGallery photos={galleryPhotos} labelledby="home-galeri" />
+    </section>
+  )}
 
   <EntityRanking />
 </BaseLayout>

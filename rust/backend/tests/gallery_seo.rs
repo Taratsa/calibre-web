@@ -187,6 +187,17 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
             "decade={ignored:?}"
         );
     }
+    // One photograph per book, newest book first: book 1 gives its 0.95 detection (id 1), book 2 its only detection
+    // (id 8, the others have no score), books 3 and 4 their single photo.
+    let (total, ids) = total_of("/api/gallery?per_book=1".into()).await;
+    assert_eq!((total, ids), (4, vec![10, 9, 8, 1]));
+    // Anything but `1` leaves the normal list.
+    assert_eq!(total_of("/api/gallery?per_book=0".into()).await.0, 10);
+    // A decade still narrows it.
+    assert_eq!(
+        total_of("/api/gallery?per_book=1&decade=1960".into()).await,
+        (1, vec![1])
+    );
     // A decade combines with a book and still pages.
     assert_eq!(
         total_of("/api/gallery?decade=1960&book=2".into()).await.0,

@@ -209,6 +209,8 @@ export interface GalleryQuery {
   decade?: DecadeFilter;
   /** Leave this photo out (the one the visitor is already looking at). */
   exclude?: number;
+  /** One photograph per book, newest book first (the homepage strip), instead of every photograph. */
+  perBook?: boolean;
 }
 
 export const fetchGalleryPage = (page: number, query: GalleryQuery = {}, timeoutMs = 5000): Promise<Fetched<GalleryPage>> => {
@@ -216,6 +218,7 @@ export const fetchGalleryPage = (page: number, query: GalleryQuery = {}, timeout
   if (query.book) params.set('book', String(query.book));
   if (query.decade !== undefined) params.set('decade', String(query.decade));
   if (query.exclude) params.set('exclude', String(query.exclude));
+  if (query.perBook) params.set('per_book', '1');
   return getJson(`/api/gallery?${params}`, parseGalleryPage, timeoutMs);
 };
 

@@ -449,6 +449,9 @@ async fn list(
             .filter(|value| *value >= 1)
     };
     let (book, exclude) = (positive("book"), positive("exclude"));
+    // `?per_book=1` lists one photograph per book (its highest-scoring detection, else the first) with the newest books
+    // first, for a strip that should show different books rather than the pages of one.
+    let per_book = query.get("per_book").is_some_and(|value| value == "1");
     // `?decade=1960` keeps the photographs of books published in 1960-1969, `?decade=none` those whose book has no
     // trustworthy year. Anything else is ignored, like `page`.
     let decade = match query.get("decade").map(String::as_str) {
@@ -474,6 +477,12 @@ async fn list(
         if let Some(exclude) = exclude {
             filter.push_str(" AND p.id <> ?");
             values.push(exclude.into());
+        }
+        if per_book {
+            // SQLite sorts NULL scores (whole EPUB images) last in DESC order, so a detected photo wins over them.
+            filter.push_str(
+                " AND p.id = (SELECT q.id FROM main.photos q WHERE q.book = p.book ORDER BY q.score DESC, q.id LIMIT 1)",
+            );
         }
         match decade {
             Some(Some(decade)) => {
