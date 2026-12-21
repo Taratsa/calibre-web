@@ -2,8 +2,9 @@
 import { decodeHTML } from "entities";
 import BaseLayout from "~/layouts/BaseLayout.astro";
 import BookGrid from "~/components/BookGrid.astro";
-import SearchTabs from "~/components/SearchTabs.astro";
 import { getAllBooks, localeLanguageName } from "~/data";
+import { videos } from "~/data/videos";
+import { formatTimestamp } from "~/data/video-transcripts";
 import type { BookSummary } from "~/data/types";
 import {
   SORT_KEYS,
@@ -19,10 +20,16 @@ import {
   searchFulltext,
   type FulltextHit,
 } from "~/utils/fulltext";
+import {
+  VideoFulltextUnavailable,
+  searchVideoFulltext,
+  videoFulltextConfigured,
+  type VideoFulltextHit,
+} from "~/utils/video-fulltext";
 import { highlight, where } from "~/utils/fulltext-snippet";
 import { authorPath } from "~/utils/author-url";
 import { bookPath } from "~/utils/book-url";
-import { publishedDate } from "~/utils/pubdate";
+import { formatDateLabel, publishedDate } from "~/utils/pubdate";
 import Cover from "~/components/Cover.astro";
 
 // Old Calibre-Web links, bots and OpenSearch descriptions send ?query=; this page reads ?q=.
@@ -88,19 +95,10 @@ function publicationDecadeHref(from: number, to: number): string {
 }
 
 // Keep the form open when any advanced field is in use, so the person sees why a result is narrow.
-const advancedFields = [
-  request.title,
-  request.author,
-  request.publisher,
-  request.series,
-  request.tag,
-  request.lang,
-  request.format,
-];
-const advancedCount =
-  advancedFields.filter(Boolean).length +
-  (request.yearFrom != null || request.yearTo != null ? 1 : 0) +
-  (request.sort !== "relevance" ? 1 : 0);
+// The filters (language, format, years, order) are always visible; only the five "search in one field" boxes sit in a
+// fold, which opens by itself when one of them is in use.
+const fieldBoxes = [request.title, request.author, request.publisher, request.series, request.tag];
+const advancedCount = fieldBoxes.filter(Boolean).length;
 const advancedOpen = params.get("advanced") === "1" || advancedCount > 0;
 
 function pageHref(target: number): string {
@@ -163,38 +161,83 @@ const title = request.q ? `Cari: ${request.q}` : searched ? "Pencarian lanjutan"
 const languageName = (code: string) =>
   localeLanguageName(code === "ind" ? "id" : code === "eng" ? "en" : code === "msa" ? "ms" : code);
 
-// When the catalog (titles, authors, categories) has few answers for a plain query, show the best passages from inside
-// the books too, so a search for a name or a phrase that lives in the text is not a dead end. Manticore being down or
-// slow only hides this block; the catalog result never depends on it.
-const TEXT_FALLBACK_BELOW = 5;
-const TEXT_FALLBACK_HITS = 3;
+// One search box: every plain query also asks Manticore for the best passages inside the books and for video titles
+// and subtitles, so the catalogue never hides a hit that lives in the text. The two lookups run together; a failure
+// of either only hides (and names) its own block, the catalogue result never depends on them. Advanced criteria
+// narrow the catalogue only, so they skip the text indexes. The full paged lists stay on /search/text/.
+const TEXT_HITS_SHOWN = 5;
 const plainQuery = Boolean(request.q) && !hasAdvancedCriteria(request);
+const wantText = plainQuery && page === 1;
 let textHits: Array<{ hit: FulltextHit; book: BookSummary }> = [];
 let textTotal = 0;
-if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltextConfigured()) {
-  try {
-    const found = await searchFulltext(request.q!, 1);
-    if (found) {
-      textTotal = found.total;
-      const booksById = new Map(getAllBooks().map((book) => [book.id, book]));
-      textHits = found.hits
-        .flatMap((hit) => {
-          const book = booksById.get(hit.bookId);
-          return book ? [{ hit, book }] : [];
-        })
-        .slice(0, TEXT_FALLBACK_HITS);
-    }
-  } catch (error) {
-    if (!(error instanceof FulltextUnavailable)) throw error;
-    console.error(`[fulltext] ${error.message}`);
-  }
+let videoHits: Array<{ hit: VideoFulltextHit; video: (typeof videos)[number] }> = [];
+let videoTotal = 0;
+let textDown = false;
+let videoDown = false;
+const textJobs: Promise<void>[] = [];
+if (wantText && fulltextConfigured()) {
+  textJobs.push(
+    searchFulltext(request.q!, 1).then(
+      (found) => {
+        if (!found) return;
+        textTotal = found.total;
+        const booksById = new Map(getAllBooks().map((book) => [book.id, book]));
+        textHits = found.hits
+          .flatMap((hit) => {
+            const book = booksById.get(hit.bookId);
+            return book ? [{ hit, book }] : [];
+          })
+          .slice(0, TEXT_HITS_SHOWN);
+      },
+      (error: unknown) => {
+        if (!(error instanceof FulltextUnavailable)) throw error;
+        console.error(`[fulltext] ${error.message}`);
+        textDown = true;
+      },
+    ),
+  );
 }
+if (wantText && videoFulltextConfigured()) {
+  textJobs.push(
+    searchVideoFulltext(request.q!, 1).then(
+      (found) => {
+        if (!found) return;
+        videoTotal = found.total;
+        const videosById = new Map(videos.map((video) => [video.id, video]));
+        videoHits = found.hits
+          .flatMap((hit) => {
+            const video = videosById.get(hit.videoId);
+            return video ? [{ hit, video }] : [];
+          })
+          .slice(0, TEXT_HITS_SHOWN);
+      },
+      (error: unknown) => {
+        if (!(error instanceof VideoFulltextUnavailable)) throw error;
+        console.error(`[video-fulltext] ${error.message}`);
+        videoDown = true;
+      },
+    ),
+  );
+}
+await Promise.all(textJobs);
+const moreTextHref = `/search/text/?q=${encodeURIComponent(request.q ?? "")}`;
+const watchAt = (video: (typeof videos)[number], seconds: number) => {
+  const url = new URL(video.watchUrl);
+  url.searchParams.set("t", `${Math.max(0, Math.trunc(seconds))}s`);
+  return url.toString();
+};
+// The jump links only help when more than one block has something to show.
+const sectionLinks = [
+  { id: "hasil-katalog", label: "Katalog", count: matches.length, unit: "buku" },
+  { id: "hasil-teks", label: "Teks buku", count: textTotal, unit: "buku" },
+  { id: "hasil-video", label: "Video & subtitle", count: videoTotal, unit: "video" },
+].filter((section) => section.count > 0);
+const nothingFound = searched && matches.length === 0 && textHits.length === 0 && videoHits.length === 0;
 ---
 
 <BaseLayout title={title} description="Cari buku di Pustaka Taratsa." noindex>
   <div class="search-page">
     <h1 class="search-title">Cari</h1>
-    <SearchTabs active="catalog" q={request.q} />
 
     <form action="/search/" method="GET" role="search" class="search-form">
       <div class="search-form__row">
@@ -217,7 +260,7 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
           <input
             type="search"
             name="q"
-            placeholder="Cari judul, penulis, kategori…"
+            placeholder="Cari judul, penulis, kategori, isi buku, video…"
             value={request.q}
             autofocus={!searched}
             autocomplete="off"
@@ -229,149 +272,132 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
           Cari
         </button>
       </div>
+      <p class="search-tips">
+        Tips: <code>"frasa tepat"</code> untuk kata berurutan · <code>-kata</code> untuk membuang
+        hasil yang memuat kata itu
+      </p>
+
+      <div class="filters" role="group" aria-label="Saring dan urutkan katalog">
+        <label>
+          Bahasa
+          <select name="lang">
+            <option value="">Semua bahasa</option>
+            {facets.languages.map((facet) => (
+              <option value={facet.value} selected={request.lang === facet.value}>
+                {languageName(facet.value)} ({formatCount.format(facet.count)})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Format
+          <select name="format">
+            <option value="">Semua format</option>
+            {facets.formats.map((facet) => (
+              <option value={facet.value} selected={request.format === facet.value}>
+                {formatLabel(facet.value)} ({formatCount.format(facet.count)})
+              </option>
+            ))}
+          </select>
+        </label>
+        <div class="filters__years">
+          <label>
+            Terbit dari
+            <input
+              type="number"
+              name="from"
+              min="1000"
+              max="2100"
+              inputmode="numeric"
+              placeholder={String(facets.yearMin ?? "")}
+              value={request.yearFrom ?? ""}
+            />
+          </label>
+          <span class="filters__dash" aria-hidden="true">–</span>
+          <label>
+            sampai
+            <input
+              type="number"
+              name="to"
+              min="1000"
+              max="2100"
+              inputmode="numeric"
+              placeholder={String(facets.yearMax ?? "")}
+              value={request.yearTo ?? ""}
+            />
+          </label>
+        </div>
+        <label>
+          Urutkan
+          <select name="sort">
+            {SORT_KEYS.map((key) => (
+              <option value={key} selected={request.sort === key}>
+                {sortLabels[key]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <p class="filters__note">
+        Saringan ini hanya berlaku untuk katalog (judul, penulis, kategori); pencarian di dalam
+        teks buku dan video dilewati saat saringan dipakai. Tahun hanya mencakup buku yang tahun
+        terbitnya pasti.
+      </p>
+
       <details class="advanced" open={advancedOpen}>
         <summary>
-          Pencarian lanjutan
+          Cari di kolom tertentu
           {advancedCount > 0 && (
-            <span class="advanced__count" aria-label={`${advancedCount} kriteria aktif`}>
+            <span class="advanced__count" aria-label={`${advancedCount} kolom dipakai`}>
               {advancedCount}
             </span>
           )}
         </summary>
-        <div class="advanced__body">
-          <fieldset class="advanced__group">
-            <legend>Judul dan pengarang</legend>
-            <label>
-              Judul
-              <input
-                type="text"
-                name="title"
-                value={request.title}
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </label>
-            <label>
-              Penulis
-              <input
-                type="text"
-                name="author"
-                value={request.author}
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </label>
-            <label>
-              Penerbit
-              <input
-                type="text"
-                name="publisher"
-                value={request.publisher}
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </label>
-            <label>
-              Seri
-              <input
-                type="text"
-                name="series"
-                value={request.series}
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </label>
-            <label>
-              Kategori
-              <input
-                type="text"
-                name="tag"
-                value={request.tag}
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </label>
-          </fieldset>
-          <fieldset class="advanced__group">
-            <legend>Jenis buku</legend>
-            <label>
-              Bahasa
-              <select name="lang">
-                <option value="">Semua bahasa</option>
-                {facets.languages.map((facet) => (
-                  <option value={facet.value} selected={request.lang === facet.value}>
-                    {languageName(facet.value)} ({formatCount.format(facet.count)})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Format
-              <select name="format">
-                <option value="">Semua format</option>
-                {facets.formats.map((facet) => (
-                  <option value={facet.value} selected={request.format === facet.value}>
-                    {formatLabel(facet.value)} ({formatCount.format(facet.count)})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div class="advanced__years">
-              <label>
-                Tahun terbit, dari
-                <input
-                  type="number"
-                  name="from"
-                  min="1000"
-                  max="2100"
-                  inputmode="numeric"
-                  placeholder={String(facets.yearMin ?? "")}
-                  value={request.yearFrom ?? ""}
-                />
-              </label>
-              <label>
-                sampai
-                <input
-                  type="number"
-                  name="to"
-                  min="1000"
-                  max="2100"
-                  inputmode="numeric"
-                  placeholder={String(facets.yearMax ?? "")}
-                  value={request.yearTo ?? ""}
-                />
-              </label>
-            </div>
-          </fieldset>
-          <fieldset class="advanced__group advanced__group--sort">
-            <legend>Urutan</legend>
-            <label>
-              Urutkan
-              <select name="sort">
-                {SORT_KEYS.map((key) => (
-                  <option value={key} selected={request.sort === key}>
-                    {sortLabels[key]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </fieldset>
-        </div>
         <p class="advanced__help">
-          Kotak utama: <code>"frasa tepat"</code> mencari kata berurutan, <code>-kata</code>{" "}
-          membuang buku yang memuat kata itu. Filter tahun hanya menyertakan buku yang tahun
-          terbitnya diketahui.
+          Cocok dari awal kata, tanpa toleransi salah ketik. Beberapa kolom digabung dengan DAN.
         </p>
+        <div class="advanced__body">
+          <label>
+            Judul
+            <input type="text" name="title" value={request.title} autocomplete="off" spellcheck="false" />
+          </label>
+          <label>
+            Penulis
+            <input type="text" name="author" value={request.author} autocomplete="off" spellcheck="false" />
+          </label>
+          <label>
+            Penerbit
+            <input type="text" name="publisher" value={request.publisher} autocomplete="off" spellcheck="false" />
+          </label>
+          <label>
+            Seri
+            <input type="text" name="series" value={request.series} autocomplete="off" spellcheck="false" />
+          </label>
+          <label>
+            Kategori
+            <input type="text" name="tag" value={request.tag} autocomplete="off" spellcheck="false" />
+          </label>
+        </div>
         <div class="advanced__actions">
-          <button type="submit" class="advanced__apply">
-            Terapkan
-          </button>
-          <a href={request.q ? `/search/?q=${encodeURIComponent(request.q)}` : "/search/"}>
-            Atur ulang
-          </a>
+          <button type="submit" class="advanced__apply">Cari</button>
         </div>
       </details>
+
+      {chips.length > 0 && (
+        <p class="filters__reset">
+          <a href={request.q ? `/search/?q=${encodeURIComponent(request.q)}` : "/search/"}>
+            Hapus semua saringan
+          </a>
+        </p>
+      )}
     </form>
+
+    <script>
+      // A dropdown is a finished choice: apply it at once instead of asking for another click on "Cari".
+      document.querySelectorAll<HTMLSelectElement>(".filters select").forEach((select) => {
+        select.addEventListener("change", () => select.form?.requestSubmit());
+      });
+    </script>
 
     {chips.length > 0 && (
       <ul class="chips" aria-label="Kriteria aktif">
@@ -383,6 +409,33 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
           </li>
         ))}
       </ul>
+    )}
+
+    {sectionLinks.length > 1 && (
+      <nav class="search-jump" aria-label="Lompat ke hasil">
+        {sectionLinks.map((section) => (
+          <a href={`#${section.id}`}>
+            {section.label} <span>{formatCount.format(section.count)} {section.unit}</span>
+          </a>
+        ))}
+      </nav>
+    )}
+
+    {textDown && (
+      <p class="search-note" role="status">
+        Pencarian di dalam teks buku sedang tidak tersedia; hasil katalog tetap ditampilkan.
+      </p>
+    )}
+    {videoDown && (
+      <p class="search-note" role="status">
+        Pencarian video dan subtitel sedang tidak tersedia; hasil lain tetap ditampilkan.
+      </p>
+    )}
+
+    {searched && matches.length > 0 && wantText && sectionLinks.length > 1 && (
+      <h2 id="hasil-katalog" class="search-section-title">
+        Katalog <span class="search-count">{formatCount.format(matches.length)} buku</span>
+      </h2>
     )}
 
     {searched && matches.length > 0 && (
@@ -440,7 +493,7 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
         </aside>
         <div class="search-result-column">
           <div id="search-results" class="search-results">
-            <BookGrid books={shown} showPublished />
+            <BookGrid books={shown} showPublished level={sectionLinks.length > 1 ? 3 : 2} />
           </div>
           {totalPages > 1 && (
             <nav class="search-pager" aria-label="Halaman hasil">
@@ -468,8 +521,10 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
     )}
 
     {textHits.length > 0 && (
-      <section class="search-passages" aria-labelledby="search-passages-title">
-        <h2 id="search-passages-title">Juga ditemukan di dalam teks buku</h2>
+      <section class="search-passages" id="hasil-teks" aria-labelledby="search-passages-title">
+        <h2 id="search-passages-title" class="search-section-title">
+          Teks buku <span class="search-count">{formatCount.format(textTotal)} buku</span>
+        </h2>
         <ol class="search-passages__list">
           {textHits.map(({ hit, book }) => (
             <li class="search-passage">
@@ -526,7 +581,7 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
         </ol>
         {textTotal > textHits.length && (
           <p class="search-passages__more">
-            <a href={`/search/text/?q=${encodeURIComponent(request.q ?? "")}`}>
+            <a href={moreTextHref}>
               Lihat {formatCount.format(textTotal)} buku yang memuat "{request.q}"
             </a>
           </p>
@@ -534,18 +589,75 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
       </section>
     )}
 
-    {searched && request.q && (
-      <p class="search-crosslink">
-        Mencari kata di dalam isi buku?{" "}
-        <a href={`/search/text/?q=${encodeURIComponent(request.q)}`}>
-          Cari "{request.q}" di dalam teks
-        </a>
-      </p>
+    {videoHits.length > 0 && (
+      <section class="search-passages" id="hasil-video" aria-labelledby="search-video-title">
+        <h2 id="search-video-title" class="search-section-title">
+          Video &amp; subtitle <span class="search-count">{formatCount.format(videoTotal)} video</span>
+        </h2>
+        <ol class="search-passages__list">
+          {videoHits.map(({ hit, video }) => (
+            <li class="search-passage search-passage--video">
+              {video.thumbnail && (
+                <a
+                  class="search-passage__thumb"
+                  href={`/video/${encodeURIComponent(video.id)}/`}
+                  tabindex="-1"
+                  aria-hidden="true"
+                >
+                  <img src={video.thumbnail} alt="" width="120" height="68" loading="lazy" />
+                </a>
+              )}
+              <div>
+                <h3 class="search-passage__title">
+                  <a href={`/video/${encodeURIComponent(video.id)}/`}>{video.providerTitle}</a>
+                </h3>
+                <p class="search-passage__snippet" set:html={highlight(hit.snippet)} />
+                <p class="search-passage__meta">
+                  {formatDateLabel(video.date) && (
+                    <>
+                      <span>
+                        Tayang{" "}
+                        <time datetime={formatDateLabel(video.date)!.iso}>
+                          {formatDateLabel(video.date)!.label}
+                        </time>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {hit.kind === "title" ? (
+                    <span>Judul video cocok</span>
+                  ) : (
+                    <span>
+                      Subtitel ·{" "}
+                      <a href={watchAt(video, hit.timestamp)} target="_blank" rel="noopener noreferrer">
+                        {formatTimestamp(hit.timestamp)}
+                      </a>
+                    </span>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <a href={`/video/${encodeURIComponent(video.id)}/`}>Buka video</a>
+                </p>
+              </div>
+            </li>
+          ))}
+        </ol>
+        {videoTotal > videoHits.length && (
+          <p class="search-passages__more">
+            <a href={moreTextHref}>
+              Lihat {formatCount.format(videoTotal)} video yang memuat "{request.q}"
+            </a>
+          </p>
+        )}
+      </section>
     )}
 
-    {searched && matches.length === 0 && (
+    {nothingFound && (
       <div id="search-empty" class="search-empty">
-        <p>Tidak ada buku yang cocok dengan judul, penulis, atau kategorinya.</p>
+        <p>
+          {request.q && plainQuery
+            ? "Tidak ada buku, teks buku, atau video yang cocok."
+            : "Tidak ada buku yang cocok dengan judul, penulis, atau kategorinya."}
+        </p>
         <p class="search-empty__suggest">
           {chips.length > 0
             ? "Longgarkan salah satu kriteria di atas, periksa ejaan, "
@@ -655,18 +767,66 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
     font-weight: 700;
     margin: 0 0 0.75rem;
   }
-  .search-crosslink {
-    margin: 1.5rem 0 0;
-    padding-top: 1rem;
-    border-top: 1px solid var(--border-subtle);
-    font-size: 0.9rem;
-    color: var(--muted-strong);
+  .search-section-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin: 0 0 0.75rem;
+    font-size: 1.05rem;
+    font-weight: 700;
   }
-  .search-crosslink a {
+  .search-count {
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .search-jump {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0 0 1rem;
+  }
+  .search-jump a {
     display: inline-flex;
     align-items: center;
+    gap: 0.4rem;
     min-height: 40px;
+    padding: 0 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 0.88rem;
     color: var(--fg);
+    text-decoration: none;
+  }
+  .search-jump a:hover {
+    background: var(--surface-3);
+  }
+  .search-jump a span {
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .search-note {
+    margin: 0 0 1rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 0.9rem;
+  }
+  .search-passage--video {
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+  }
+  .search-passage__thumb {
+    display: block;
+  }
+  .search-passage__thumb img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 4px;
+    background: var(--surface-3);
   }
 
   .search-form {
@@ -700,8 +860,9 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
     color: var(--fg);
   }
   .search-form__input-wrap input:focus,
-  .advanced input:focus,
-  .advanced select:focus {
+  .filters input:focus,
+  .filters select:focus,
+  .advanced input:focus {
     outline: 2px solid var(--focus);
     outline-offset: 1px;
   }
@@ -722,8 +883,76 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
     background: var(--muted-strong);
   }
 
+  .search-tips {
+    margin: 0.5rem 0 0;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  .search-tips code,
+  .advanced__help code {
+    padding: 0 0.25rem;
+    border-radius: 2px;
+    background: var(--surface-3);
+    font-size: 0.95em;
+  }
+  .filters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+    gap: 0.75rem;
+    align-items: end;
+    margin-top: 0.9rem;
+  }
+  .filters label,
+  .advanced label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--muted-strong);
+  }
+  .filters input,
+  .filters select,
+  .advanced input {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.95rem;
+  }
+  .filters__years {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 0.4rem;
+    align-items: end;
+  }
+  .filters__dash {
+    padding-bottom: 0.7rem;
+    color: var(--muted);
+  }
+  .filters__note {
+    margin: 0.5rem 0 0;
+    font-size: 0.78rem;
+    color: var(--muted);
+    max-width: 46rem;
+  }
+  .filters__reset {
+    margin: 0.25rem 0 0;
+    font-size: 0.85rem;
+  }
+  .filters__reset a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    color: var(--fg);
+  }
   .advanced {
-    margin-top: 0.75rem;
+    margin-top: 0.5rem;
   }
   .advanced > summary {
     display: inline-flex;
@@ -735,16 +964,14 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
     font-weight: 500;
     color: var(--muted-strong);
   }
-  .advanced > summary:hover {
+  .advanced > summary:hover,
+  .advanced[open] > summary {
     color: var(--fg);
   }
   .advanced > summary:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
     border-radius: 4px;
-  }
-  .advanced[open] > summary {
-    color: var(--fg);
   }
   .advanced__count {
     display: inline-flex;
@@ -759,71 +986,18 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
     font-size: 0.72rem;
     font-weight: 600;
   }
+  .advanced__help {
+    margin: 0.25rem 0 0.5rem;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
   .advanced__body {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-    gap: 1rem;
-    margin-top: 0.5rem;
-  }
-  .advanced__group {
-    display: grid;
-    align-content: start;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
     gap: 0.75rem;
-    min-width: 0;
-    margin: 0;
-    padding: 0.75rem 1rem 1rem;
-    border: 1px solid var(--border-subtle);
-    border-radius: 4px;
-    background: var(--surface-2);
-  }
-  .advanced__group legend {
-    padding: 0 0.4rem;
-    font-size: 0.75rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--muted);
-  }
-  .advanced label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    font-size: 0.8rem;
-    color: var(--muted-strong);
-  }
-  .advanced input,
-  .advanced select {
-    min-height: 44px;
-    padding: 0.4rem 0.6rem;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--surface);
-    color: var(--fg);
-    font: inherit;
-    font-size: 0.95rem;
-  }
-  .advanced__years {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.5rem;
-  }
-  .advanced__help {
-    margin: 0.75rem 0 0;
-    font-size: 0.8rem;
-    color: var(--muted);
-  }
-  .advanced__help code {
-    padding: 0 0.25rem;
-    border-radius: 2px;
-    background: var(--surface-3);
-    font-size: 0.95em;
   }
   .advanced__actions {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
     margin: 0.75rem 0 0;
-    font-size: 0.9rem;
   }
   .advanced__apply {
     min-height: 44px;
@@ -843,12 +1017,6 @@ if (plainQuery && page === 1 && matches.length < TEXT_FALLBACK_BELOW && fulltext
   .advanced__apply:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
-  }
-  .advanced__actions a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-    color: var(--fg);
   }
 
   .chips {

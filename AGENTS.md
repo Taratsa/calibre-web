@@ -343,13 +343,16 @@ Two live search systems (plus the legacy advanced-search form):
   each crawled query twice (302 to `/search/stored`, then the search itself): 1,246 of 1,513 requests in 29 minutes on that
   host, mostly from one cloud network. After it, Flask logged 0 `GET /search*` in 3 minutes. Roll back by deleting the
   `@oldsearch`/`@oldsearchbare` block (backup `Caddyfile.pre-old-search.2026-11-27`). The Cloudflare side was left alone.
-- **Passages from inside the books on the catalog page** (2026-11-27): a plain query (no advanced criteria, page 1) with
-  fewer than 5 catalog matches also asks Manticore (`searchFulltext`, the same call as `/search/text/`) and shows the
-  best 3 passages under "Juga ditemukan di dalam teks buku", with a link to the full list ("Lihat N buku"). A Manticore
-  failure only hides the block (logged as `[fulltext]`); the catalog result never waits on it beyond the 6 s timeout of
-  `fulltext.ts`. The rendering helpers (`highlight`, `where`) live in `frontend/src/utils/fulltext-snippet.ts`, shared
-  with `search/text.astro`. Checked live: "pembebasan nasional rakyat tertindas" has 0 catalog hits and shows 3 passages
-  plus "Lihat 24 buku" (the same 24 as `/search/text/`); "Keluarga Besar" (7 catalog hits) and a nonsense word show none.
+- **One search, three sources (2026-12-20)**: every plain query (no advanced criteria, page 1) on `/search/` shows the
+  catalogue AND, in parallel, Manticore's best 5 book passages (`searchFulltext`) and best 5 video title/subtitle hits
+  (`searchVideoFulltext`), each under its own heading ("Katalog", "Teks buku", "Video & subtitle") with a count, and a
+  "Lihat N ..." link to the full paged list on `/search/text/`. When more than one block has hits a row of jump links
+  with the counts sits above the results. It used to run only when the catalogue had fewer than 5 hits. A failure of
+  either index only shows a note for that block (logged as `[fulltext]` / `[video-fulltext]`); the catalogue never
+  depends on them (6 s timeout each). Advanced criteria and pages 2+ skip Manticore. Helpers (`highlight`, `where`) live
+  in `frontend/src/utils/fulltext-snippet.ts`. Checked on a build against the live Manticore: "reformasi" 1,053 books /
+  2,176 books of text / 646 videos, "pembebasan nasional rakyat tertindas" text only, a nonsense word the empty state,
+  `lang=ind` no text blocks; no horizontal overflow at 390/820/1365 px. Not checked by eye (no vision model).
 
 ### Backend search (OPDS)
 - Rust's `opds.rs` (`search_page`, the port of `search_query` + `get_search_results`) keeps the `LIKE '%term%'`
@@ -375,15 +378,16 @@ Two live search systems (plus the legacy advanced-search form):
   own count line, hits and pager (`page` pages books, `vpage` pages videos; both indexes are 20 per page, 25 pages
   max). The syntax help is shared. Ranking is not merged across the
   two indexes because `weight()` scores are index-local and not comparable
-- **Search UI (shared)**: `components/SearchTabs.astro` ("Katalog" / "Di dalam teks") sits above the form on both pages and
-  carries the current `q` to the other mode, so the same words can be re-run. The top-bar search box is ONE input with two
-  submit buttons ("Katalog" = form action `/search/`, also the Enter default; "Di dalam teks" = `formaction="/search/text/"`;
-  the second is hidden under 480 px) and the "Pencarian lanjutan" link sits in the "Lainnya" menu. The catalog results page links "Cari "<q>" di dalam teks"; the empty state says
-  the catalog only covers titles, authors and categories. The text start page shows example queries, a collapsible
+- **Search UI (shared)**: there are no mode tabs any more (`SearchTabs.astro` deleted 2026-12-20). The top-bar search box is
+  ONE input with ONE "Cari" button posting to `/search/`, which shows all three sources (see "One search"); the "Pencarian
+  lanjutan" link sits in the "Lainnya" menu. `/search/text/` stays as the "see all" page for passages and videos, with a
+  "← Semua hasil" link back to `/search/?q=`. The text start page shows example queries, a collapsible
   syntax help (open only before the first search) and the number of searchable books (`searchableBooks()`, one cheap
   query, start page only). Controls are at least 36-44 px high (measured at 390/820/1365); `autofocus` only on an empty
-  search. The advanced panel on `/search/` is grouped into fieldsets (Judul dan pengarang / Jenis buku / Urutan), shows
-  a count badge of active criteria on its summary, and has its own "Terapkan" button so the submit does not scroll away
+  search. The filters of `/search/` (Bahasa, Format, Terbit dari-sampai, Urutkan) are always visible under the box and
+  the four dropdowns submit on change (no extra click); only the five exact-prefix field boxes sit in the fold "Cari di
+  kolom tertentu" (opens by itself when one is in use, count badge, its own "Cari" button). A short note says the
+  filters apply to the catalogue only and skip the text/video search; "Hapus semua saringan" resets them
 - Engine: **Manticore Search 32.1.3** (`manticore` service in `docker-compose.yml`, container `pustaka-manticore`,
   volume `manticore_data`, `mem_limit: 3g`). It has NO authentication, so it only joins the internal `search_net`
   network (Flask + Astro + Manticore, no route out, no published port); never publish 9308. The decision came from a
@@ -467,7 +471,7 @@ Two live search systems (plus the legacy advanced-search form):
   asc`), best passage, highlighted snippet; a subtitle hit links to the watch URL at `?t=<seconds>s`, a title hit says
   so. Counts are `count(distinct video_key)`. A failing corpus shows its own notice and the other corpus still renders;
   503 + `no-store` only when EVERY configured index fails. `pages/search/video.astro` is only a 301 to
-  `/search/text/` (query and page kept, `corpus` dropped), and `SearchTabs.astro` has two tabs
+  `/search/text/` (query and page kept, `corpus` dropped)
 - A SEPARATE Manticore table `video_chunks(body, video_id, video_key, kind, ts, seq)` (same `min_infix_len=2,
   index_exact_words=1` options), because `text_chunks`' id scheme, `searchableBooks()` and `lastChunks()` assume every
   row is a book. id = `key*100_000 + kind*50_000 + seq` (`fulltext::video_chunk_id`); `kind` 0 = title, 1 = subtitle
@@ -1343,7 +1347,7 @@ Two live search systems (plus the legacy advanced-search form):
 - **Edit button on the book page**: the page is edge-cached, so it cannot know the visitor. Login sets a readable marker
   cookie `pustaka_staff=1` (31 days, only for a role with admin or edit); `pages/book/[id]/index.astro` has a hidden
   `#staff-edit` link and an inline script that, ONLY when the marker exists, asks `GET /api/whoami`
-  (`whoami.rs`, `private, no-store`, answers from the verified session: `{"edit":bool,"admin":bool}`) and reveals the
+  (`whoami.rs`, `private, no-store`, answers from the verified session:   `{"edit":bool,"admin":bool,"upload":bool}`) and reveals the
   link to `/admin/book/<id>`. A forged marker shows nothing and anonymous readers make no extra request. The target
   route is Flask's `edit_required` (admin or edit role).
 - **OCR POST bug (found 2026-11-28)**: the OCR routes in `ocr_status.rs` were GET-only, so `POST /api/read/<id>/ocr/<fmt>`

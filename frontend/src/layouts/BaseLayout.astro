@@ -283,11 +283,11 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
             </details>
           </nav>
           <form action="/search/" method="GET" role="search" aria-label="Formulir pencarian" class="topnav__search">
-            <input type="search" name="q" placeholder="Cari buku, penulis, isi buku…" aria-label="Kata kunci pencarian" autocomplete="off" />
-            <button type="submit" class="topnav__mode topnav__mode--main">Katalog</button>
-            <button type="submit" class="topnav__mode" formaction="/search/text/" title="Cari kata di dalam isi buku">Di dalam teks</button>
+            <input type="search" name="q" placeholder="Buku, penulis, teks, video…" aria-label="Kata kunci pencarian" autocomplete="off" />
+            <button type="submit">Cari</button>
           </form>
           <div class="topnav__tools">
+            <a href="/admin/books" class="topnav__upload" rel="nofollow" hidden title="Unggah buku (PDF atau EPUB) lewat Kelola Buku">Unggah</a>
             <a href="/admin" class="topnav__admin" rel="nofollow" hidden>Masuk admin</a>
             <script is:inline>
               // The page is cached for everyone and its HTML is the same for all visitors, so the link starts hidden and
@@ -300,6 +300,9 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
                     if (who && (who.admin || who.edit)) {
                       var link = document.querySelector('.topnav__admin');
                       if (link) link.hidden = false;
+                      // Upload lives on the book manager (progress bars, CSRF), which needs the edit role too.
+                      var up = document.querySelector('.topnav__upload');
+                      if (up && who.upload) up.hidden = false;
                     }
                   })
                   .catch(function () {});

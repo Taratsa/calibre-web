@@ -4,7 +4,6 @@ import { decodeHTML } from 'entities';
 // `page` pages the book results, `vpage` the video results.
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import Cover from '~/components/Cover.astro';
-import SearchTabs from '~/components/SearchTabs.astro';
 import { getAllBooks } from '~/data';
 import { videos } from '~/data/videos';
 import { formatTimestamp } from '~/data/video-transcripts';
@@ -131,7 +130,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
 <BaseLayout title={title} description="Cari kata dan frasa di dalam teks buku, judul video, dan subtitel di Pustaka Taratsa." noindex>
   <div class="ft-page">
     <h1 class="ft-title">Cari</h1>
-    <SearchTabs active="text" q={q} />
+    <p class="ft-back"><a href={q ? `/search/?q=${encodeURIComponent(q)}` : '/search/'}>← Semua hasil untuk {q ? `"${q}"` : 'pencarian'} (katalog, teks, video)</a></p>
 
     <form action="/search/text/" method="GET" role="search" class="ft-form">
       <div class="ft-form__row">
@@ -159,7 +158,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
           ))}
         </ul>
         {searchable !== null && searchable > 0 && (
-          <p class="ft-start__note">Mencari di isi {count.format(searchable)} buku yang teksnya sudah diproses, sekaligus di judul dan subtitel video. Buku yang belum diproses (OCR) belum bisa dicari di sini; cari judulnya lewat tab Katalog.</p>
+          <p class="ft-start__note">Mencari di isi {count.format(searchable)} buku yang teksnya sudah diproses, sekaligus di judul dan subtitel video. Buku yang belum diproses (OCR) belum bisa dicari di sini; judul dan penulisnya ada di <a href="/search/">pencarian utama</a>.</p>
         )}
       </section>
     )}
@@ -169,7 +168,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
 
     {searchDown && (
       <div class="ft-notice" role="status">
-        <p>Pencarian di dalam teks sedang tidak tersedia. Coba lagi beberapa saat lagi, atau pakai <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.</p>
+        <p>Pencarian di dalam teks sedang tidak tersedia. Coba lagi beberapa saat lagi, atau lihat <a href={`/search/?q=${encodeURIComponent(q)}`}>hasil katalog</a>.</p>
       </div>
     )}
 
@@ -177,7 +176,7 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
       <div class="ft-empty" id="ft-empty">
         <p>Tidak ada buku atau video yang memuat kata itu.</p>
         <p class="ft-empty__suggest">
-          Periksa ejaan, kurangi jumlah kata, atau coba <a href={`/search/?q=${encodeURIComponent(q)}`}>pencarian katalog</a>.
+          Periksa ejaan, kurangi jumlah kata, atau lihat <a href={`/search/?q=${encodeURIComponent(q)}`}>hasil katalog</a>.
         </p>
       </div>
     )}
@@ -300,7 +299,9 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
 </BaseLayout>
 
 <style>
-  .ft-title { font-size: 1.5rem; font-weight: 700; margin: 0 0 0.75rem; }
+  .ft-title { font-size: 1.5rem; font-weight: 700; margin: 0 0 0.25rem; }
+  .ft-back { margin: 0 0 1rem; font-size: 0.88rem; }
+  .ft-back a { display: inline-flex; align-items: center; min-height: 40px; color: var(--muted-strong); }
 
   .ft-form { margin-bottom: 1.25rem; }
   .ft-form__row { display: flex; gap: 0.5rem; }
