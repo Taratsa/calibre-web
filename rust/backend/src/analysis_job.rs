@@ -645,6 +645,10 @@ pub(crate) fn build_corpus(
         if let Value::Map(entities) = crate::entity_stats::summary(cache_directory) {
             map.set("entities", entities);
         }
+        // The Galeri scan keeps the same kind of log: what each engine carried and what it cost.
+        if let Value::Map(gallery) = crate::gallery_stats::summary(cache_directory) {
+            map.set("gallery", gallery);
+        }
         map
     });
     let documents = builder.document_count();

@@ -20,6 +20,30 @@ const formatDecimalBytes = (bytes: number): string => {
   return `${value.toFixed(value >= 100 || unit === 0 ? 0 : 1)} ${units[unit]}`;
 };
 
+/** What the Galeri photo scan used, from its attempt log (`gallery_attempts.jsonl`); absent until a scan has run. */
+interface GalleryResources {
+  since: string;
+  last: string | null;
+  files: number;
+  files_done: number;
+  files_failed: number;
+  units: number;
+  photos: number;
+  wall_hours: number;
+  units_per_second: number;
+  render_hours: number;
+  encode_hours: number;
+  /** Process CPU time of the files that could be measured. */
+  cpu_hours: number;
+  cpu_measured_files: number;
+  failovers: number;
+  /** [kind, units, busy hours, units per busy second, share of all units, bytes sent, retries] */
+  engines: [string, number, number, number, number, number, number][];
+  causes: [string, number][];
+  /** [day, units, photos, wall hours] */
+  per_day: [string, number, number, number][];
+}
+
 /** Estimates from the retained OCR cache; absent from a corpus built before they existed. */
 interface OcrResources {
   bytes_sent: number;
@@ -79,6 +103,7 @@ interface Corpus {
   cloud: [string, number, number][];
   /** OCR throughput of the PDFs and the log of every attempt; absent until a corpus rebuild writes it. */
   ocr?: OcrStats;
+  gallery?: GalleryResources;
 }
 interface Props {
   corpus: Corpus;
@@ -98,6 +123,9 @@ const maxBigram = Math.max(...ngrams.bigrams.map(g => g[1]), 1);
 const maxTrigram = Math.max(...ngrams.trigrams.map(g => g[1]), 1);
 const maxBin = Math.max(...lengths.bins.map(b => b[2]), 1);
 const ocr = corpus.ocr;
+const gallery = corpus.gallery;
+const engineName: Record<string, string> = { local: 'Mesin ini (CPU server)', remote: 'Server deteksi jauh' };
+const maxGalleryDay = Math.max(...(gallery?.per_day ?? []).map(d => d[3]), 1);
 const maxOcrDay = Math.max(...(ocr?.per_day ?? []).map(d => d[2]), 1);
 const attemptsDone = ocr ? ocr.attempts.ready + ocr.attempts.unavailable + ocr.attempts.no_text + ocr.attempts.not_found : 0;
 const failedShare = ocr && attemptsDone > 0 ? (attemptsDone - ocr.attempts.ready) / attemptsDone : 0;
@@ -439,6 +467,63 @@ const lexicals: [string, string][] = [
             <li>Perkiraan dari hasil OCR tersimpan belum tersedia: korpus ini dibangun sebelum angka itu dicatat. Jalankan analisis teks lagi untuk memunculkannya.</li>
           )}
         </ul>
+      </div>
+    </details>
+  )}
+  {gallery && (
+    <details class="ta-panel">
+      <summary><h3>Sumber daya pemindaian foto (Galeri)</h3></summary>
+      <div class="ta-body">
+        <p class="ta-muted">
+          Dari catatan pemindaian sejak {gallery.since}{gallery.last && gallery.last !== gallery.since ? ` sampai ${gallery.last}` : ''}.
+          Waktu dihitung dari sisi server ini: waktu server deteksi jauh sudah termasuk jaringan dan antriannya, dan beban GPU atau CPU di
+          sana tidak terlihat dari sini sehingga tidak diperkirakan. Satuan adalah halaman PDF atau gambar EPUB.
+        </p>
+        <dl class="ta-grid">
+          <div><dt>Berkas dikerjakan (selesai / gagal)</dt><dd>{n(gallery.files)} ({n(gallery.files_done)} / {n(gallery.files_failed)})</dd></div>
+          <div><dt>Halaman atau gambar diproses</dt><dd>{n(gallery.units)}</dd></div>
+          <div><dt>Foto ditemukan</dt><dd>{n(gallery.photos)}</dd></div>
+          <div><dt>Jam dinding yang dipakai</dt><dd>{hours(gallery.wall_hours)} jam</dd></div>
+          <div><dt>Halaman per detik (keseluruhan)</dt><dd>{dec.format(gallery.units_per_second)}</dd></div>
+          <div><dt>Jam merender halaman PDF</dt><dd>{hours(gallery.render_hours)} jam</dd></div>
+          <div><dt>Jam memotong dan menyandikan foto</dt><dd>{hours(gallery.encode_hours)} jam</dd></div>
+          <div><dt>Waktu CPU server ini (diukur pada {n(gallery.cpu_measured_files)} berkas)</dt><dd>{gallery.cpu_measured_files > 0 ? `${hours(gallery.cpu_hours)} jam` : '-'}</dd></div>
+          <div><dt>Halaman dialihkan ke mesin lain (mesin berhenti menjawab)</dt><dd>{n(gallery.failovers)}</dd></div>
+        </dl>
+        {gallery.engines.length > 0 && (
+          <>
+            <h4>Pembagian kerja menurut perangkat keras</h4>
+            <dl class="ta-grid">
+              {gallery.engines.map(([kind, units, busy, rate, share, bytes, retries]) => (
+                <div>
+                  <dt>{engineName[kind] ?? kind}</dt>
+                  <dd>
+                    {n(units)} halaman ({dec.format(share * 100)}%) · {hours(busy)} jam sibuk · {dec.format(rate)} halaman/detik
+                    {bytes > 0 ? ` · ${formatDecimalBytes(bytes)} terkirim` : ''}{retries > 0 ? ` · ${n(retries)} percobaan ulang` : ''}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+        {gallery.causes.length > 0 && (
+          <>
+            <h4>Penyebab kegagalan</h4>
+            <dl class="ta-grid">
+              {gallery.causes.map(([cause, count]) => <div><dt>{cause}</dt><dd>{n(count)}</dd></div>)}
+            </dl>
+          </>
+        )}
+        {gallery.per_day.length > 1 && (
+          <>
+            <h4>Jam dinding per hari</h4>
+            <ol class="ta-rank" aria-label="Jam pemindaian foto per hari">
+              {gallery.per_day.slice(-30).map(([day, , photos, value]) => (
+                <li><span>{day}</span><span class="ta-rank__bar" aria-hidden="true"><i style={`width:${(value / maxGalleryDay) * 100}%`}></i></span><b>{dec.format(value)} · {n(photos)} foto</b></li>
+              ))}
+            </ol>
+          </>
+        )}
       </div>
     </details>
   )}

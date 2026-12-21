@@ -1653,6 +1653,14 @@ Two live search systems (plus the legacy advanced-search form):
   page by page (a book resumes at its first unscanned page; a changed PDF size/mtime restarts that book), a failed book
   does not stop the others, and a book or PDF format deleted through the Rust paths is dropped (`gallery::forget`; the
   job also prunes books whose PDF is gone).
+- **Shared inference and cost (2026-12-21)**: `gallery_engines.rs` runs the in-process model and every remote server in
+  `PHOTO_URL` (comma separated) as one pool on a shared page queue (`PHOTO_LOCAL=1` adds the local model; production has
+  both). Measured on book 704, 40 pages with the production setup: 0.47 pages/s against 0.21-0.23 on the remote alone;
+  local carried 29 pages in 43 s busy, remote 11 in 78 s (5.8 MB sent), 193 s of process CPU over 86 s wall (~2.2 cores).
+  An engine that stops answering hands its page to another and is probed back in; only when all are down does the scan stop
+  (before, one remote timeout ended the whole run). `gallery_stats.rs` logs one line per file to
+  `analysis/gallery_attempts.jsonl` and adds a `gallery` object to `corpus.json` (panel "Sumber daya pemindaian foto" on
+  `/data`, after the next corpus rebuild); host load of a remote server is not visible and not estimated.
 - Run: dashboard button "Scan PDFs for photographs (Galeri)" (`POST /admin/gallery/scan`, queue job "Photo Gallery Scan"),
   or `taratsa_backend gallery-scan [book id] [page limit]`. The model (`rfdetr-medium.onnx`, 134 MB, SHA-256 pinned in the
   Dockerfile `models` stage) lands in `assets/sentiment_model/`; `PHOTO_MODEL_PATH` overrides it.

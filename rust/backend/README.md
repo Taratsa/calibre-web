@@ -93,14 +93,25 @@ Each completed page and its photos are saved together. Do not run a CLI scan and
 at the same time. `PHOTO_THREADS` controls CPU inference threads (default half the available cores,
 at most four by default). An explicit setting can use all cores in the scanner's CPU affinity mask.
 
-`PHOTO_URL` (e.g. `http://100.73.167.16:8091`) sends each page to a remote `rfdetr_server`
-(`rust/rfdetr_photo/src/bin/rfdetr_server.rs`) instead of loading the model in this process. The page goes over as
-a fast-compressed PNG (lossless, so boxes match the local detector; a JPEG moved scores by 0.002), `/healthz` is
-checked once at start (a refusal fails the run like a missing model file). A page the server does not answer (a
-refused or timed-out connection, or a 503 "busy") is retried three times, after 5 s, 15 s and 30 s; a fourth failure
-ends the scan with what was committed kept. Unset, the local model is used.
-The score threshold is 0.45 (`THRESHOLD`); pages already scanned at the earlier 0.65 are not rescanned.
-The remote server is CPU-only and serves one page at a time.
+Engines (`gallery_engines.rs`): the in-process RF-DETR model and any number of remote `rfdetr_server`s
+(`rust/rfdetr_photo/src/bin/rfdetr_server.rs`) share ONE queue of pages, each on its own thread, so faster hardware
+simply takes more pages and nothing is split in advance. `PHOTO_URL` lists the servers (comma separated, e.g.
+`http://100.73.167.16:8091`); `PHOTO_LOCAL=1|0` adds or removes the in-process model (unset: used only when `PHOTO_URL`
+is empty, so a one-engine install behaves as before; `PHOTO_THREADS` sizes it). poppler renders ahead while pages are in
+flight (one per engine, plus one), and results are committed in page order, so `scans.done` still means "pages 1..=done
+are finished" and a cancel loses at most the pages in flight. A remote page goes over as a fast-compressed PNG (lossless,
+so boxes match the local detector); a request with no answer is retried three times (5 s, 15 s, 30 s); an engine that
+still does not answer hands its page to another engine and is probed every 5 s until it is back. Only when EVERY engine
+is down does the scan end, with what was committed kept. A start where no engine answers fails like a missing model.
+The score threshold is 0.45 (`THRESHOLD`); pages already scanned at the earlier 0.65 are not rescanned. The remote
+server is CPU-only and serves one page at a time.
+
+Cost (`gallery_stats.rs`): like OCR, every file the scan works on appends one line to
+`<OCR cache dir>/../analysis/gallery_attempts.jsonl` (outcome, units, photos, wall, render and encode time, this
+process's CPU time from `/proc/self/stat`, and per engine kind `local`/`remote` the units, busy time, request bytes and
+retries) and the corpus rebuild attaches a `gallery` summary to `corpus.json`, shown on `/data` ("Sumber daya pemindaian
+foto"). A remote engine's time is the caller's view (network and the server's queue included); the load on that host is
+not visible and is not estimated. No titles or host names are logged.
 
 ### Read-only operator API
 

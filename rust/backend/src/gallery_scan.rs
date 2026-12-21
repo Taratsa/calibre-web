@@ -8,13 +8,17 @@
 //! source drops the book's photos and starts over. A failure on one book is kept, the scan goes on with the other
 //! books, and the run ends in an error that lists every failure; whatever was committed stays.
 
+use crate::gallery_engines::{DetectorDown, EngineKind, Pending, Pool, Reply, is_model_error};
+use crate::gallery_stats::{self, Attempt, Engine, Outcome};
 use crate::settings::Settings;
 use anyhow::{Context, Result, anyhow, bail};
 use image::RgbImage;
 use rusqlite::{OptionalExtension, params};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 /// Detector score threshold. Pages scanned earlier at 0.65 keep their crops (a scan resumes at its first unscanned page).
 const THRESHOLD: f32 = 0.45;
@@ -33,138 +37,14 @@ const MAX_EDGE: u32 = 1800;
 /// A page scan is at least this long on its longest side and this share paper white (luma >= 230).
 const PAGE_MIN_EDGE: u32 = 1000;
 const PAGE_WHITE_SHARE: f64 = 0.75;
-const DEFAULT_MODEL: &str = "/app/calibre-web/assets/sentiment_model/rfdetr-medium.onnx";
 
-/// A box found on a page: `(x1, y1, x2, y2, score)` in page pixels.
-type Detection = (f32, f32, f32, f32, f32);
-
-/// Where pages are sent for detection: the model loaded in this process, or the `rfdetr_server` named by `PHOTO_URL`
-/// (`rust/rfdetr_photo/src/bin/rfdetr_server.rs`, `POST /detect?threshold=`; same model, same guardrails, so the boxes
-/// are the same either way).
-enum Backend {
-    Local(rfdetr_photo::Detector),
-    Remote(RemoteDetector),
-}
-
-impl Backend {
-    fn detect(&mut self, page: &RgbImage, threshold: f32) -> Result<Vec<Detection>> {
-        match self {
-            Self::Local(detector) => detector.detect(page, threshold),
-            Self::Remote(remote) => remote.detect(page, threshold),
-        }
-    }
-}
-
-/// The remote detector stopped answering: every later page would fail the same way, so the scan ends and what was
-/// committed stays, to be resumed once the service is back.
-#[derive(Debug)]
-struct DetectorDown;
-
-impl std::fmt::Display for DetectorDown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("remote photo detector unreachable")
-    }
-}
-
-impl std::error::Error for DetectorDown {}
-
-/// Waits before each of the three retries of a request the remote detector did not answer. The server handles one page
-/// at a time on CPU and can leave a connect hanging while it works, so the waits are long enough to ride that out.
-const RETRY_WAITS: [std::time::Duration; 3] = [
-    std::time::Duration::from_secs(5),
-    std::time::Duration::from_secs(15),
-    std::time::Duration::from_secs(30),
-];
-
-struct RemoteDetector {
-    base: String,
-    client: reqwest::blocking::Client,
-    retry_waits: [std::time::Duration; 3],
-}
-
-#[derive(serde::Deserialize)]
-struct RemoteReply {
-    detections: Vec<RemoteBox>,
-}
-
-#[derive(serde::Deserialize)]
-struct RemoteBox {
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    score: f32,
-}
-
-impl RemoteDetector {
-    /// The server answers `/healthz` before any page is sent; a refusal here is a configuration error, not a page error.
-    fn connect(base: &str) -> Result<Self> {
-        let client = reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            // One page takes 7 s on the CPU server and its requests are served one at a time.
-            .timeout(std::time::Duration::from_secs(180))
-            .build()?;
-        let base = base.trim().trim_end_matches('/').to_owned();
-        client
-            .get(format!("{base}/healthz"))
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .with_context(|| format!("remote photo detector {base} is not answering"))?;
-        Ok(Self {
-            base,
-            client,
-            retry_waits: RETRY_WAITS,
-        })
-    }
-
-    fn detect(&self, page: &RgbImage, threshold: f32) -> Result<Vec<Detection>> {
-        use image::ImageEncoder;
-        // Lossless, so the boxes match the in-process detector (JPEG moved scores by 0.002 on a test page).
-        let mut png = Vec::new();
-        image::codecs::png::PngEncoder::new_with_quality(
-            &mut png,
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Sub,
-        )
-        .write_image(
-            page.as_raw(),
-            page.width(),
-            page.height(),
-            image::ExtendedColorType::Rgb8,
-        )?;
-        let url = format!("{}/detect?threshold={threshold}", self.base);
-        let mut last = None;
-        // One try plus three retries, each after a longer wait; only then is the server taken to be down.
-        for attempt in 0..=self.retry_waits.len() {
-            if let Some(wait) = attempt.checked_sub(1).map(|i| self.retry_waits[i]) {
-                std::thread::sleep(wait);
-            }
-            match self.client.post(&url).body(png.clone()).send() {
-                // Busy (the server takes four connections): wait and ask again.
-                Ok(response) if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
-                    last = Some(anyhow!("remote detector busy"));
-                }
-                Ok(response) if response.status().is_success() => {
-                    let reply: RemoteReply =
-                        response.json().context("reading the detector's answer")?;
-                    return Ok(reply
-                        .detections
-                        .into_iter()
-                        .map(|b| (b.x1, b.y1, b.x2, b.y2, b.score))
-                        .collect());
-                }
-                Ok(response) => {
-                    let status = response.status();
-                    let body = response.text().unwrap_or_default();
-                    bail!("remote detector answered {status}: {body}");
-                }
-                Err(error) => last = Some(anyhow::Error::new(error)),
-            }
-        }
-        Err(last
-            .unwrap_or_else(|| anyhow!("remote detector gave no answer"))
-            .context(DetectorDown))
-    }
+/// How the turn of one file ended.
+enum FileEnd {
+    /// Already complete; nothing was done.
+    Skipped,
+    Done,
+    /// Units remain (cancelled or the page limit was reached).
+    Partial,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -194,12 +74,27 @@ struct Run<'a, P: Fn(f64, String), C: Fn() -> bool> {
     limit: usize,
     progress: P,
     cancelled: C,
-    detector: Option<Backend>,
+    /// Where `gallery_attempts.jsonl` goes (beside the OCR cache).
+    cache_dir: PathBuf,
+    pool: Option<Pool>,
     pages: usize,
     photos: usize,
     skipped: usize,
-    /// Time spent rendering and detecting (not waiting on the database), the base of the speed shown.
+    /// Wall time spent on the pages of this run (rendering and detecting overlap, the database is not counted), the
+    /// base of the speed shown.
     busy: std::time::Duration,
+    /// Counters of the file in hand, reset per file and written to the attempt log when it ends.
+    file: FileCost,
+}
+
+/// What one file cost, by hardware (see `gallery_stats`).
+#[derive(Default)]
+struct FileCost {
+    units: u64,
+    photos: u64,
+    render: std::time::Duration,
+    encode: std::time::Duration,
+    engines: BTreeMap<&'static str, Engine>,
 }
 
 /// `3.42 pages/s`, or nothing before a page has been timed.
@@ -243,11 +138,13 @@ pub fn scan(
         limit,
         progress,
         cancelled,
-        detector: None,
+        cache_dir: gallery_stats::default_cache_dir(),
+        pool: None,
         pages: 0,
         photos: 0,
         skipped: 0,
         busy: std::time::Duration::ZERO,
+        file: FileCost::default(),
     };
     let total = books.len();
     let mut failures = Vec::new();
@@ -262,9 +159,7 @@ pub fn scan(
             break;
         }
         if let Err(error) = run.book(pdf, index, total) {
-            if (run.detector.is_none() && is_model_error(&error))
-                || error.downcast_ref::<DetectorDown>().is_some()
-            {
+            if is_model_error(&error) || error.downcast_ref::<DetectorDown>().is_some() {
                 // Nothing can be scanned without the model; every other book would fail the same way.
                 return Err(error);
             }
@@ -295,23 +190,54 @@ pub fn scan(
     Ok(summary)
 }
 
-#[derive(Debug)]
-struct ModelError;
-
-impl std::fmt::Display for ModelError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("photo detector unavailable")
-    }
-}
-
-impl std::error::Error for ModelError {}
-
-fn is_model_error(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<ModelError>().is_some()
-}
-
 impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
+    /// Scan one file and log what it cost (`gallery_attempts.jsonl`). A file that was already complete costs nothing
+    /// and is not logged.
     fn book(&mut self, file: &Source, index: usize, total: usize) -> Result<()> {
+        self.file = FileCost::default();
+        let failovers_before = self.pool.as_ref().map_or(0, Pool::failovers);
+        let started = std::time::Instant::now();
+        let cpu_before = gallery_stats::process_cpu_ms();
+        let result = self.scan_file(file, index, total);
+        let outcome = match &result {
+            Ok(FileEnd::Skipped) => return Ok(()),
+            Ok(FileEnd::Done) => Outcome::Done,
+            Ok(FileEnd::Partial) => Outcome::Partial,
+            Err(_) => Outcome::Failed,
+        };
+        let engines = std::mem::take(&mut self.file.engines)
+            .into_iter()
+            .map(|(kind, engine)| (kind.to_owned(), engine))
+            .collect();
+        let failovers = self
+            .pool
+            .as_ref()
+            .map_or(0, Pool::failovers)
+            .saturating_sub(failovers_before);
+        gallery_stats::record(
+            &self.cache_dir,
+            &Attempt {
+                at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                book: file.id,
+                format: file.kind.name().to_owned(),
+                outcome,
+                units: self.file.units,
+                photos: self.file.photos,
+                wall_ms: started.elapsed().as_millis() as u64,
+                render_ms: self.file.render.as_millis() as u64,
+                encode_ms: self.file.encode.as_millis() as u64,
+                cpu_ms: cpu_before
+                    .zip(gallery_stats::process_cpu_ms())
+                    .map(|(before, after)| after.saturating_sub(before)),
+                engines,
+                failovers: failovers as u64,
+                reason: result.as_ref().err().map(|error| format!("{error:#}")),
+            },
+        );
+        result.map(|_| ())
+    }
+
+    fn scan_file(&mut self, file: &Source, index: usize, total: usize) -> Result<FileEnd> {
         let source = crate::gallery::source(&file.path)
             .with_context(|| format!("reading {}", file.path.display()))?;
         let format = file.kind.name();
@@ -333,7 +259,7 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
             ),
             Kind::Pdf => None,
         };
-        let (mut done, pages) = match known {
+        let (done, pages) = match known {
             Some((stored, done, pages)) if stored == source => (done, pages),
             other => {
                 let pages = match &epub_images {
@@ -358,136 +284,221 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         };
         if done >= pages {
             self.skipped += 1;
-            return Ok(());
+            return Ok(FileEnd::Skipped);
         }
         let mut archive = match file.kind {
             Kind::Epub => Some(zip::ZipArchive::new(std::fs::File::open(&file.path)?)?),
             Kind::Pdf => None,
         };
-        let mut renderer = if file.kind == Kind::Pdf {
-            let last = if self.limit == 0 {
-                pages
-            } else {
-                pages.min(done.saturating_add_unsigned((self.limit - self.pages) as u64))
-            };
-            Some(PageStream::start(&file.path, done + 1, last)?)
+        let remaining = if self.limit == 0 {
+            i64::MAX
         } else {
-            None
+            i64::try_from(self.limit.saturating_sub(self.pages)).unwrap_or(i64::MAX)
         };
-        while done < pages {
-            if (self.cancelled)() || (self.limit > 0 && self.pages >= self.limit) {
-                break;
-            }
-            let unit = done + 1;
-            let fraction = if self.limit > 0 {
-                self.pages as f64 / self.limit as f64
-            } else {
-                (index as f64 + done as f64 / pages as f64) / total as f64
-            };
-            let what = match file.kind {
-                Kind::Pdf => "page",
-                Kind::Epub => "image",
-            };
-            let rate = speed(self.pages, self.busy)
-                .map(|rate| format!(", {rate}"))
-                .unwrap_or_default();
-            (self.progress)(
-                fraction.min(0.999),
-                format!(
-                    "Book {} {format} {what} {unit}/{pages} ({} photo(s) so far{rate})",
-                    file.id, self.photos
-                ),
-            );
-            let started = std::time::Instant::now();
-            let crops = match (&epub_images, archive.as_mut()) {
-                (Some(images), Some(archive)) => {
-                    let image = usize::try_from(unit - 1)
-                        .ok()
-                        .and_then(|at| images.get(at))
-                        .ok_or_else(|| {
-                            anyhow!("the EPUB lists {} images, not {unit}", images.len())
-                        })?;
-                    self.epub_crops(archive, image)
-                        .with_context(|| format!("image {unit} ({})", image.member))?
-                }
-                _ => {
-                    let image = renderer
-                        .as_mut()
-                        .expect("PDF renderer")
-                        .read(unit)
-                        .with_context(|| format!("page {unit}"))?;
-                    let detections = self.detector()?.detect(&image, THRESHOLD)?;
-                    crops_of(&image, detections)?
-                }
-            };
-            self.busy += started.elapsed();
-            let tx = conn.transaction()?;
-            for crop in &crops {
-                tx.execute(
-                    "INSERT INTO photos (book, format, page, width, height, score, alt, image)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        file.id,
-                        format,
-                        unit,
-                        crop.width,
-                        crop.height,
-                        crop.score,
-                        crop.alt,
-                        crop.image
-                    ],
-                )?;
-            }
+        let last = pages.min(done.saturating_add(remaining));
+        let loop_started = std::time::Instant::now();
+        let reached = if file.kind == Kind::Pdf {
+            self.pdf_pages(file, &mut conn, done, last, pages, index, total)
+        } else {
+            self.epub_images(
+                file,
+                &mut conn,
+                &mut archive,
+                epub_images.as_deref().unwrap_or(&[]),
+                done,
+                last,
+                pages,
+                index,
+                total,
+            )
+        };
+        self.busy += loop_started.elapsed();
+        Ok(if reached? >= pages {
+            FileEnd::Done
+        } else {
+            FileEnd::Partial
+        })
+    }
+
+    /// Commit the crops of one unit and move the file counter, in one transaction.
+    fn commit(
+        &mut self,
+        conn: &mut rusqlite::Connection,
+        file: &Source,
+        unit: i64,
+        crops: &[Crop],
+    ) -> Result<()> {
+        let format = file.kind.name();
+        let tx = conn.transaction()?;
+        for crop in crops {
             tx.execute(
-                "UPDATE scans SET done = ?3 WHERE book = ?1 AND format = ?2",
-                params![file.id, format, unit],
+                "INSERT INTO photos (book, format, page, width, height, score, alt, image)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    file.id,
+                    format,
+                    unit,
+                    crop.width,
+                    crop.height,
+                    crop.score,
+                    crop.alt,
+                    crop.image
+                ],
             )?;
-            tx.commit()?;
-            self.photos += crops.len();
-            self.pages += 1;
-            done = unit;
         }
+        tx.execute(
+            "UPDATE scans SET done = ?3 WHERE book = ?1 AND format = ?2",
+            params![file.id, format, unit],
+        )?;
+        tx.commit()?;
+        self.photos += crops.len();
+        self.pages += 1;
+        self.file.units += 1;
+        self.file.photos += crops.len() as u64;
         Ok(())
     }
 
-    fn detector(&mut self) -> Result<&mut Backend> {
-        if self.detector.is_none() {
-            if let Some(url) = std::env::var("PHOTO_URL")
-                .ok()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-            {
-                self.detector = Some(Backend::Remote(
-                    RemoteDetector::connect(&url).map_err(|error| error.context(ModelError))?,
-                ));
-                return self
-                    .detector
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("photo detector unavailable"));
-            }
-            let model = std::env::var("PHOTO_MODEL_PATH")
-                .ok()
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-            let cores = std::thread::available_parallelism().map_or(1, usize::from);
-            let threads = std::env::var("PHOTO_THREADS")
-                .ok()
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or_else(|| (cores / 2).min(4))
-                .clamp(1, cores);
-            let environment = taratsa_text::onnx_environment().map_err(anyhow::Error::msg);
-            let detector = environment.and_then(|environment| {
-                rfdetr_photo::Detector::with_environment(environment, &model, threads)
-            });
-            self.detector = Some(Backend::Local(
-                detector
-                    .with_context(|| format!("loading photo model {model}"))
-                    .map_err(|error| error.context(ModelError))?,
-            ));
+    fn report(&self, file: &Source, unit: i64, pages: i64, index: usize, total: usize, done: i64) {
+        let fraction = if self.limit > 0 {
+            self.pages as f64 / self.limit as f64
+        } else {
+            (index as f64 + done as f64 / pages as f64) / total as f64
+        };
+        let what = match file.kind {
+            Kind::Pdf => "page",
+            Kind::Epub => "image",
+        };
+        let rate = speed(self.pages, self.busy)
+            .map(|rate| format!(", {rate}"))
+            .unwrap_or_default();
+        let engines = self
+            .pool
+            .as_ref()
+            .map(|pool| format!(", {} detector(s)", pool.kinds().len()))
+            .unwrap_or_default();
+        (self.progress)(
+            fraction.min(0.999),
+            format!(
+                "Book {} {} {what} {unit}/{pages} ({} photo(s) so far{rate}{engines})",
+                file.id,
+                file.kind.name(),
+                self.photos
+            ),
+        );
+    }
+
+    /// Pages of a PDF: poppler renders ahead, every engine takes the next page from one queue, and the results are
+    /// committed strictly in page order so `scans.done` still means "pages 1..=done are finished". Returns the last
+    /// page committed.
+    #[allow(clippy::too_many_arguments)]
+    fn pdf_pages(
+        &mut self,
+        file: &Source,
+        conn: &mut rusqlite::Connection,
+        mut done: i64,
+        last: i64,
+        pages: i64,
+        index: usize,
+        total: usize,
+    ) -> Result<i64> {
+        if done >= last {
+            return Ok(done);
         }
-        self.detector
-            .as_mut()
+        let window = self.pool()?.window();
+        let mut renderer = PageStream::start(&file.path, done + 1, last)?;
+        // Pages sent to an engine whose answer has not been read yet, oldest first.
+        let mut flight: VecDeque<(i64, Arc<RgbImage>, Pending)> = VecDeque::new();
+        let mut next = done + 1;
+        loop {
+            if (self.cancelled)() {
+                // Pages still in flight are dropped; a rerun starts at `done + 1` and does them again.
+                return Ok(done);
+            }
+            if next <= last && flight.len() < window {
+                self.report(file, next, pages, index, total, done);
+                let started = std::time::Instant::now();
+                let image = Arc::new(
+                    renderer
+                        .read(next)
+                        .with_context(|| format!("page {next}"))?,
+                );
+                self.file.render += started.elapsed();
+                let pending = self.pool()?.submit(Arc::clone(&image), THRESHOLD)?;
+                flight.push_back((next, image, pending));
+                next += 1;
+                continue;
+            }
+            let Some((unit, image, pending)) = flight.pop_front() else {
+                return Ok(done);
+            };
+            let reply = pending.wait()?;
+            self.account(&reply);
+            let boxes = reply.result.with_context(|| format!("page {unit}"))?.boxes;
+            let started = std::time::Instant::now();
+            let crops = crops_of(&image, boxes)?;
+            self.file.encode += started.elapsed();
+            self.commit(conn, file, unit, &crops)?;
+            done = unit;
+        }
+    }
+
+    /// Images of an EPUB, one after the other (most are kept whole and never reach a detector).
+    #[allow(clippy::too_many_arguments)]
+    fn epub_images(
+        &mut self,
+        file: &Source,
+        conn: &mut rusqlite::Connection,
+        archive: &mut Option<zip::ZipArchive<std::fs::File>>,
+        images: &[crate::ocr_epub::EpubImage],
+        mut done: i64,
+        last: i64,
+        pages: i64,
+        index: usize,
+        total: usize,
+    ) -> Result<i64> {
+        while done < last {
+            if (self.cancelled)() {
+                break;
+            }
+            let unit = done + 1;
+            self.report(file, unit, pages, index, total, done);
+            let archive = archive.as_mut().expect("EPUB archive");
+            let image = usize::try_from(unit - 1)
+                .ok()
+                .and_then(|at| images.get(at))
+                .ok_or_else(|| anyhow!("the EPUB lists {} images, not {unit}", images.len()))?;
+            let crops = self
+                .epub_crops(archive, image)
+                .with_context(|| format!("image {unit} ({})", image.member))?;
+            self.commit(conn, file, unit, &crops)?;
+            done = unit;
+        }
+        Ok(done)
+    }
+
+    /// The engines, started on first use.
+    fn pool(&mut self) -> Result<&Pool> {
+        if self.pool.is_none() {
+            self.pool = Some(Pool::from_env()?);
+        }
+        self.pool
+            .as_ref()
             .ok_or_else(|| anyhow!("photo detector unavailable"))
+    }
+
+    /// Fold what one detection cost into the counters of the file in hand.
+    fn account(&mut self, reply: &Reply) {
+        let kind = match self.pool.as_ref().map(|pool| pool.kinds()[reply.engine]) {
+            Some(EngineKind::Remote) => EngineKind::Remote,
+            _ => EngineKind::Local,
+        };
+        let engine = self.file.engines.entry(kind.name()).or_default();
+        engine.units += 1;
+        engine.busy_ms += reply.elapsed.as_millis() as u64;
+        if let Ok(done) = &reply.result {
+            engine.bytes += done.bytes_sent;
+            engine.retries += u64::from(done.retries);
+        }
     }
 
     /// The crops of one EPUB image: the whole picture when it is an illustration, the detector's crops when it is a scan
@@ -516,8 +527,10 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         let decoded = image::load_from_memory(&bytes)?;
         let rgb = flatten_on_white(&decoded);
         if looks_like_a_text_page(&rgb) {
-            let detections = self.detector()?.detect(&rgb, THRESHOLD)?;
-            return crops_of(&rgb, detections);
+            let reply = self.pool()?.detect(rgb.clone(), THRESHOLD)?;
+            self.account(&reply);
+            let boxes = reply.result?.boxes;
+            return crops_of(&rgb, boxes);
         }
         let rgb = fit_within(rgb, MAX_EDGE);
         let (width, height) = rgb.dimensions();
@@ -532,7 +545,10 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
 }
 
 /// Crop each detection out of `page` and encode it.
-fn crops_of(page: &RgbImage, detections: Vec<(f32, f32, f32, f32, f32)>) -> Result<Vec<Crop>> {
+fn crops_of(
+    page: &RgbImage,
+    detections: Vec<crate::gallery_engines::Detection>,
+) -> Result<Vec<Crop>> {
     let (page_w, page_h) = page.dimensions();
     let mut crops = Vec::with_capacity(detections.len());
     for (x1, y1, x2, y2, score) in detections {
@@ -859,127 +875,6 @@ fn read_ppm(input: &mut impl BufRead) -> Result<RgbImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// One-connection-at-a-time HTTP server that answers each request with the next canned `(status, body)`.
-    fn canned_server(
-        replies: Vec<(&'static str, &'static str)>,
-    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for (status, body) in replies {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                seen.push(line.trim().to_owned());
-                let mut length = 0usize;
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    let header = header.trim_end().to_ascii_lowercase();
-                    if header.is_empty() {
-                        break;
-                    }
-                    if let Some(value) = header.strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                std::io::copy(
-                    &mut reader.by_ref().take(length as u64),
-                    &mut std::io::sink(),
-                )
-                .unwrap();
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            }
-            seen
-        });
-        (base, handle)
-    }
-
-    #[test]
-    fn the_remote_detector_retries_a_busy_server_and_reads_the_boxes() {
-        let (base, server) = canned_server(vec![
-            ("200 OK", "{\"ok\":true,\"provider\":\"cpu\"}"),
-            ("503 Service Unavailable", "{\"error\":\"busy\"}"),
-            (
-                "200 OK",
-                "{\"width\":8,\"height\":8,\"threshold\":0.45,\"detections\":[{\"x1\":1.5,\"y1\":2.0,\"x2\":6.0,\"y2\":7.5,\"score\":0.9123}]}",
-            ),
-        ]);
-        let mut remote = RemoteDetector::connect(&base).unwrap();
-        remote.retry_waits = [std::time::Duration::from_millis(10); 3];
-        let boxes = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap();
-        assert_eq!(boxes, vec![(1.5, 2.0, 6.0, 7.5, 0.9123)]);
-        let seen = server.join().unwrap();
-        assert_eq!(seen[0], "GET /healthz HTTP/1.1");
-        assert_eq!(seen[1], "POST /detect?threshold=0.45 HTTP/1.1");
-        assert_eq!(
-            seen[2], seen[1],
-            "the busy answer is retried with the same request"
-        );
-    }
-
-    #[test]
-    fn a_server_error_is_a_page_error_but_an_unreachable_server_stops_the_scan() {
-        let (base, server) = canned_server(vec![
-            ("200 OK", "{\"ok\":true,\"provider\":\"cpu\"}"),
-            ("400 Bad Request", "{\"error\":\"cannot decode image\"}"),
-        ]);
-        let mut remote = RemoteDetector::connect(&base).unwrap();
-        remote.retry_waits = [std::time::Duration::from_millis(10); 3];
-        let error = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap_err();
-        assert!(error.downcast_ref::<DetectorDown>().is_none(), "{error:#}");
-        assert!(format!("{error:#}").contains("400"), "{error:#}");
-        server.join().unwrap();
-
-        // Nothing listens on the port any more: every retry fails to connect.
-        let error = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap_err();
-        assert!(error.downcast_ref::<DetectorDown>().is_some(), "{error:#}");
-        assert!(RemoteDetector::connect(&base).is_err());
-    }
-
-    #[test]
-    fn an_unanswered_request_is_retried_three_times_before_the_scan_gives_up() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        // A server that takes the connection and hangs up without answering, so every attempt fails.
-        let counter = std::thread::spawn(move || {
-            let mut accepted = 0;
-            listener.set_nonblocking(true).unwrap();
-            let mut quiet_since = std::time::Instant::now();
-            while quiet_since.elapsed() < std::time::Duration::from_millis(600) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        accepted += 1;
-                        drop(stream);
-                        quiet_since = std::time::Instant::now();
-                    }
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-                }
-            }
-            accepted
-        });
-        let mut remote = RemoteDetector {
-            base,
-            client: reqwest::blocking::Client::new(),
-            retry_waits: [std::time::Duration::from_millis(20); 3],
-        };
-        let error = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap_err();
-        assert!(error.downcast_ref::<DetectorDown>().is_some(), "{error:#}");
-        assert_eq!(counter.join().unwrap(), 4, "one try plus three retries");
-
-        // The production waits grow, so a server that is only slow for a moment is ridden out.
-        assert_eq!(RETRY_WAITS.len(), 3);
-        assert!(RETRY_WAITS.windows(2).all(|pair| pair[0] < pair[1]));
-        remote.retry_waits = RETRY_WAITS;
-    }
 
     #[test]
     fn crops_are_encoded_as_lossy_webp_of_the_crop_size() {
