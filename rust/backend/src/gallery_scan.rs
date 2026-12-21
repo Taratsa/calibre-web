@@ -16,8 +16,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Detector score threshold.
-const THRESHOLD: f32 = 0.65;
+/// Detector score threshold. Pages scanned earlier at 0.65 keep their crops (a scan resumes at its first unscanned page).
+const THRESHOLD: f32 = 0.45;
 /// Long side of the rendered page, in pixels.
 const PAGE_SCALE: u32 = 1800;
 /// An EPUB image smaller than this on its short side, or with fewer pixels, is an ornament or icon.
@@ -68,9 +68,18 @@ impl std::fmt::Display for DetectorDown {
 
 impl std::error::Error for DetectorDown {}
 
+/// Waits before each of the three retries of a request the remote detector did not answer. The server handles one page
+/// at a time on CPU and can leave a connect hanging while it works, so the waits are long enough to ride that out.
+const RETRY_WAITS: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(15),
+    std::time::Duration::from_secs(30),
+];
+
 struct RemoteDetector {
     base: String,
     client: reqwest::blocking::Client,
+    retry_waits: [std::time::Duration; 3],
 }
 
 #[derive(serde::Deserialize)]
@@ -91,7 +100,7 @@ impl RemoteDetector {
     /// The server answers `/healthz` before any page is sent; a refusal here is a configuration error, not a page error.
     fn connect(base: &str) -> Result<Self> {
         let client = reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
+            .connect_timeout(std::time::Duration::from_secs(10))
             // One page takes 7 s on the CPU server and its requests are served one at a time.
             .timeout(std::time::Duration::from_secs(180))
             .build()?;
@@ -101,7 +110,11 @@ impl RemoteDetector {
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .with_context(|| format!("remote photo detector {base} is not answering"))?;
-        Ok(Self { base, client })
+        Ok(Self {
+            base,
+            client,
+            retry_waits: RETRY_WAITS,
+        })
     }
 
     fn detect(&self, page: &RgbImage, threshold: f32) -> Result<Vec<Detection>> {
@@ -121,9 +134,10 @@ impl RemoteDetector {
         )?;
         let url = format!("{}/detect?threshold={threshold}", self.base);
         let mut last = None;
-        for attempt in 0..4u64 {
-            if attempt > 0 {
-                std::thread::sleep(std::time::Duration::from_secs(attempt));
+        // One try plus three retries, each after a longer wait; only then is the server taken to be down.
+        for attempt in 0..=self.retry_waits.len() {
+            if let Some(wait) = attempt.checked_sub(1).map(|i| self.retry_waits[i]) {
+                std::thread::sleep(wait);
             }
             match self.client.post(&url).body(png.clone()).send() {
                 // Busy (the server takes four connections): wait and ask again.
@@ -896,15 +910,16 @@ mod tests {
             ("503 Service Unavailable", "{\"error\":\"busy\"}"),
             (
                 "200 OK",
-                "{\"width\":8,\"height\":8,\"threshold\":0.65,\"detections\":[{\"x1\":1.5,\"y1\":2.0,\"x2\":6.0,\"y2\":7.5,\"score\":0.9123}]}",
+                "{\"width\":8,\"height\":8,\"threshold\":0.45,\"detections\":[{\"x1\":1.5,\"y1\":2.0,\"x2\":6.0,\"y2\":7.5,\"score\":0.9123}]}",
             ),
         ]);
-        let remote = RemoteDetector::connect(&base).unwrap();
-        let boxes = remote.detect(&RgbImage::new(8, 8), 0.65).unwrap();
+        let mut remote = RemoteDetector::connect(&base).unwrap();
+        remote.retry_waits = [std::time::Duration::from_millis(10); 3];
+        let boxes = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap();
         assert_eq!(boxes, vec![(1.5, 2.0, 6.0, 7.5, 0.9123)]);
         let seen = server.join().unwrap();
         assert_eq!(seen[0], "GET /healthz HTTP/1.1");
-        assert_eq!(seen[1], "POST /detect?threshold=0.65 HTTP/1.1");
+        assert_eq!(seen[1], "POST /detect?threshold=0.45 HTTP/1.1");
         assert_eq!(
             seen[2], seen[1],
             "the busy answer is retried with the same request"
@@ -917,16 +932,53 @@ mod tests {
             ("200 OK", "{\"ok\":true,\"provider\":\"cpu\"}"),
             ("400 Bad Request", "{\"error\":\"cannot decode image\"}"),
         ]);
-        let remote = RemoteDetector::connect(&base).unwrap();
-        let error = remote.detect(&RgbImage::new(8, 8), 0.65).unwrap_err();
+        let mut remote = RemoteDetector::connect(&base).unwrap();
+        remote.retry_waits = [std::time::Duration::from_millis(10); 3];
+        let error = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap_err();
         assert!(error.downcast_ref::<DetectorDown>().is_none(), "{error:#}");
         assert!(format!("{error:#}").contains("400"), "{error:#}");
         server.join().unwrap();
 
         // Nothing listens on the port any more: every retry fails to connect.
-        let error = remote.detect(&RgbImage::new(8, 8), 0.65).unwrap_err();
+        let error = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap_err();
         assert!(error.downcast_ref::<DetectorDown>().is_some(), "{error:#}");
         assert!(RemoteDetector::connect(&base).is_err());
+    }
+
+    #[test]
+    fn an_unanswered_request_is_retried_three_times_before_the_scan_gives_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        // A server that takes the connection and hangs up without answering, so every attempt fails.
+        let counter = std::thread::spawn(move || {
+            let mut accepted = 0;
+            listener.set_nonblocking(true).unwrap();
+            let mut quiet_since = std::time::Instant::now();
+            while quiet_since.elapsed() < std::time::Duration::from_millis(600) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        accepted += 1;
+                        drop(stream);
+                        quiet_since = std::time::Instant::now();
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+            accepted
+        });
+        let mut remote = RemoteDetector {
+            base,
+            client: reqwest::blocking::Client::new(),
+            retry_waits: [std::time::Duration::from_millis(20); 3],
+        };
+        let error = remote.detect(&RgbImage::new(8, 8), 0.45).unwrap_err();
+        assert!(error.downcast_ref::<DetectorDown>().is_some(), "{error:#}");
+        assert_eq!(counter.join().unwrap(), 4, "one try plus three retries");
+
+        // The production waits grow, so a server that is only slow for a moment is ridden out.
+        assert_eq!(RETRY_WAITS.len(), 3);
+        assert!(RETRY_WAITS.windows(2).all(|pair| pair[0] < pair[1]));
+        remote.retry_waits = RETRY_WAITS;
     }
 
     #[test]

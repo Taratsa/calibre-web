@@ -1639,7 +1639,7 @@ Two live search systems (plus the legacy advanced-search form):
 
 ### Galeri (`/galeri/`, 2026-12-19)
 - Photographs found on the pages of the library's PDFs, and illustrations from its EPUBs (2026-12-20, below). `rust/backend/src/gallery_scan.rs` renders each page with
-  `pdftoppm` (`poppler-utils`, 1800 px long edge), runs the RF-DETR-Medium detector (`rust/rfdetr_photo`, threshold 0.65,
+  `pdftoppm` (`poppler-utils`, 1800 px long edge), runs the RF-DETR-Medium detector (`rust/rfdetr_photo`, threshold 0.45 since 2026-12-21 (0.65 before; pages scanned earlier keep their 0.65 crops, the lowest stored score is 0.651),
   on the shared ONNX Runtime environment `taratsa_text::onnx_environment()`, CPU, half the cores up to 4) and stores each
   crop as lossy WebP (ImageMagick `convert`, `gallery::WEBP_QUALITY` 75; covers keep 80) in `gallery.db` beside `app.db`. It is derived
   data like the OCR cache: nothing is written to `library/`, deleting `gallery.db` only costs a rescan. A scan commits
