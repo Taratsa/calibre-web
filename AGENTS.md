@@ -14,6 +14,13 @@
   1.100.0 `Iterator` impl-inference regression, rust-lang/rust#166229).
 - `astro-frontend` — Astro SSR (`frontend/`), the public site; Caddy proxies to it.
 - `manticore` — full-text index; no published port, internal `search_net` only.
+- Every `reverse_proxy pustaka-astro:4321` in the Caddyfile has `lb_try_duration 10s` / `lb_try_interval 250ms`
+  (applied 2026-12-21; backup `/home/devuser/backups/Caddyfile.pre-astro-retry.2026-12-21`, patch
+  `Caddyfile.astro-retry.patch`). `rebuildd` recreates `pustaka-astro` after every reseed, and before this a
+  recreate meant a 502 for ~13 s (10 s of `docker stop` on a PID 1 that ignored SIGTERM, then ~3 s of start); the
+  service now has `init: true` (stop 0.6 s) and Caddy waits for the new container. Measured: 509 requests from six
+  looping clients through a forced recreate, 509 x 200, 0 x 502, slowest 4-6 s. Do not remove `init: true`: without it
+  the stop takes 10.5 s (exit 137), longer than a visitor's patience even with the retry.
 - Caddy runs on the host (`/home/wibi/apps/caddy/Caddyfile`), not in compose. Names like `@flask` in that file are
   historical: they route to `calibre-web-automated:8084`, which is the Rust process.
 - `scripts/rebuildd.sh` (host, no systemd) reseeds `frontend/src/data` from the live DBs, rebuilds the Astro image
