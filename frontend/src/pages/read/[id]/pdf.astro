@@ -56,6 +56,8 @@ try {
 
 const title = viewer.title;
 const pageTitle = `Pembaca PDF | ${title}`;
+const umami = JSON.stringify({ book_id: bookId, format: 'pdf', title })
+  .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
 // publishedDate applies the same placeholder rule as the book pages (Calibre's import date is not a publication date).
 const shownDate = publishedDate({ pubdate: viewer.pubdate, timestamp: viewer.timestamp });
 
@@ -109,6 +111,10 @@ const citations = citationBook
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
     <title>{pageTitle}</title>
+    <link rel="preconnect" href="https://umami.kenadera.org" />
+    <link rel="dns-prefetch" href="https://umami.kenadera.org" />
+    <script is:inline defer src="https://umami.kenadera.org/script.js" data-website-id="0b57aeb6-d996-4d88-89fc-59ada511cd9c" data-performance="true" data-do-not-track="true" data-cfasync="false"></script>
+    <script is:inline define:vars={{ umami }}>window.addEventListener('load',function(){if(window.umami&&typeof window.umami.track==='function'){window.umami.track("pdf-read",JSON.parse(umami));}});</script>
     <style>
       /* The theme variables the page's own bar and panel use (the stock viewer.css used to define them). */
       :root {
