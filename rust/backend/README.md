@@ -448,8 +448,9 @@ RUST_LOG=taratsa_backend=debug RUST_LOG_TIMING=1 ./taratsa_backend
 ```
 
 Each span close line includes elapsed busy/idle time. `RUST_LOG_TIMING=1` is opt-in and is not set in the production
-Compose environment. For CPU attribution, combine this with a sampling profiler such as `perf`/`cargo flamegraph`;
-tracing measures instrumented boundaries but does not identify uninstrumented CPU hotspots.
+Compose environment. For CPU attribution, `scripts/profile-rust.sh` builds a scratch debug-symbol release binary and
+runs it under `samply` against temporary copies of `app.db` and `metadata.db` (see `docs/profiling.md`); tracing
+measures instrumented boundaries but does not identify uninstrumented CPU hotspots.
 
 ```bash
 APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend

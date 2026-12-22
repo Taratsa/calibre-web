@@ -22,6 +22,7 @@ vendor/
 ### Astro frontend ###
 frontend/node_modules/
 frontend/dist/
+frontend/profiles/
 # Small data JSON snapshots ARE committed (book-slugs.json is copied into the Flask image,
 # legacy-book-slugs.json accumulates old slugs). The per-book files are reseed output
 # (~22k files, rewritten on every reseed) and are NOT tracked: run ./build-frontend.sh to make them.

@@ -601,7 +601,7 @@ async function loadBooks(
   bookText: Map<number, AnalysisProfile>,
   sentenceTone: Map<number, AnalysisProfile>,
   entities: Map<number, EntityMap>,
-): Promise<BookSummary[]> {
+): Promise<{ index: BookSummary[]; totalBytes: number; filesCounted: number }> {
   const stmt = db.prepare(`
     SELECT
       b.id            AS id,
@@ -730,6 +730,8 @@ async function loadBooks(
   }
 
   const index: BookSummary[] = [];
+  let totalBytes = 0;
+  let filesCounted = 0;
   const slugMap = buildSlugMap(books, authorsByBook);
   // The cover URL's `?v=` busts the CDN, the thumbnail cache and the OG image cache (its key hashes `cover_url`). Calibre
   // moves `last_modified` when it edits a book, but a cover file rewritten in place (a regenerated footer) does not, so
@@ -767,6 +769,12 @@ async function loadBooks(
     const formats = dataByBook.get(book.id) || [];
     const rating = ratingsByBook.get(book.id) || null;
     const comment = commentsByBook.get(book.id) || null;
+    for (const format of formats) {
+      if (format.size) {
+        totalBytes += format.size;
+        filesCounted++;
+      }
+    }
 
     const seriesIndex = book.series_index || (series[0] && series[0].series_index) || null;
     const slug = slugMap.get(book.id);
@@ -827,7 +835,7 @@ async function loadBooks(
     writeJson(`books/${id}.json`, value),
   );
 
-  return index;
+  return { index, totalBytes, filesCounted };
 }
 
 function groupBy<T extends Record<string, unknown>>(
@@ -862,8 +870,9 @@ async function main(): Promise<void> {
     const sentenceTone = await loadSentenceTone();
     const entityStore = await loadEntities();
     const entities = entityStore.books;
-    const index = await loadBooks(db, bookText, sentenceTone, entities);
+    const { index, totalBytes, filesCounted } = await loadBooks(db, bookText, sentenceTone, entities);
     await writeJson("books.json", index);
+    await writeJson("library-stats.json", { total_bytes: totalBytes, files_counted: filesCounted });
     console.log(`[seed] wrote ${index.length} books`);
     // Homepage ranking of names. A store that is missing or of another version gives no new ranking, and the previous
     // file stays (like ocr-ready.json): the section keeps showing the last good data until the job rebuilds the store.

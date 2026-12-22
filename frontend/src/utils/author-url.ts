@@ -9,14 +9,25 @@ export interface AuthorLike {
 const authors = readDataJson<AuthorLike[]>('authors');
 const authorSlugs = new Map<number, string>();
 const authorBySlug = new Map<string, AuthorLike>();
-const authorBases = authors.map((author) => ({ author, base: slugify(author.name) }));
-for (const { author, base } of authorBases) {
-  const maxBaseLength = 96;
-  const shortened = base.slice(0, maxBaseLength).replace(/-+$/, '') || 'author';
-  const collision = authorBases.some((other) => other.author.id !== author.id && (other.base === base || other.base.slice(0, maxBaseLength).replace(/-+$/, '') === shortened));
-  const slug = !/^\d+$/.test(base) && !collision && base.length <= maxBaseLength
+const MAX_AUTHOR_SLUG = 96;
+const authorBases = authors.map((author) => {
+  const base = slugify(author.name);
+  const shortened = base.slice(0, MAX_AUTHOR_SLUG).replace(/-+$/, '') || 'author';
+  return { author, base, shortened };
+});
+// Count each base and its shortened form once. The old `.some` scan was O(authors^2)
+// (~6 s for 9,611 authors on every cold SSR process); counts preserve the same collision rule in O(n).
+const baseCounts = new Map<string, number>();
+const shortenedCounts = new Map<string, number>();
+for (const { base, shortened } of authorBases) {
+  baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+  shortenedCounts.set(shortened, (shortenedCounts.get(shortened) ?? 0) + 1);
+}
+for (const { author, base, shortened } of authorBases) {
+  const collision = (baseCounts.get(base) ?? 0) > 1 || (shortenedCounts.get(shortened) ?? 0) > 1;
+  const slug = !/^\d+$/.test(base) && !collision && base.length <= MAX_AUTHOR_SLUG
     ? shortened
-    : `${shortened.slice(0, maxBaseLength - String(author.id).length - 1).replace(/-+$/, '')}-${author.id}`;
+    : `${shortened.slice(0, MAX_AUTHOR_SLUG - String(author.id).length - 1).replace(/-+$/, '')}-${author.id}`;
   authorSlugs.set(author.id, slug);
   authorBySlug.set(slug, author);
 }

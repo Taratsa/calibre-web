@@ -1667,14 +1667,19 @@ fn element_page(
 ) -> Render {
     match feed {
         Feed::BooksIndex => letters(
-            conn, visibility, values, "b.sort", "books b", per_page, offset, all_label,
+            conn, visibility, values, "b.sort", "books b", None, per_page, offset, all_label,
         ),
         Feed::AuthorIndex => letters(
             conn,
             visibility,
             values,
             "a.sort",
-            "authors a JOIN books_authors_link l ON l.author = a.id JOIN books b ON b.id = l.book",
+            "authors a",
+            Some((
+                "a",
+                "books_authors_link l JOIN books b ON b.id = l.book",
+                "l.author",
+            )),
             per_page,
             offset,
             all_label,
@@ -1684,7 +1689,12 @@ fn element_page(
             visibility,
             values,
             "t.name",
-            "tags t JOIN books_tags_link l ON l.tag = t.id JOIN books b ON b.id = l.book",
+            "tags t",
+            Some((
+                "t",
+                "books_tags_link l JOIN books b ON b.id = l.book",
+                "l.tag",
+            )),
             per_page,
             offset,
             all_label,
@@ -1694,7 +1704,12 @@ fn element_page(
             visibility,
             values,
             "s.sort",
-            "series s JOIN books_series_link l ON l.series = s.id JOIN books b ON b.id = l.book",
+            "series s",
+            Some((
+                "s",
+                "books_series_link l JOIN books b ON b.id = l.book",
+                "l.series",
+            )),
             per_page,
             offset,
             all_label,
@@ -1776,14 +1791,21 @@ fn letters(
     values: Vec<rusqlite::types::Value>,
     column: &str,
     from: &str,
+    link: Option<(&str, &str, &str)>,
     per_page: i64,
     offset: i64,
     all_label: &str,
 ) -> Render {
     let expression = format!("UPPER(SUBSTR({column}, 1, 1))");
-    let sql = format!(
-        "SELECT {expression} FROM {from} WHERE 1 = 1{visibility} GROUP BY {expression} ORDER BY {expression}"
-    );
+    let sql = match link {
+        Some((alias, links, link_column)) => format!(
+            "SELECT DISTINCT {expression} FROM {from} WHERE EXISTS (SELECT 1 FROM {links}
+             WHERE {link_column} = {alias}.id{visibility}) ORDER BY {expression}"
+        ),
+        None => format!(
+            "SELECT DISTINCT {expression} FROM {from} WHERE 1 = 1{visibility} ORDER BY {expression}"
+        ),
+    };
     let mut statement = conn
         .prepare(&sql)
         .map_err(|error| Refuse(format!("letters: {error}")))?;

@@ -304,8 +304,18 @@ export function suggestForBookPath(pathname: string, limit = 12): BookPathSugges
 
 export interface Facet { value: string; count: number }
 
+interface SearchFacets {
+  languages: Facet[];
+  formats: Facet[];
+  yearMin: number | null;
+  yearMax: number | null;
+}
+
+let facetsCache: SearchFacets | null = null;
+
 /** Languages and formats present in the catalog with their book counts, most common first. */
-export function searchFacets(): { languages: Facet[]; formats: Facet[]; yearMin: number | null; yearMax: number | null } {
+export function searchFacets(): SearchFacets {
+  if (facetsCache) return facetsCache;
   const languages = new Map<string, number>();
   const formats = new Map<string, number>();
   let yearMin: number | null = null;
@@ -319,10 +329,11 @@ export function searchFacets(): { languages: Facet[]; formats: Facet[]; yearMin:
     }
   }
   const byCount = ([, a]: [string, number], [, b]: [string, number]) => b - a;
-  return {
+  facetsCache = {
     languages: [...languages].sort(byCount).map(([value, count]) => ({ value, count })),
     formats: [...formats].sort(byCount).map(([value, count]) => ({ value, count })),
     yearMin,
     yearMax,
   };
+  return facetsCache;
 }

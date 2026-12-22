@@ -9,7 +9,9 @@
     "dev": "bun scripts/seed.ts && astro dev",
     "prebuild": "bun scripts/pdfjs-assets.ts",
     "build": "astro build",
+    "analyze": "ANALYZE=1 astro build",
     "preview": "astro preview",
+    "profile:server": "mkdir -p profiles && HOST=${HOST:-127.0.0.1} PORT=${PORT:-4321} NODE_ENV=production bun --cpu-prof --cpu-prof-md --cpu-prof-dir=profiles scripts/profile-server.mjs",
     "lint": "cd .. && oxlint frontend/src frontend/scripts frontend/astro.config.ts readium-reader/src readium-reader/vite.config.mjs --ignore-pattern 'frontend/src/data/**'",
     "format": "cd .. && oxfmt -c frontend/.oxfmtrc.json frontend/src frontend/scripts frontend/astro.config.ts readium-reader/src readium-reader/vite.config.mjs",
     "format:check": "cd .. && oxfmt --check -c frontend/.oxfmtrc.json frontend/src frontend/scripts frontend/astro.config.ts readium-reader/src readium-reader/vite.config.mjs",
@@ -45,6 +47,7 @@
     "@types/markdown-it": "^14.2.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
+    "rollup-plugin-visualizer": "^7.3.0",
     "typescript": "^6.0.3"
   },
   "overrides": {

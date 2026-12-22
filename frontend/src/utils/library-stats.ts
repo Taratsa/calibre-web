@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAllAuthors, getAllBooks, getAllCategories, getAllPublishers, getAllSeries } from '~/data';
+import { readDataJson } from '~/data/load';
 import { authorPath } from '~/utils/author-url';
 import type { BookDataEntry } from '~/data/types';
 
@@ -50,10 +51,25 @@ function bump(map: Map<string, CountRow>, key: string, label: string, href?: str
   else map.set(key, { key, label, count: 1, href });
 }
 
-// Per-book detail files hold the only file sizes; read them once per SSR process.
+// The seed writes the totals in library-stats.json; reading the per-book detail files is the fallback for an older
+// snapshot. Either way the result is cached once per SSR process.
 let sizeCache: { bytes: number; files: number } | null = null;
 function totalFileSize(bookIds: number[]): { bytes: number; files: number } {
   if (sizeCache) return sizeCache;
+  try {
+    const snapshot = readDataJson<{ total_bytes?: unknown; files_counted?: unknown }>('library-stats', false);
+    if (
+      typeof snapshot.total_bytes === 'number' &&
+      Number.isFinite(snapshot.total_bytes) &&
+      typeof snapshot.files_counted === 'number' &&
+      Number.isFinite(snapshot.files_counted)
+    ) {
+      sizeCache = { bytes: snapshot.total_bytes, files: snapshot.files_counted };
+      return sizeCache;
+    }
+  } catch {
+    // No library-stats.json yet: fall back to the detail files below.
+  }
   const dir = join(process.cwd(), 'src', 'data', 'books');
   let bytes = 0;
   let files = 0;
