@@ -1,6 +1,7 @@
-//! The public face of the torrent: `GET /api/torrent` (the newest torrent as JSON) and
-//! `GET /api/torrent/latest.torrent` (its metainfo). The Astro page `/torrent/` renders the first and links the second,
-//! so one stable URL always reaches the newest magnet while earlier torrents keep seeding.
+//! The public face of the torrents: `GET /api/torrent` (the newest batch, every batch and the stable BEP 46 pointer as
+//! JSON), `GET /api/torrent/latest.torrent` and `GET /api/torrent/<name>.torrent` (their metainfo). The Astro page
+//! `/torrent/` and its RSS feed render these, so one stable URL always reaches the newest batch while every earlier
+//! batch keeps seeding.
 //!
 //! Anonymous, read-only, same gate as `/files` (refused when anonymous browsing is off). Nothing here reveals a path or
 //! a library file name: the metainfo is what any peer downloads anyway.
@@ -9,7 +10,7 @@ use crate::AppState;
 use crate::seeder::{self, Seeder};
 use crate::torrent::{self, Entry};
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -20,6 +21,21 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/torrent", get(latest_json))
         .route("/api/torrent/latest.torrent", get(latest_file))
+        .route("/api/torrent/full.torrent", get(full_file))
+        .route("/api/torrent/{file}", get(batch_file))
+}
+
+/// `pustaka-<yyyymmdd>` or `pustaka-<yyyymmdd>-<n>`: the only shape `next_name` writes.
+pub fn is_batch_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("pustaka-") else {
+        return false;
+    };
+    let (date, suffix) = rest
+        .split_once('-')
+        .map_or((rest, None), |(d, n)| (d, Some(n)));
+    date.len() == 8
+        && date.bytes().all(|b| b.is_ascii_digit())
+        && suffix.is_none_or(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The newest torrent of the index, by creation time.
@@ -56,14 +72,69 @@ async fn allowed(state: &Arc<AppState>) -> Result<(), Response> {
     }
 }
 
-/// What the page shows. `seeding` is the seeder's own count of peers connected right now, or null when it is unknown.
-pub fn describe(entry: &Entry, seeder: &Seeder) -> serde_json::Value {
-    let (status, peers) = match seeder {
-        Seeder::Torrents(map) => map
-            .get(&entry.infohash)
-            .map_or((None, None), |stat| (Some(stat.status), Some(stat.peers))),
+fn seeder_view(entry: &Entry, seeder: &Seeder) -> (Option<&'static str>, Option<u64>) {
+    match seeder {
+        Seeder::Torrents(map) => map.get(&entry.infohash).map_or((None, None), |stat| {
+            (Some(stat.status), Some(stat.peers as u64))
+        }),
         _ => (None, None),
-    };
+    }
+}
+
+/// What the page shows. `seeder_peers` is the seeder's own count of peers connected right now, or null when it is
+/// unknown. `batches` lists every batch newest first; `mutable` is the stable BEP 46 pointer, null until it has been
+/// published once.
+pub fn describe(
+    entry: &Entry,
+    all: &[Entry],
+    full: Option<&Entry>,
+    mutable: Option<&torrent::Mutable>,
+    seeder: &Seeder,
+) -> serde_json::Value {
+    let (status, peers) = seeder_view(entry, seeder);
+    let mut ordered: Vec<&Entry> = all.iter().collect();
+    ordered.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.name.cmp(&a.name)));
+    let batches: Vec<serde_json::Value> = ordered
+        .into_iter()
+        .map(|batch| {
+            let (status, peers) = seeder_view(batch, seeder);
+            json!({
+                "name": batch.name,
+                "created": batch.created,
+                "infohash": batch.infohash,
+                "magnet": batch.magnet,
+                "torrent": format!("/api/torrent/{}.torrent", batch.name),
+                "bytes": batch.bytes,
+                "files": batch.files,
+                "seeder_status": status,
+                "seeder_peers": peers,
+            })
+        })
+        .collect();
+    let full = full.map(|full| {
+        let (status, peers) = seeder_view(full, seeder);
+        json!({
+            "name": full.name,
+            "created": full.created,
+            "infohash": full.infohash,
+            "magnet": full.magnet,
+            "torrent": "/api/torrent/full.torrent",
+            "bytes": full.bytes,
+            "files": full.files,
+            "seeder_status": status,
+            "seeder_peers": peers,
+        })
+    });
+    let mutable = mutable.map(|pointer| {
+        json!({
+            "magnet": pointer.magnet,
+            "public_key": pointer.public_key,
+            "infohash": pointer.infohash,
+            "seq": pointer.seq,
+            "published_at": pointer.published_at,
+            "fresh": pointer.fresh,
+        })
+    });
     json!({
         "name": entry.name,
         "created": entry.created,
@@ -76,6 +147,9 @@ pub fn describe(entry: &Entry, seeder: &Seeder) -> serde_json::Value {
         "pieces": entry.pieces,
         "seeder_status": status,
         "seeder_peers": peers,
+        "batches": batches,
+        "full": full,
+        "mutable": mutable,
     })
 }
 
@@ -83,17 +157,27 @@ async fn latest_json(State(state): State<Arc<AppState>>) -> Response {
     if let Err(response) = allowed(&state).await {
         return response;
     }
-    let app_db = state.app_db.clone();
-    let entry = tokio::task::spawn_blocking(move || {
-        newest(torrent::load_index(&torrent::torrent_dir(&app_db)))
+    let dir = torrent::torrent_dir(&state.app_db);
+    let (all, full, pointer) = tokio::task::spawn_blocking(move || {
+        (
+            torrent::load_index(&dir),
+            newest(torrent::load_full(&dir)),
+            torrent::mutable_feed(&dir, chrono::Utc::now()),
+        )
     })
     .await
-    .ok()
-    .flatten();
-    let Some(entry) = entry else {
+    .unwrap_or_default();
+    let Some(entry) = newest(all.clone()) else {
         return plain(StatusCode::NOT_FOUND, "no torrent has been built yet");
     };
-    let body = describe(&entry, &seeder::fetch().await).to_string();
+    let body = describe(
+        &entry,
+        &all,
+        full.as_ref(),
+        pointer.as_ref(),
+        &seeder::fetch().await,
+    )
+    .to_string();
     let mut response = (StatusCode::OK, body).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -117,6 +201,57 @@ async fn latest_file(State(state): State<Arc<AppState>>, _headers: HeaderMap) ->
     let Some(entry) = entry else {
         return plain(StatusCode::NOT_FOUND, "no torrent has been built yet");
     };
+    send_torrent(&dir, &entry).await
+}
+
+async fn full_file(State(state): State<Arc<AppState>>) -> Response {
+    if let Err(response) = allowed(&state).await {
+        return response;
+    }
+    let dir = torrent::torrent_dir(&state.app_db);
+    let index = dir.clone();
+    let entry = tokio::task::spawn_blocking(move || newest(torrent::load_full(&index)))
+        .await
+        .ok()
+        .flatten();
+    let Some(entry) = entry else {
+        return plain(
+            StatusCode::NOT_FOUND,
+            "no complete torrent has been built yet",
+        );
+    };
+    send_torrent(&dir, &entry).await
+}
+
+/// `GET /api/torrent/<name>.torrent`: one batch, found through the index, never through a path from the URL.
+async fn batch_file(
+    State(state): State<Arc<AppState>>,
+    UrlPath(file): UrlPath<String>,
+) -> Response {
+    if let Err(response) = allowed(&state).await {
+        return response;
+    }
+    let Some(name) = file.strip_suffix(".torrent").filter(|n| is_batch_name(n)) else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    let name = name.to_owned();
+    let dir = torrent::torrent_dir(&state.app_db);
+    let index = dir.clone();
+    let entry = tokio::task::spawn_blocking(move || {
+        torrent::load_index(&index)
+            .into_iter()
+            .find(|e| e.name == name)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(entry) = entry else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    send_torrent(&dir, &entry).await
+}
+
+async fn send_torrent(dir: &std::path::Path, entry: &Entry) -> Response {
     // The file name comes from the index this process wrote; still, never join a name that contains a separator.
     if entry.torrent_file.contains('/') || entry.torrent_file.contains("..") {
         return plain(StatusCode::NOT_FOUND, "not found");
@@ -184,16 +319,71 @@ mod tests {
                 error: String::new(),
             },
         );
-        let value = describe(
-            &entry("pustaka-x", "2026-12-18T08:00:00Z", "bb"),
-            &Seeder::Torrents(map),
-        );
+        let newer = entry("pustaka-20261219", "2026-12-19T08:00:00Z", "bb");
+        let older = entry("pustaka-20261218", "2026-12-18T08:00:00Z", "aa");
+        let all = vec![older.clone(), newer.clone()];
+        let value = describe(&newer, &all, None, None, &Seeder::Torrents(map));
         assert_eq!(value["seeder_status"], "seeding");
         assert_eq!(value["seeder_peers"], 3);
         assert_eq!(value["torrent"], "/api/torrent/latest.torrent");
+        assert!(value["mutable"].is_null());
+        // Every batch is listed, newest first, each with its own file URL and its own seeder numbers.
+        assert_eq!(value["batches"][0]["name"], "pustaka-20261219");
+        assert_eq!(value["batches"][0]["seeder_peers"], 3);
+        assert_eq!(
+            value["batches"][1]["torrent"],
+            "/api/torrent/pustaka-20261218.torrent"
+        );
+        assert!(value["batches"][1]["seeder_peers"].is_null());
         let text = value.to_string();
         assert!(!text.contains("/tmp") && !text.contains("stage") && !text.contains("library"));
-        let unknown = describe(&entry("pustaka-x", "x", "bb"), &Seeder::NotConfigured);
+        let unknown = describe(&newer, &all, None, None, &Seeder::NotConfigured);
         assert!(unknown["seeder_peers"].is_null());
+        let pointer = torrent::Mutable {
+            public_key: "ab".repeat(32),
+            infohash: "bb".repeat(20),
+            seq: 3,
+            published_at: "2026-12-19T09:00:00Z".to_owned(),
+            fresh: false,
+            magnet: "magnet:?xs=urn:btpk:x".to_owned(),
+        };
+        let with = describe(
+            &newer,
+            &all,
+            Some(&older),
+            Some(&pointer),
+            &Seeder::NotConfigured,
+        );
+        assert_eq!(with["mutable"]["fresh"], false);
+        assert_eq!(with["mutable"]["seq"], 3);
+        assert_eq!(with["full"]["torrent"], "/api/torrent/full.torrent");
+        assert_eq!(with["full"]["infohash"], older.infohash);
+        assert!(with["mutable"].get("secret").is_none());
+    }
+
+    #[test]
+    fn only_names_the_builder_writes_reach_the_filesystem() {
+        for ok in [
+            "pustaka-20261218",
+            "pustaka-20261218-2",
+            "pustaka-20261218-13",
+        ] {
+            assert!(is_batch_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "pustaka-",
+            "pustaka-2026121",
+            "pustaka-202612181",
+            "pustaka-20261218-",
+            "pustaka-20261218-x",
+            "pustaka-20261218-2-3",
+            "../pustaka-20261218",
+            "pustaka-20261218/..",
+            "latest",
+            "pustaka-2026121a",
+        ] {
+            assert!(!is_batch_name(bad), "{bad}");
+        }
     }
 }

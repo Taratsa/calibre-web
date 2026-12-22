@@ -41,6 +41,99 @@ describe("parseTorrent", () => {
   });
 });
 
+const batch = (name: string, hash: string, created: string) => ({
+  name,
+  created,
+  infohash: hash,
+  magnet: `magnet:?xt=urn:btih:${hash}&dn=${name}`,
+  bytes: 1_000_000,
+  files: 10,
+  torrent: `/api/torrent/${name}.torrent`,
+  seeder_status: "seeding",
+  seeder_peers: null,
+});
+const OLD = "a".repeat(40);
+const KEY = "b".repeat(64);
+const mutable = {
+  magnet: `magnet:?xs=urn:btpk:${KEY}&dn=pustaka`,
+  public_key: KEY,
+  infohash: HASH,
+  seq: 3,
+  published_at: "2026-12-18T09:00:00Z",
+  fresh: true,
+};
+
+describe("parseTorrent batches", () => {
+  const batches = [
+    batch("pustaka-20261218-2", HASH, "2026-12-18T09:00:00Z"),
+    batch("pustaka-20261218", OLD, "2026-12-18T08:17:13Z"),
+  ];
+
+  test("a reply from an older backend has no batches and no mutable link", () => {
+    const t = parseTorrent(good);
+    expect(t?.batches).toEqual([]);
+    expect(t?.mutable).toBeNull();
+  });
+
+  test("valid batches are kept in the order the backend gave", () => {
+    const t = parseTorrent({ ...good, batches });
+    expect(t?.batches.map((b) => b.name)).toEqual(["pustaka-20261218-2", "pustaka-20261218"]);
+    expect(t?.batches[1].infohash).toBe(OLD);
+    expect(t?.batches[1].seederPeers).toBeNull();
+  });
+
+  test("an invalid batch is dropped without rejecting the reply", () => {
+    const bad = [
+      { ...batches[1], magnet: "javascript:alert(1)" },
+      { ...batches[1], name: "../etc/passwd", torrent: "/api/torrent/../etc/passwd.torrent" },
+      { ...batches[1], torrent: "https://example.org/x.torrent" },
+      { ...batches[1], infohash: "ABC" },
+      { ...batches[1], bytes: -5 },
+      "nonsense",
+    ];
+    const t = parseTorrent({ ...good, batches: [batches[0], ...bad] });
+    expect(t).not.toBeNull();
+    expect(t?.batches.map((b) => b.name)).toEqual(["pustaka-20261218-2"]);
+    expect(parseTorrent({ ...good, batches: "x" })?.batches).toEqual([]);
+  });
+
+  test("the newest fields are still validated strictly", () => {
+    expect(parseTorrent({ ...good, batches, magnet: "javascript:alert(1)" })).toBeNull();
+  });
+});
+
+describe("parseTorrent mutable", () => {
+  test("accepts a BEP 46 magnet", () => {
+    const t = parseTorrent({ ...good, mutable });
+    expect(t?.mutable).toEqual({
+      magnet: mutable.magnet,
+      publicKey: KEY,
+      infohash: HASH,
+      publishedAt: "2026-12-18T09:00:00Z",
+      fresh: true,
+    });
+  });
+
+  test("anything wrong makes it null, never an error", () => {
+    const wrong = [
+      { ...mutable, magnet: `magnet:?xt=urn:btih:${HASH}` },
+      { ...mutable, magnet: `https://example.org/?xs=urn:btpk:${KEY}` },
+      { ...mutable, magnet: `magnet:?xs=urn:btpk:${"c".repeat(64)}` },
+      { ...mutable, public_key: "zz" },
+      { ...mutable, infohash: "123" },
+      { ...mutable, published_at: "yesterday" },
+      { ...mutable, fresh: "yes" },
+      "magnet",
+    ];
+    for (const m of wrong) {
+      const t = parseTorrent({ ...good, mutable: m });
+      expect(t).not.toBeNull();
+      expect(t?.mutable).toBeNull();
+    }
+    expect(parseTorrent({ ...good, mutable: null })?.mutable).toBeNull();
+  });
+});
+
 describe("formatting", () => {
   test("sizes use decimal units with an Indonesian decimal comma", () => {
     expect(formatBytes(303_800_000_000)).toBe("303,8 GB");
@@ -50,5 +143,28 @@ describe("formatting", () => {
 
   test("the date is read in UTC", () => {
     expect(formatDate("2026-12-18T23:59:00Z")).toBe("18 Desember 2026");
+  });
+});
+
+describe("parseTorrent full", () => {
+  const full = {
+    name: "pustaka-lengkap-20261222",
+    created: "2026-12-22T12:00:00Z",
+    infohash: "a".repeat(40),
+    magnet: `magnet:?xt=urn:btih:${"a".repeat(40)}`,
+    torrent: "/api/torrent/full.torrent",
+    bytes: 10,
+    files: 2,
+  };
+
+  test("the whole-collection torrent is read, and anything else in its place is ignored", () => {
+    expect(parseTorrent({ ...good, full })?.full?.name).toBe(full.name);
+    expect(parseTorrent(good)?.full).toBeNull();
+    for (const bad of [
+      { ...full, name: "pustaka-20261222" },
+      { ...full, torrent: "https://example.com/x.torrent" },
+      { ...full, magnet: "javascript:alert(1)" },
+    ])
+      expect(parseTorrent({ ...good, full: bad })?.full).toBeNull();
   });
 });

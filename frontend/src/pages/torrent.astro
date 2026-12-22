@@ -1,6 +1,6 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
-import { formatBytes, formatDate, parseTorrent, type TorrentInfo } from '~/utils/torrent';
+import { formatBytes, formatDate, parseTorrent, type TorrentBatch, type TorrentInfo } from '~/utils/torrent';
 
 export const prerender = false;
 
@@ -16,37 +16,101 @@ try {
   unavailable = true;
 }
 if (!torrent && unavailable) Astro.response.status = 503;
+// An older backend sends no batch list: its one torrent is then the whole collection.
+const batches: TorrentBatch[] = torrent ? (torrent.batches.length ? torrent.batches : [torrent]) : [];
+const mutable = torrent?.mutable ?? null;
+const full = torrent?.full ?? null;
+// The link is only worth showing as "everything" when what it names is a complete torrent.
+const pointsAtFull = Boolean(mutable && full && mutable.infohash === full.infohash);
 Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxage=60' : 'no-store');
 ---
 
 <BaseLayout
   title="Unduh koleksi lewat torrent"
-  description="Tautan magnet dan berkas torrent untuk seluruh koleksi Pustaka Taratsa, termasuk salinan metadata.db. Tautan di halaman ini selalu yang terbaru."
+  description="Tautan magnet dan berkas torrent untuk koleksi Pustaka Taratsa dalam batch yang bertambah, termasuk salinan metadata.db, serta tautan tetap (magnet mutable) dan umpan RSS yang selalu menunjuk batch terbaru."
   noindex={!torrent}
 >
+  <Fragment slot="head">
+    {torrent && <link rel="alternate" type="application/rss+xml" href="/torrent/rss.xml" title="Pustaka Taratsa: batch torrent (RSS)" />}
+  </Fragment>
   <article class="mx-auto max-w-3xl">
     <header class="mb-8 border-b pb-6 border-[var(--border-subtle)]">
       <h1 class="mb-3">Unduh koleksi lewat torrent</h1>
       <p class="m-0 text-[var(--muted)]">
-        Seluruh berkas buku beserta salinan basis data katalog (<code>metadata.db</code>) dalam satu torrent.
+        Seluruh berkas buku beserta salinan basis data katalog (<code>metadata.db</code>), dibagi dalam batch torrent yang terus bertambah.
       </p>
     </header>
 
     {torrent ? (
       <>
+        <section class="mb-10" aria-labelledby="tetap">
+          <h2 id="tetap">Tautan tetap (magnet mutable)</h2>
+          {mutable ? (
+            <>
+              <p class="mb-4">
+                Tautan ini tidak pernah berubah dan menunjuk <strong>seluruh koleksi</strong>
+                {pointsAtFull && full && <> ({full.files.toLocaleString('id-ID')} berkas, {formatBytes(full.bytes)})</>} pada
+                pembaruan terakhir. Salin tautan di bawah ke klien torrent yang mendukung BEP 46 (misalnya WebTorrent dan
+                Spill; qBittorrent dan Transmission belum).
+              </p>
+              {!pointsAtFull && (
+                <p class="mb-4" role="status">
+                  Penunjuk sedang diperbarui dan belum menunjuk torrent lengkap yang terbaru.
+                </p>
+              )}
+              <p><code class="break-all">{mutable.magnet}</code></p>
+              {!mutable.fresh && (
+                <p class="mb-4" role="status">
+                  Penunjuk ini sudah lama tidak diterbitkan ulang, jadi kemungkinan besar belum dapat ditemukan di DHT
+                  sampai diterbitkan lagi. Pakai batch terbaru di bawah untuk sementara.
+                </p>
+              )}
+              <p class="mt-3 text-sm text-[var(--muted)]">
+                Kunci publik: <code class="break-all">{mutable.publicKey}</code>
+              </p>
+              <p class="mt-3 text-sm text-[var(--muted)]">
+                Terakhir diterbitkan: {formatDate(mutable.publishedAt)}, menunjuk <code>{mutable.infohash}</code>
+              </p>
+            </>
+          ) : (
+            <p>Belum ada tautan tetap. Selama itu, pakai batch terbaru di bawah atau umpan RSS.</p>
+          )}
+        </section>
+
+        {full && (
+          <section class="mb-10" aria-labelledby="lengkap">
+            <h2 id="lengkap">Seluruh koleksi</h2>
+            <p class="mb-4">
+              Satu torrent berisi semua berkas: {full.files.toLocaleString('id-ID')} berkas, {formatBytes(full.bytes)},
+              dibuat {formatDate(full.created)}. Untuk klien yang belum mendukung tautan tetap (qBittorrent,
+              Transmission).
+            </p>
+            <p class="mb-4">
+              <a class="button" href={full.magnet}>Buka tautan magnet seluruh koleksi</a>
+              <a class="button" href="/torrent/full.torrent" download>Unduh berkas .torrent seluruh koleksi</a>
+            </p>
+            <p class="text-sm text-[var(--muted)]">
+              Info hash (SHA-1): <code class="break-all">{full.infohash}</code>
+            </p>
+          </section>
+        )}
+
         <section class="mb-10" aria-labelledby="terbaru">
-          <h2 id="terbaru">Torrent terbaru</h2>
+          <h2 id="terbaru">Batch terbaru</h2>
           <p class="mb-4">
-            <a class="button" href={torrent.magnet}>Buka tautan magnet</a>
-            <a class="button" href="/torrent/latest.torrent" download>Unduh berkas .torrent</a>
+            Batch ini <strong>hanya berisi berkas baru</strong> yang belum ada di batch sebelumnya, bukan seluruh koleksi.
+          </p>
+          <p class="mb-4">
+            <a class="button" href={torrent.magnet}>Buka tautan magnet batch ini</a>
+            <a class="button" href="/torrent/latest.torrent" download>Unduh berkas .torrent batch ini</a>
           </p>
           <dl class="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
-              <dt class="text-sm text-[var(--muted)]">Ukuran</dt>
+              <dt class="text-sm text-[var(--muted)]">Ukuran batch ini</dt>
               <dd class="m-0 text-2xl font-semibold">{formatBytes(torrent.bytes)}</dd>
             </div>
             <div class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
-              <dt class="text-sm text-[var(--muted)]">Berkas</dt>
+              <dt class="text-sm text-[var(--muted)]">Berkas batch ini</dt>
               <dd class="m-0 text-2xl font-semibold">{torrent.files.toLocaleString('id-ID')}</dd>
             </div>
             <div class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
@@ -56,11 +120,11 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
           </dl>
           {torrent.seederStatus && torrent.seederPeers !== null && (
             <p class="mt-3 text-sm text-[var(--muted)]">
-              Penyemai kami: {torrent.seederStatus}, {torrent.seederPeers} koneksi aktif saat halaman dibuat.
+              Penyemai (seeder) kami: {torrent.seederStatus}, {torrent.seederPeers} koneksi aktif saat halaman dibuat.
             </p>
           )}
           <p class="mt-3 text-sm text-[var(--muted)]">
-            Info hash (SHA-1): <code class="break-all">{torrent.infohash}</code>
+            Nama: <code>{torrent.name}</code>. Info hash (SHA-1): <code class="break-all">{torrent.infohash}</code>
           </p>
           <details class="mt-4">
             <summary>Tautan magnet lengkap</summary>
@@ -68,11 +132,63 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
           </details>
         </section>
 
+        <section class="mb-10" aria-labelledby="semua">
+          <h2 id="semua">Semua batch</h2>
+          <p class="mb-4">
+            {batches.length.toLocaleString('id-ID')} batch. Untuk mendapatkan seluruh koleksi, unduh torrent seluruh koleksi
+            di atas, atau semua batch.
+          </p>
+          <ul class="m-0 grid list-none gap-3 p-0">
+            {batches.map((batch) => (
+              <li class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
+                <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                  <code class="text-base font-semibold">{batch.name}</code>
+                  <span class="text-sm text-[var(--muted)]">{formatDate(batch.created)}</span>
+                </div>
+                <p class="m-0 mt-2 text-sm">
+                  {batch.files.toLocaleString('id-ID')} berkas · {formatBytes(batch.bytes)} ·{' '}
+                  {batch.seederPeers ?? '-'} koneksi penyemai (seeder)
+                </p>
+                <p class="m-0 mt-1 text-sm break-words">
+                  <span class="text-[var(--muted)]">Info hash (SHA-1):</span>{' '}
+                  <code class="break-all">{batch.infohash}</code>
+                </p>
+                <p class="m-0 mt-2 text-sm">
+                  <a href={`/torrent/${batch.name}.torrent`} download>Unduh .torrent</a>
+                  {' · '}
+                  <a href={batch.magnet}>Buka magnet</a>
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section class="mb-10" aria-labelledby="rss">
+          <h2 id="rss">Ikuti lewat RSS</h2>
+          <p class="mb-4">
+            <a class="button" href="/torrent/rss.xml">Umpan RSS batch</a>
+          </p>
+          <p>
+            qBittorrent dan Transmission dapat berlangganan umpan ini dan mengunduh otomatis setiap batch baru.
+          </p>
+        </section>
+
         <section class="mb-10" aria-labelledby="isi">
           <h2 id="isi">Isi torrent</h2>
-          <ul class="a11y-list">
-            <li><code>metadata.db</code>: salinan katalog Calibre yang konsisten (diambil dengan <code>VACUUM INTO</code>) pada saat torrent dibuat. Berkas ini bisa dibuka dengan Calibre atau SQLite.</li>
-            <li><code>&lt;id buku&gt;/&lt;nama berkas&gt;</code>: setiap berkas buku (PDF, EPUB, dan format lain), dikelompokkan menurut nomor buku di <code>metadata.db</code>, bukan menurut folder penulis dan judul.</li>
+          <ul class="m-0 grid list-disc gap-1 pl-5">
+            <li>
+              <code>metadata.db</code>: salinan katalog koleksi (daftar buku, penulis, kategori, seri, dan sebagainya)
+              yang diambil pada saat batch dibuat, jadi isinya cocok dengan berkas di batch itu. Berkas ini bisa dibuka
+              dengan Calibre atau program SQLite apa pun.
+            </li>
+            <li>
+              <code>batches.json</code>: daftar batch-batch sebelumnya (nama, tanggal, dan info hash).
+            </li>
+            <li>
+              <code>&lt;id buku&gt;/&lt;nama berkas&gt;</code>: satu folder untuk setiap buku, berisi berkas bukunya (PDF,
+              EPUB, atau format lain). Nomor foldernya sama dengan nomor buku di <code>metadata.db</code>, bukan nama
+              penulis atau judulnya.
+            </li>
           </ul>
           <p class="text-sm text-[var(--muted)]">
             Berkas yang dibagikan adalah berkas tersimpan apa adanya. Unduhan dari situs ini membawa metadata terbaru di dalam berkasnya, sedangkan berkas di torrent tidak.
@@ -82,10 +198,14 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
         <section class="mb-10" aria-labelledby="pembaruan">
           <h2 id="pembaruan">Tentang pembaruan</h2>
           <p class="mb-4">
-            Torrent adalah foto koleksi pada tanggal pembuatannya. Buku yang ditambahkan, diubah, atau dihapus sesudahnya
-            tidak ada di torrent ini. Setiap torrent baru punya tautan magnet baru; halaman ini selalu menunjuk yang
-            terbaru, jadi simpan alamat halaman ini, bukan tautan magnetnya. Torrent sebelumnya tetap kami semai selama
-            masih ada pembaruan yang menggantikannya.
+            Koleksi adalah batch pertama ditambah setiap batch sesudahnya. Setiap batch berikutnya hanya memuat berkas yang
+            belum ada di batch sebelumnya (satu berkas buku dikenali dari nomor buku, format, dan ukurannya), ditambah
+            <code>metadata.db</code> yang baru dan <code>batches.json</code>. Buku yang dihapus atau diubah sesudahnya tetap
+            ada di batch lama. Berkas yang diganti dengan ukuran berbeda muncul lagi di batch yang lebih baru.
+          </p>
+          <p class="mb-4">
+            Untuk mendapatkan semuanya, pakai tautan tetap atau torrent seluruh koleksi. Untuk mengikuti pembaruan tanpa
+            mengunduh ulang, pakai umpan RSS. Batch lama tetap kami semai.
           </p>
         </section>
       </>

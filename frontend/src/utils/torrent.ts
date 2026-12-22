@@ -10,20 +10,106 @@ export type TorrentInfo = {
   pieces: number;
   seederStatus: string | null;
   seederPeers: number | null;
+  /** Every batch, newest first (the newest is also described by the fields above). Empty on an older backend. */
+  batches: TorrentBatch[];
+  /** The stable BEP 46 link, or null when none has been published yet (or the backend's data is unusable). */
+  mutable: TorrentMutable | null;
+  /** The newest torrent of the whole collection (what the mutable link names), or null before the first one. */
+  full: TorrentBatch | null;
 };
 
+/** One append-only batch: its `.torrent` is `/torrent/<name>.torrent` on this site. */
+export type TorrentBatch = {
+  name: string;
+  created: string;
+  infohash: string;
+  magnet: string;
+  bytes: number;
+  files: number;
+  seederStatus: string | null;
+  seederPeers: number | null;
+};
+
+/** The BEP 46 pointer: one magnet that never changes, resolved through the DHT to the newest batch. */
+export type TorrentMutable = {
+  magnet: string;
+  publicKey: string;
+  /** The info hash the pointer named when it was last published. */
+  infohash: string;
+  publishedAt: string;
+  /** False when the last publish is old enough that the DHT has probably dropped the pointer. */
+  fresh: boolean;
+};
+
+/** A batch name as the backend makes it: `pustaka-20261218`, or `pustaka-20261218-2` for a second build that day. */
+export const BATCH_NAME = /^pustaka-\d{8}(-\d+)?$/;
 const HASH = /^[0-9a-f]{40}$/;
+const KEY = /^[0-9a-f]{64}$/;
 const MAGNET = /^magnet:\?xt=urn:btih:[0-9a-f]{40}(&|$)/;
+const MUTABLE_MAGNET = /^magnet:\?xs=urn:btpk:[0-9a-f]{64}(&|$)/;
+const BATCH_TORRENT = /^\/api\/torrent\/pustaka-\d{8}(-\d+)?\.torrent$/;
+const FULL_NAME = /^pustaka-lengkap-\d{8}(-\d+)?$/;
+const FULL_TORRENT = /^\/api\/torrent\/full\.torrent$/;
+
+function field(v: Record<string, unknown>) {
+  return {
+    text: (key: string) => (typeof v[key] === "string" ? (v[key] as string) : null),
+    count: (key: string) =>
+      typeof v[key] === "number" && Number.isFinite(v[key]) && (v[key] as number) >= 0
+        ? (v[key] as number)
+        : null,
+  };
+}
+
+function parseBatch(value: unknown, names = BATCH_NAME, torrents = BATCH_TORRENT): TorrentBatch | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const { text, count } = field(v);
+  const name = text("name");
+  const created = text("created");
+  const infohash = text("infohash");
+  const magnet = text("magnet");
+  const torrent = text("torrent");
+  const bytes = count("bytes");
+  const files = count("files");
+  if (!name || !created || !infohash || !magnet || !torrent || bytes === null || files === null)
+    return null;
+  if (!names.test(name) || !torrents.test(torrent)) return null;
+  if (!HASH.test(infohash) || !MAGNET.test(magnet) || !magnet.includes(infohash)) return null;
+  if (Number.isNaN(Date.parse(created))) return null;
+  return {
+    name,
+    created,
+    infohash,
+    magnet,
+    bytes,
+    files,
+    seederStatus: text("seeder_status"),
+    seederPeers: count("seeder_peers"),
+  };
+}
+
+function parseMutable(value: unknown): TorrentMutable | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const { text } = field(v);
+  const magnet = text("magnet");
+  const publicKey = text("public_key");
+  const infohash = text("infohash");
+  const publishedAt = text("published_at");
+  if (!magnet || !publicKey || !infohash || !publishedAt || typeof v.fresh !== "boolean")
+    return null;
+  if (!KEY.test(publicKey) || !HASH.test(infohash)) return null;
+  if (!MUTABLE_MAGNET.test(magnet) || !magnet.includes(publicKey)) return null;
+  if (Number.isNaN(Date.parse(publishedAt))) return null;
+  return { magnet, publicKey, infohash, publishedAt, fresh: v.fresh };
+}
 
 /** Validate the backend's JSON; anything unexpected is rejected, so a bad reply never becomes a link. */
 export function parseTorrent(value: unknown): TorrentInfo | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
-  const text = (key: string) => (typeof v[key] === "string" ? (v[key] as string) : null);
-  const count = (key: string) =>
-    typeof v[key] === "number" && Number.isFinite(v[key]) && (v[key] as number) >= 0
-      ? (v[key] as number)
-      : null;
+  const { text, count } = field(v);
   const name = text("name");
   const created = text("created");
   const infohash = text("infohash");
@@ -46,6 +132,15 @@ export function parseTorrent(value: unknown): TorrentInfo | null {
     pieces: pieces ?? 0,
     seederStatus: text("seeder_status"),
     seederPeers: count("seeder_peers"),
+    // A bad batch is dropped, not fatal: the newest fields above already passed the strict checks.
+    batches: Array.isArray(v.batches)
+      ? v.batches.flatMap((b) => {
+          const batch = parseBatch(b);
+          return batch ? [batch] : [];
+        })
+      : [],
+    mutable: parseMutable(v.mutable),
+    full: parseBatch(v.full, FULL_NAME, FULL_TORRENT),
   };
 }
 

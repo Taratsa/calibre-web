@@ -49,7 +49,8 @@ In \`/search/?q=\` a quoted phrase matches whole words in order inside one field
 - [OAI-PMH](${SITE}/oai?verb=Identify): Dublin Core records (\`oai_dc\`) for harvesters.
 - [Atom feed](${SITE}/feed.atom): The 50 most recently added books.
 - [RSS feed](${SITE}/rss.xml): The same 50 books.
-- [Torrent](${SITE}/torrent/): magnet link and .torrent of the whole collection with a metadata.db snapshot; always the newest.
+- [Torrent](${SITE}/torrent/): magnet links and .torrent files of the collection in append-only batches (each later batch holds only files not in an earlier one, plus a metadata.db snapshot); also a torrent of the whole collection, and a stable BEP 46 mutable magnet (\`xs=urn:btpk:\`) that always resolves to the newest whole-collection torrent.
+- [Torrent RSS feed](${SITE}/torrent/rss.xml): RSS 2.0 of the batches, newest first, each with its .torrent as enclosure.
 - [Sitemap](${SITE}/sitemap.xml)
 - [OpenSearch description](${SITE}/opensearch.xml)
 - [MCP server](${SITE}/mcp): Streamable HTTP JSON-RPC endpoint (POST). Read-only tools \`search_catalog\` (with \`query\`), \`search_book_text\` (with \`query\`), \`get_book\`, \`get_book_text\` and \`list_sections\`; runs as the anonymous visitor with the public library filters and rate limits.

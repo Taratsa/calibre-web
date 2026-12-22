@@ -380,9 +380,10 @@ async fn main() {
         };
         let kind = match args.next().as_deref() {
             Some("build") => taratsa_backend::torrent_admin::Kind::Build,
+            Some("full") => taratsa_backend::torrent_admin::Kind::Full,
             Some("relink") => taratsa_backend::torrent_admin::Kind::Relink,
             _ => {
-                eprintln!("usage: taratsa_backend torrent <build|relink>");
+                eprintln!("usage: taratsa_backend torrent <build|full|relink>");
                 std::process::exit(2);
             }
         };
@@ -400,8 +401,28 @@ async fn main() {
                         &mut progress,
                         &cancelled,
                     )
-                    .map(|entry| format!("{}\n{}", entry.infohash, entry.magnet))
+                    .and_then(|batch| {
+                        let full = taratsa_backend::torrent::build_full(
+                            &dir,
+                            &settings.metadata_db(),
+                            settings.book_path(),
+                            &mut |_: f64, message: &str| eprintln!("{message}"),
+                            &cancelled,
+                        )?;
+                        Ok(format!(
+                            "{}\n{}\n{}\n{}",
+                            batch.infohash, batch.magnet, full.infohash, full.magnet
+                        ))
+                    })
                 }
+                taratsa_backend::torrent_admin::Kind::Full => taratsa_backend::torrent::build_full(
+                    &dir,
+                    &settings.metadata_db(),
+                    settings.book_path(),
+                    &mut progress,
+                    &cancelled,
+                )
+                .map(|entry| format!("{}\n{}", entry.infohash, entry.magnet)),
                 taratsa_backend::torrent_admin::Kind::Relink => {
                     let results = taratsa_backend::torrent::relink_all(
                         &dir,

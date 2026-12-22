@@ -1,0 +1,11 @@
+{
+  "name": "pustaka-mutable",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "bittorrent-dht": "11.0.12"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0"
+  }
+}

@@ -34,6 +34,8 @@ pub fn routes() -> Router<Arc<AppState>> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Build,
+    /// Only the complete-collection torrent (also built after every batch).
+    Full,
     Relink,
 }
 
@@ -47,7 +49,8 @@ pub struct TorrentBuild {
 impl Job for TorrentBuild {
     fn name(&self) -> String {
         match self.kind {
-            Kind::Build => "Torrent: library and metadata.db",
+            Kind::Build => "Torrent: next batch",
+            Kind::Full => "Torrent: whole collection",
             Kind::Relink => "Torrent: relink",
         }
         .to_owned()
@@ -65,8 +68,17 @@ impl Job for TorrentBuild {
         };
         let cancelled = || ctx.cancelled();
         match self.kind {
-            Kind::Build => {
-                torrent::build_library(
+            Kind::Build | Kind::Full => {
+                if self.kind == Kind::Build {
+                    torrent::build_library(
+                        &self.dir,
+                        &self.metadata_db,
+                        &self.library,
+                        &mut progress,
+                        &cancelled,
+                    )?;
+                }
+                torrent::build_full(
                     &self.dir,
                     &self.metadata_db,
                     &self.library,
@@ -190,20 +202,20 @@ async fn page(
         )
     };
     let body = format!(
-        "{notice}<h1 class=\"plain-title\">Torrents</h1><p class=\"plain-subtitle\">One torrent (one magnet link) carries a metadata.db snapshot and every book. Its book paths are a staging tree of links (<code>&lt;book id&gt;/&lt;file&gt;</code>), not library paths, so folder renames do not break it. It carries the stored files, not the metadata-embedded copies that downloads serve. Seed it with the staging directory (<code>{}</code>) and the library mounted read-only.</p>{}<section class=\"plain-section\"><h2>Build</h2>{}{}<p>Hashing the whole library reads every file once and takes about as long as a checksum pass.</p></section>",
+        "{notice}<h1 class=\"plain-title\">Torrents</h1><p class=\"plain-subtitle\">Each build is an append-only batch: the first carries every book, later ones only the files no earlier batch holds, plus a fresh metadata.db snapshot and batches.json. Batches are never retired. The stable mutable magnet (BEP 46) is published by the <code>mutable</code> service and always names the newest batch. Book paths are a staging tree of links (<code>&lt;book id&gt;/&lt;file&gt;</code>), not library paths, so folder renames do not break it. It carries the stored files, not the metadata-embedded copies that downloads serve. Seed it with the staging directory (<code>{}</code>) and the library mounted read-only.</p>{}<section class=\"plain-section\"><h2>Build</h2>{}{}<p>The first batch reads every file once (about as long as a checksum pass); later batches read only new or changed files.</p></section>",
         e(&torrent::torrent_dir(&state.app_db)
             .join("stage")
             .to_string_lossy()),
         table(&list, &seeder),
         button(
             "build",
-            "Build torrent (library + metadata.db)",
-            "Snapshot metadata.db and hash the whole library?"
+            "Build next batch (new files + metadata.db)",
+            "Snapshot metadata.db and hash the files no earlier batch holds?"
         ),
         button(
             "relink",
             "Re-point links after edits",
-            "Re-point staged links of every kept torrent?"
+            "Re-point staged links of every batch?"
         ),
     );
     let shell = auth_page::layout_htmx(
