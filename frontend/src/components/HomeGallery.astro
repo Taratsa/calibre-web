@@ -3,7 +3,7 @@ import { photoAlt, photoImagePath, photoPath, thumbSize, type Photo } from '~/ut
 
 interface Props {
   photos: Photo[];
-  /** Id of the heading above the strip, which labels the scroll region. */
+  /** Id of the heading above the strip, which labels the scroll group. */
   labelledby: string;
 }
 
@@ -13,7 +13,7 @@ const { photos, labelledby } = Astro.props;
 const layoutRatio = (width: number, height: number) => Math.min(2.2, Math.max(0.6, width / height));
 ---
 
-<div class="home-gallery" role="region" aria-labelledby={labelledby} tabindex="0">
+<div class="home-gallery" role="group" aria-labelledby={labelledby} tabindex="0">
   <ul>
     {photos.map((photo) => {
       const size = thumbSize(photo);

@@ -37,7 +37,7 @@ export function truncateAuthorsHtml(
 ): string {
   const { items, overflow } = truncateAuthors(authors, max);
   const links = items
-    .map(a => `<a href="${authorPath(a)}/">${escapeHtml(decodeHTML(a.name))}</a>`)
+    .map(a => `<a href="${authorPath(a)}/">${escapeHtml(decodeHTML(authorLabel(a.name)))}</a>`)
     .join(', ');
   const more = overflow > 0 ? ` <span class="more">+${overflow}</span>` : '';
   return links + more;
@@ -46,8 +46,14 @@ export function truncateAuthorsHtml(
 /** Calibre's placeholders for "no author known" (the library holds 'Tidak diketahui' and 'Unknown'). */
 const UNKNOWN_AUTHORS: Record<string, true> = { 'tidak diketahui': true, unknown: true };
 
+/** Display name of an author row: blank names (one in the library) read "Tanpa nama" so links keep a label. */
+export function authorLabel(name: string): string {
+  return name.trim() === '' ? 'Tanpa nama' : name;
+}
+
 export function isUnknownAuthor(name: string): boolean {
-  return UNKNOWN_AUTHORS[name.trim().replace(/\.$/, '').toLowerCase()] === true;
+  const normalized = name.trim().replace(/\.$/, '').toLowerCase();
+  return normalized === '' || UNKNOWN_AUTHORS[normalized] === true;
 }
 
 /** "[s.n.]", "s.n]", "[sn.]" ...: sine nomine, bibliographic for "publisher unknown" (144 unknown-author books). */

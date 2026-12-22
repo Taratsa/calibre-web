@@ -98,17 +98,17 @@ const pagination = Array.from({ length: Math.min(totalPages, 7) }, (_, index) =>
       <li class="pagination__item pagination__item--nav">
         {safePage > 1
           ? <a class="pagination__link" href={urlFor(safePage - 1)} rel="prev" aria-label="Halaman sebelumnya"><span class="pagination__label">Sebelumnya</span></a>
-          : <span class="pagination__link disabled" aria-disabled="true"><span class="pagination__label">Sebelumnya</span></span>}
+          : <span class="pagination__link disabled" role="link" aria-disabled="true"><span class="pagination__label">Sebelumnya</span></span>}
       </li>
       {pagination.map((number) => (
         <li class:list={{ 'pagination__item': true, 'pagination__item--current': number === safePage }}>
-          {number === safePage ? <span aria-current="page" aria-label={`Halaman ${number}, saat ini`}>{number}</span> : <a class="pagination__link" href={urlFor(number)} aria-label={`Halaman ${number}`}>{number}</a>}
+          {number === safePage ? <span aria-current="page">{number}</span> : <a class="pagination__link" href={urlFor(number)} aria-label={`Halaman ${number}`}>{number}</a>}
         </li>
       ))}
       <li class="pagination__item pagination__item--nav">
         {safePage < totalPages
           ? <a class="pagination__link" href={urlFor(safePage + 1)} rel="next" aria-label="Halaman selanjutnya"><span class="pagination__label">Selanjutnya</span></a>
-          : <span class="pagination__link disabled" aria-disabled="true"><span class="pagination__label">Selanjutnya</span></span>}
+          : <span class="pagination__link disabled" role="link" aria-disabled="true"><span class="pagination__label">Selanjutnya</span></span>}
       </li>
     </ol>
   </nav>

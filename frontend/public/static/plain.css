@@ -8,6 +8,7 @@
   --plain-border-subtle: rgba(0,0,0,.08);
   --plain-muted: rgba(0,0,0,.60);
   --plain-accent: #b91c1c;
+  --plain-on-accent: #fff;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -20,6 +21,7 @@
     --plain-border-subtle: rgba(255,255,255,.10);
     --plain-muted: rgba(255,255,255,.60);
     --plain-accent: #f87171;
+    --plain-on-accent: #0d0d0d;
     color-scheme: dark;
   }
 }
@@ -33,7 +35,7 @@ img { max-width: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button, input[type=submit], input[type=button], .button { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: .45rem .8rem; border: 1px solid var(--plain-border); border-radius: 3px; background: var(--plain-surface); color: var(--plain-fg); cursor: pointer; text-decoration: none; }
 button:hover, input[type=submit]:hover, input[type=button]:hover, .button:hover { background: var(--plain-surface-2); }
-.button-primary, button[type=submit] { border-color: var(--plain-accent); background: var(--plain-accent); color: #fff; }
+.button-primary, button[type=submit] { border-color: var(--plain-accent); background: var(--plain-accent); color: var(--plain-on-accent); }
 label { display: block; margin: .7rem 0 .25rem; font-weight: 600; }
 input[type=text], input[type=password], input[type=email], input[type=number], input[type=url], input[type=date], select, textarea { width: 100%; max-width: 42rem; min-height: 42px; padding: .5rem .65rem; border: 1px solid var(--plain-border); border-radius: 3px; background: var(--plain-surface); }
 input[type=checkbox], input[type=radio] { width: 1.1rem; height: 1.1rem; vertical-align: middle; accent-color: var(--plain-accent); }

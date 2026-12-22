@@ -5,6 +5,7 @@ import BaseLayout from '~/layouts/BaseLayout.astro';
 import { getAllBooks } from '~/data';
 import type { BookSummary } from '~/data/types';
 import { bookPath } from '~/utils/book-url';
+import { authorLabel } from '~/utils/authors';
 
 const { id, format } = Astro.params;
 const bookId = Number(id);
@@ -133,7 +134,7 @@ const contentHtml = unwrapRelativeLinks(document?.markdown_html ?? '').replace(
   },
 );
 // Unique per-page description (title, authors, start of the text) instead of the site-wide default.
-const authorNames = book.authors.map((author) => author.name).join(', ');
+const authorNames = book.authors.map((author) => authorLabel(author.name)).join(', ');
 const lead = `${book.title}${authorNames ? ` — ${authorNames}` : ''}. `;
 const plainText = decodeEntities(contentHtml.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 const ocrDescription = document && plainText

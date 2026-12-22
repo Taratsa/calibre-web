@@ -8,7 +8,7 @@ import BookGrid from '~/components/BookGrid.astro';
 import { entityPath, getAllBooks, getAllCategories, formatBytes, getShelves } from '~/data';
 import type { BookDetail } from '~/data/types';
 import { authorPath } from '~/utils/author-url';
-import { escapeHtml } from '~/utils/authors';
+import { authorLabel, escapeHtml } from '~/utils/authors';
 import { bookByPathSegment, bookPath } from '~/utils/book-url';
 import { descriptionToPlain } from '~/utils/description';
 import { reliablePubdate } from '~/utils/pubdate';
@@ -85,7 +85,7 @@ const buttons = book.formats.map(f => ({
 }));
 
 const name = (value: string) => escapeHtml(decodeHTML(value));
-const authorStr = book.authors.map(a => `<a href="${authorPath(a)}/">${name(a.name)}</a>`).join(', ');
+const authorStr = book.authors.map(a => `<a href="${authorPath(a)}/">${name(authorLabel(a.name))}</a>`).join(', ');
 const cats = getAllCategories();
 // Public shelves containing this book (app.db data, seeded into shelves.json).
 const bookShelves = getShelves().filter(s => s.book_ids.includes(book.id));

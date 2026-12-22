@@ -48,7 +48,7 @@ const nextRel = isTop ? undefined : 'next';
             <span class="pagination__label">Sebelumnya</span>
           </a>
         ) : (
-          <span class="pagination__link pagination__link--disabled" aria-disabled="true" aria-label="Halaman sebelumnya">
+          <span class="pagination__link pagination__link--disabled" role="link" aria-disabled="true">
             <svg class="pagination__icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="15 18 9 12 15 6"></polyline>
             </svg>
@@ -64,7 +64,7 @@ const nextRel = isTop ? undefined : 'next';
           </li>
         ) : entry === page ? (
           <li class="pagination__item pagination__item--page pagination__item--current">
-            <span aria-current="page" aria-label={`Halaman ${entry}, saat ini`}>{entry}</span>
+            <span aria-current="page">{entry}</span>
           </li>
         ) : (
           <li class="pagination__item pagination__item--page">
@@ -81,7 +81,7 @@ const nextRel = isTop ? undefined : 'next';
             </svg>
           </a>
         ) : (
-          <span class="pagination__link pagination__link--disabled" aria-disabled="true" aria-label="Halaman selanjutnya">
+          <span class="pagination__link pagination__link--disabled" role="link" aria-disabled="true">
             <span class="pagination__label">Selanjutnya</span>
             <svg class="pagination__icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="9 18 15 12 9 6"></polyline>

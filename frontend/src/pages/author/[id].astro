@@ -9,6 +9,7 @@ import { authorByPathSegment, authorPath } from '~/utils/author-url';
 import { booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam } from '~/utils/decades';
 import { jsonLdText } from '~/utils/jsonld';
 import { parsePage } from '~/utils/koleksi';
+import { authorLabel } from '~/utils/authors';
 
 const { id } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
@@ -17,6 +18,7 @@ const resolvedAuthor = authorByPathSegment(id);
 const author = resolvedAuthor && getAllAuthors().find((candidate) => candidate.id === resolvedAuthor.id);
 if (!author) return new Response(null, { status: 404 });
 const baseUrl = `${authorPath(author)}/`;
+const authorName = authorLabel(author.name);
 
 const cloud = authorText(author.id);
 const all = booksByAuthor(author.id).sort((a, b) =>
@@ -33,14 +35,14 @@ const authorUrl = `${siteUrl}${baseUrl}`;
 const jsonLd = {
   '@context': 'https://schema.org',
   '@type': 'Person',
-  name: author.name,
+  name: authorName,
   url: authorUrl,
 };
 ---
 
 <BaseLayout
-  title={`Pengarang: ${author.name}${decade === undefined ? '' : `, terbit ${decadeLabel(decade)}${currentPage > 1 ? `, halaman ${currentPage}` : ''}`}`}
-  description={`${author.name} — ${all.length} buku di Pustaka Taratsa`}
+  title={`Pengarang: ${authorName}${decade === undefined ? '' : `, terbit ${decadeLabel(decade)}${currentPage > 1 ? `, halaman ${currentPage}` : ''}`}`}
+  description={`${authorName} — ${all.length} buku di Pustaka Taratsa`}
   canonical={baseUrl}
   ogType="profile"
   noindex={decade !== undefined}
@@ -50,7 +52,7 @@ const jsonLd = {
   </Fragment>
 
   <p><a href="/author/">‹ Semua pengarang</a></p>
-  <h1>{author.name}</h1>
+  <h1>{authorName}</h1>
   <DecadeLayout counts={counts} base={baseUrl} current={decade}>
     <p>
       {decade === undefined ? `${total} buku oleh pengarang ini.` : `${total} dari ${all.length} buku oleh pengarang ini, terbit ${decadeLabel(decade)}.`}

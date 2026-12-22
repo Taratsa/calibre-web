@@ -579,8 +579,19 @@
             renderBookmarks();
             paintChrome();
 
+            var viewerElement = document.getElementById("viewer");
+            var frameTitle = calibre.iframeTitle || "Book content";
+            var titleFrames = function () {
+                var frames = viewerElement.querySelectorAll("iframe");
+                for (var i = 0; i < frames.length; i++) {
+                    if (!frames[i].getAttribute("title")) frames[i].setAttribute("title", frameTitle);
+                }
+            };
+            new MutationObserver(titleFrames).observe(viewerElement, { childList: true, subtree: true });
+            titleFrames();
+
             navigator = new Readium.EpubNavigator(
-                document.getElementById("viewer"),
+                viewerElement,
                 publication,
                 {
                     positionChanged: onPositionChanged,

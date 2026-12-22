@@ -31,6 +31,7 @@ import {
 } from "~/utils/video-fulltext";
 import { highlight, where } from "~/utils/fulltext-snippet";
 import { authorPath } from "~/utils/author-url";
+import { authorLabel } from "~/utils/authors";
 import { bookPath } from "~/utils/book-url";
 import { formatDateLabel, publishedDate } from "~/utils/pubdate";
 import Cover from "~/components/Cover.astro";
@@ -594,7 +595,7 @@ const nothingFound =
                     {book.authors.map((author, index) => (
                       <>
                         {index > 0 && ", "}
-                        <a href={`${authorPath(author)}/`}>{author.name}</a>
+                        <a href={`${authorPath(author)}/`}>{authorLabel(author.name)}</a>
                       </>
                     ))}
                   </p>

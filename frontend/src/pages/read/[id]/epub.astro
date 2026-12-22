@@ -49,6 +49,7 @@ const config = JSON.stringify({
   useBookmarks: false,
   errorMessage: text('The book could not be loaded.'),
   reloadLabel: text('Reload'),
+  iframeTitle: reader.locale.toLowerCase().startsWith('id') ? 'Isi buku' : 'Book content',
 }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
 ---
 <!doctype html>
@@ -58,7 +59,7 @@ const config = JSON.stringify({
   <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
   <title>{text('epub Reader')} | {reader.title}</title>
   <meta name="description" content="" />
-  <meta name="viewport" content="width=device-width, user-scalable=no" />
+  <meta name="viewport" content="width=device-width" />
   <meta name="mobile-web-app-capable" content="yes" />
   {import.meta.env.GOOGLE_SITE_VERIFICATION && <meta name="google-site-verification" content={import.meta.env.GOOGLE_SITE_VERIFICATION} />}
   <link rel="apple-touch-icon" sizes="140x140" href={`${assetRoot}favicon.ico`} />
@@ -72,7 +73,7 @@ const config = JSON.stringify({
   <script is:inline define:vars={{ umami }}>window.addEventListener('load',function(){if(window.umami&&typeof window.umami.track==='function'){window.umami.track("epub-read",JSON.parse(umami));}});</script>
 </head>
 <body>
-  <div id="sidebar">
+  <nav id="sidebar">
     <div id="panels">
       <input type="hidden" name="csrf_token" value={reader.csrfToken} />
       <a id="show-Toc" class="show_view icon-list-1 active" data-view="Toc">TOC</a>
@@ -81,8 +82,8 @@ const config = JSON.stringify({
     </div>
     <div id="tocView" class="view"></div>
     <div id="bookmarksView" class="view"><ul id="bookmarks"></ul></div>
-  </div>
-  <div id="main">
+  </nav>
+  <main id="main">
     <div id="titlebar">
       <div id="opener"><a id="slider" class="icon-menu">Menu</a></div>
       <div id="metainfo"><span id="book-title"></span><span id="title-seperator">&nbsp;&nbsp;–&nbsp;&nbsp;</span><span id="chapter-title"></span></div>
@@ -94,7 +95,7 @@ const config = JSON.stringify({
     <div id="next" class="arrow">›</div>
     <div class="read-footer"><div id="pages-count"></div><div id="progress">0%</div></div>
     <div id="loader"><img src={`${assetRoot}img/loader.gif`} alt="" /></div>
-  </div>
+  </main>
   <div class="modal md-effect-1" id="settings-modal">
     <div class="md-content">
       <h3>{text('Settings')}</h3>

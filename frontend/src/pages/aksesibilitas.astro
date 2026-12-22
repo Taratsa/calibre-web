@@ -1,8 +1,8 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 
-const updated = '28 November 2026';
-const updatedIso = '2026-11-28';
+const updated = '22 Desember 2026';
+const updatedIso = '2026-12-22';
 ---
 
 <BaseLayout
@@ -87,8 +87,8 @@ const updatedIso = '2026-11-28';
       <h2>Keterbatasan yang kami ketahui</h2>
       <p class="mb-4">Kami mencantumkan keterbatasan ini secara terbuka, bukan menyembunyikannya.</p>
       <ul class="a11y-list">
-        <li><strong>Pembaca EPUB.</strong> Komponen ini belum menandai bahasa dokumennya, kontrolnya belum seluruhnya berlabel, dan halaman pembaca mematikan pembesaran dengan dua jari (<i lang="en">pinch-zoom</i>) di perangkat seluler. Sementara ini: perbesar teks melalui panel pengaturan pembaca, buka halaman “Baca teks” yang berupa HTML biasa, atau unduh berkas EPUB dan buka dengan aplikasi yang ramah pembaca layar (Thorium, Apple Books, KOReader, Calibre).</li>
-        <li><strong>Pembaca PDF.</strong> Halaman pembaca ini mematikan pembesaran dengan dua jari di perangkat seluler. Pengguna pembaca layar sebaiknya memakai halaman “Baca teks” (bila tersedia) atau mengunduh berkas dan membukanya di aplikasi PDF yang mendukung pelabelan.</li>
+        <li><strong>Pembaca EPUB.</strong> Isi bab berasal dari berkas EPUB di dalam bingkai pembaca, sehingga urutan heading dan teks alternatif gambar bergantung pada buku aslinya; sebagian buku belum memilikinya. Panel pengaturan pembaca belum diuji dengan pembaca layar. Sementara ini: perbesar teks melalui panel pengaturan pembaca, buka halaman “Baca teks” yang berupa HTML biasa, atau unduh berkas EPUB dan buka dengan aplikasi yang ramah pembaca layar (Thorium, Apple Books, KOReader, Calibre).</li>
+        <li><strong>Pembaca PDF.</strong> Pengguna pembaca layar sebaiknya memakai halaman “Baca teks” (bila tersedia) atau mengunduh berkas dan membukanya di aplikasi PDF yang mendukung pelabelan.</li>
         <li><strong>Koleksi pindaian.</strong> Bagian terbesar koleksi kami adalah hasil pindai tanpa lapisan teks. Ini keterbatasan terbesar kami dan tidak dapat diselesaikan dengan perubahan kode. Kami menanganinya bertahap melalui OCR, tetapi kualitas OCR pada pindaian lama, miring, atau bernoda belum cukup baik untuk dijadikan teks utama.</li>
         <li><strong>Isi gambar di dalam buku.</strong> Deskripsi alternatif untuk ilustrasi, peta, dan tabel di dalam buku tidak tersedia. Tabel lebar pada teks OCR dapat memerlukan gulir horizontal di layar sempit.</li>
         <li><strong>Video.</strong> Halaman video menyematkan pemutar YouTube atau Internet Archive. Takarir dan transkrip bergantung pada pemilik video; transkrip yang kami tampilkan sebagian besar berasal dari takarir otomatis dan dapat keliru, dan banyak video tidak memilikinya. Video tanpa deskripsi audio.</li>
@@ -125,12 +125,12 @@ const updatedIso = '2026-11-28';
       <h2>Cara kami menguji</h2>
       <p class="mb-4">Pernyataan ini disusun dari:</p>
       <ul class="a11y-list">
-        <li>pemeriksaan otomatis dengan axe-core (aturan WCAG 2.0, 2.1, 2.2 Level A/AA dan praktik terbaik) pada 29 halaman contoh (beranda, daftar buku, pencarian, detail buku, kliping, video, halaman teks, halaman data, dan halaman 404), masing-masing dalam mode terang dan gelap, yang dijalankan pada 28 November 2026;</li>
+        <li>pemeriksaan otomatis dengan axe-core (aturan WCAG 2.0, 2.1, 2.2 Level A/AA dan praktik terbaik) pada 74 URL yang mewakili setiap jenis halaman (beranda, katalog dan paginasi, pencarian, halaman daftar dan detail pengarang/kategori/penerbit/seri/bahasa/rak, buku, entitas, galeri, kliping, video, data, 404, dan kedua pembaca), masing-masing dalam mode terang dan gelap, yang dijalankan pada 22 Desember 2026;</li>
         <li>pemeriksaan lebar 320 piksel untuk gulir horizontal pada halaman utama.</li>
       </ul>
       <p class="mt-4 mb-4">
         <strong>Belum kami lakukan:</strong> pengujian manual alur utama dengan papan ketik saja, pengujian dengan pembaca
-        layar, pengujian pembesaran 200%, dan pengujian kedua komponen pembaca. Belum ada audit oleh pihak ketiga. Bila
+        layar, pengujian pembesaran 200%, dan pengujian manual kedua komponen pembaca. Belum ada audit oleh pihak ketiga. Bila
         pengujian itu dilakukan, hasilnya akan kami cantumkan di halaman ini.
       </p>
     </section>

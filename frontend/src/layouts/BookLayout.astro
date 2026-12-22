@@ -6,6 +6,7 @@ import { bookPath } from '~/utils/book-url';
 import { ogImageVersion } from '~/utils/cover-version';
 import { jsonLdText } from '~/utils/jsonld';
 import { reliablePubdate } from '~/utils/pubdate';
+import { authorLabel } from '~/utils/authors';
 
 export interface Props {
   book: BookSummary;
@@ -23,7 +24,7 @@ const usefulDescription = providedDescription && (providedDescription.length >= 
   : null;
 const description = usefulDescription || [
   book.title.trim(),
-  book.authors.length > 0 ? `oleh ${book.authors.map(a => a.name).join(', ')}` : '',
+  book.authors.length > 0 ? `oleh ${book.authors.map(a => authorLabel(a.name)).join(', ')}` : '',
   book.formats.length > 0 ? `format ${book.formats.join(', ').toUpperCase()}` : '',
   book.tags.filter(tag => !/^https?:\/\//i.test(tag)).length > 0 ? `kategori ${book.tags.filter(tag => !/^https?:\/\//i.test(tag)).slice(0, 3).join(', ')}` : '',
 ].filter(Boolean).join(' — ') || `${book.title.trim()} — koleksi Perpustakaan Digital Taratsa`;
@@ -42,7 +43,7 @@ const jsonLd: Record<string, unknown> = {
     '@id': bookUrl,
   },
   name: book.title,
-  author: book.authors.map(a => ({ '@type': 'Person', name: a.name })),
+  author: book.authors.map(a => ({ '@type': 'Person', name: authorLabel(a.name) })),
   image: ogImageUrl,
 };
 if (book.languages.length > 0) jsonLd.inLanguage = languageTag(book.languages[0]);
@@ -65,7 +66,7 @@ if (book.rating && book.rating.count > 0) {
 
 <BaseLayout title={book.title} description={descriptionTruncated} ogImage={ogImageUrl} ogImageAlt={book.title} canonical={bookUrl} ogType="book" locale={book.languages.length > 0 ? ogLocale(book.languages[0]) : undefined}>
   <Fragment slot="head">
-    {book.authors.map(a => <meta property="book:author" content={a.name} />)}
+    {book.authors.map(a => <meta property="book:author" content={authorLabel(a.name)} />)}
     {book.publisher && <meta property="book:publisher" content={book.publisher.name} />}
     {pubdate && <meta property="book:release_date" content={pubdate} />}
     {isbn && <meta property="book:isbn" content={isbn} />}

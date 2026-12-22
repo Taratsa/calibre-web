@@ -1,4 +1,4 @@
-import { bylineHtml, isUnknownAuthor, isUnknownPublisher } from './authors';
+import { authorLabel, bylineHtml, isUnknownAuthor, isUnknownPublisher } from './authors';
 
 const unknown = { id: 668, name: 'Tidak diketahui' };
 const publisher = { id: 1983, name: 'De Tijd' };
@@ -25,6 +25,12 @@ describe('bylineHtml', () => {
     expect(bylineHtml([], publisher)).toBe('');
   });
 
+  test('a blank author name gets a visible label instead of an empty link', () => {
+    expect(authorLabel('   ')).toBe('Tanpa nama');
+    expect(authorLabel('Pramoedya')).toBe('Pramoedya');
+    expect(bylineHtml([{ id: 8234, name: '' }], null)).toContain('Tanpa nama');
+  });
+
   test('the publisher name is HTML-decoded once and escaped on output', () => {
     expect(bylineHtml([unknown], { id: 2, name: 'Bebaskan &amp; Merdeka' })).toBe('<a href="/publisher/2/">Bebaskan &amp; Merdeka</a>');
     expect(bylineHtml([unknown], { id: 3, name: '<img src=x onerror=1>' })).toBe('<a href="/publisher/3/">&lt;img src=x onerror=1&gt;</a>');
@@ -33,7 +39,7 @@ describe('bylineHtml', () => {
 
 describe('placeholders', () => {
   test('author placeholders ignore case, spacing and a trailing full stop', () => {
-    for (const name of ['Tidak diketahui', 'tidak diketahui.', ' UNKNOWN ', 'Unknown']) expect(isUnknownAuthor(name)).toBe(true);
+    for (const name of ['Tidak diketahui', 'tidak diketahui.', ' UNKNOWN ', 'Unknown', '  ']) expect(isUnknownAuthor(name)).toBe(true);
     for (const name of ['Anonim', 'Komnas HAM', 'Unknown Pleasures']) expect(isUnknownAuthor(name)).toBe(false);
   });
 

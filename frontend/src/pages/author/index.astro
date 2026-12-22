@@ -2,6 +2,7 @@
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import { getAllAuthors } from '~/data';
 import { authorPath } from '~/utils/author-url';
+import { authorLabel } from '~/utils/authors';
 
 const authors = getAllAuthors();
 
@@ -10,14 +11,14 @@ function firstLetter(name: string): string {
   return /[A-Z]/.test(c) ? c : '#';
 }
 
-const letters = Array.from(new Set(authors.map(a => firstLetter(a.name)))).sort((a, b) => {
+const letters = Array.from(new Set(authors.map(a => firstLetter(authorLabel(a.name))))).sort((a, b) => {
   if (a === '#') return -1;
   if (b === '#') return 1;
   return a.localeCompare(b);
 });
 
 function authorsFor(letter: string) {
-  return authors.filter(a => firstLetter(a.name) === letter);
+  return authors.filter(a => firstLetter(authorLabel(a.name)) === letter);
 }
 ---
 
@@ -39,7 +40,7 @@ function authorsFor(letter: string) {
             <h2 class="alpha-letter">{l}</h2>
             <ul>
               {authorsFor(l).map(a => (
-                <li><a href={`${authorPath(a)}/`}>{a.name}</a></li>
+                <li><a href={`${authorPath(a)}/`}>{authorLabel(a.name)}</a></li>
               ))}
             </ul>
           </li>
