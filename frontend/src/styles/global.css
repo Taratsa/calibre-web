@@ -125,6 +125,8 @@ main:focus { outline: none; }
 
 h1 { @apply text-2xl font-semibold mb-6; }
 h2 { @apply text-xl font-semibold mb-4; }
+/* Catalogue names can be one unbroken string (a URL used as a title), which would widen the page. */
+h1, h2, h3 { overflow-wrap: anywhere; }
 
 body {
   margin: 0;

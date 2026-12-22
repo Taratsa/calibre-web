@@ -85,8 +85,8 @@ function categoriesFor(letter: string) {
     margin: 0;
     columns: 3 200px;
   }
-  .alpha-group ul li { padding: 0.2rem 0; break-inside: avoid; }
-  .alpha-group ul li a { display: inline-block; min-height: 24px; min-width: 24px; line-height: 24px; }
+  .alpha-group ul li { padding: 0.2rem 0; break-inside: avoid; overflow-wrap: anywhere; }
+  .alpha-group ul li a { display: inline-block; max-width: 100%; min-height: 24px; min-width: 24px; line-height: 24px; }
   .alpha-letter {
     font-size: 1.25rem;
     font-weight: 700;
