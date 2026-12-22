@@ -593,6 +593,10 @@ fn rewrite_images(node: &mut Node, resolve: &dyn Fn(&str) -> Option<String>) {
                 node.attrs.push(("src".to_owned(), url));
             }
         }
+        // An image the book did not describe gets an empty alt, so screen readers skip it instead of reading the URL.
+        if node.attr("alt").is_none() {
+            node.attrs.push(("alt".to_owned(), String::new()));
+        }
     }
     for child in &mut node.children {
         rewrite_images(child, resolve);
@@ -1182,6 +1186,7 @@ mod tests {
             cleaned.contains(r#"src="https://example.org/x.png""#),
             "{cleaned}"
         );
+        assert!(cleaned.contains(r#"alt="""#), "{cleaned}");
         // Dangling, root-relative (cannot reach another book's route), data: and svg wrappers are gone.
         assert!(!cleaned.contains("missing.webp"), "{cleaned}");
         assert!(!cleaned.contains("secret.png"), "{cleaned}");

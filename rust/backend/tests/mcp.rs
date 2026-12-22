@@ -214,7 +214,7 @@ fn cache_file_for_book_one(f: &Fixture, markdown_html: &str) -> String {
         .unwrap()
         .as_nanos();
     let fingerprint = format!(
-        "{{\"book_id\":1,\"extract_version\":4,\"format\":\"EPUB\",\"mtime_ns\":{mtime_ns},\"name\":\"Alpha book\",\"size\":4,\"version\":6}}"
+        "{{\"book_id\":1,\"extract_version\":5,\"format\":\"EPUB\",\"mtime_ns\":{mtime_ns},\"name\":\"Alpha book\",\"size\":4,\"version\":6}}"
     );
     let digest = sha2::Sha256::digest(fingerprint.as_bytes());
     let name = format!("1-{}.json", hex::encode(digest));
