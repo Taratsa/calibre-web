@@ -1068,6 +1068,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   `thumbnail_job::convert_webp`/`write_thumbnail`). Only NEW files use q80; existing cache/`cover.webp` untouched until
   deleted (delete `cover_<id>_r*.webp` / `cover.webp` to redo; `library/` never touched by agents, ask first). Placeholders
   stay lossless
+- **PDF upload cover (`book_create::pdf_cover`)**: render page 1 with Poppler `pdftoppm` (150 dpi JPEG q88), ImageMagick
+  only as fallback. Ghostscript 10.05.1 renders ICCBased scanned pages (macOS/iOS Quartz, PyPDF2) blank white (books
+  40773/40774/40778 fixed 2026-12-24); a uniform render counts as failure -> generic card, `has_cover` stays 0.
+  `replace_cover` (admin editor) also stamps `last_modified` (new catalog `?v=` busts CDN/OG cache) and forgets
+  thumbnails.
 - **Thumbnail store WebP-only**: nightly job pre-generates `cache/thumbnails/cover_<id>_r{1,2,4}.webp` from `cover.jpg`
   and removes stale `.jpg`; `cover.rs` generates `.jpg` on demand for non-WebP clients (`Accept: */*` accepts WebP).
   `thumbnail` rows stay (generated_at, resolution set, delete bookkeeping); `filename`/`format` columns legacy.

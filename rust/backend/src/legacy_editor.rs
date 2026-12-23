@@ -750,8 +750,13 @@ fn replace_cover(
     }
     std::fs::rename(&converted, &target).map_err(|error| error.to_string())?;
     let _ = std::fs::remove_file(folder.join("cover.webp"));
-    conn.execute("UPDATE books SET has_cover = 1 WHERE id = ?1", [id])
-        .map_err(|error| error.to_string())?;
+    // A replaced cover is a modified book: stamping last_modified changes the catalog's `?v=<last_modified>` cover URL
+    // (and the OG cache key), so the CDN and browsers fetch the new image instead of the old one.
+    conn.execute(
+        "UPDATE books SET has_cover = 1, last_modified = ?2 WHERE id = ?1",
+        rusqlite::params![id, crate::authors::now_stamp()],
+    )
+    .map_err(|error| error.to_string())?;
     forget_thumbnails(app_db, cache, id);
     Ok(())
 }

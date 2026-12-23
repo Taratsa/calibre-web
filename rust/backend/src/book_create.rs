@@ -329,8 +329,8 @@ pub(crate) fn create_book(
 }
 
 /// Cover for the new book, Flask's `move_coverfile`: an EPUB's embedded image (converted when it is not a JPEG), the
-/// first page of a PDF rendered by ImageMagick, or the generic cover. `has_cover` stays 0 exactly as the Flask route
-/// leaves it; the file is there for the folder layout, and the cover endpoint uses its card.
+/// first page of a PDF rendered by Poppler (`pdftoppm`), or the generic cover. `has_cover` stays 0 exactly as the Flask
+/// route leaves it; the file is there for the folder layout, and the cover endpoint uses its card.
 fn write_cover(
     embedded: &Option<meta::Cover>,
     file: &Path,
@@ -356,23 +356,7 @@ fn write_cover(
             converted
         }
     } else if extension == "pdf" {
-        std::process::Command::new("convert")
-            .args(["-density", "150"])
-            .arg(format!("{}[0]", file.display()))
-            .args([
-                "-background",
-                "white",
-                "-alpha",
-                "remove",
-                "-alpha",
-                "off",
-                "-quality",
-                "88",
-            ])
-            .arg(&target)
-            .status()
-            .map(|status| status.success() && target.is_file())
-            .unwrap_or(false)
+        pdf_cover(file, folder, &target)
     } else {
         false
     };
@@ -393,6 +377,79 @@ fn write_cover(
         tracing::warn!("cannot write {}: {error}", webp.display());
     }
     true
+}
+
+/// First page of a PDF as `cover.jpg`. Poppler (`pdftoppm`) is the primary renderer: ImageMagick delegates PDF pages
+/// to Ghostscript, and Ghostscript 10.05.1 draws a page whose single image uses an ICCBased colour space (macOS/iOS
+/// Quartz scans, PyPDF2 output) as a blank white sheet even though the image is intact (books 40773/40774/40778).
+/// ImageMagick stays as a fallback when Poppler is unavailable. A uniform (single-colour) render is treated as
+/// failure, so a genuinely blank page gets the generic card and `has_cover` stays 0 instead of a white cover.
+fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
+    let prefix = folder.join(".cover-first-page");
+    let rendered = folder.join(".cover-first-page.jpg");
+    let _ = std::fs::remove_file(&rendered);
+    let poppler = std::process::Command::new("pdftoppm")
+        .args([
+            "-f",
+            "1",
+            "-l",
+            "1",
+            "-singlefile",
+            "-jpeg",
+            "-jpegopt",
+            "quality=88",
+            "-r",
+            "150",
+        ])
+        .arg(file)
+        .arg(&prefix)
+        .status()
+        .map(|status| status.success() && rendered.is_file())
+        .unwrap_or(false);
+    if poppler && !cover_is_blank(&rendered) {
+        let moved = std::fs::rename(&rendered, target).is_ok();
+        let _ = std::fs::remove_file(&rendered);
+        return moved;
+    }
+    let _ = std::fs::remove_file(&rendered);
+    let converted = std::process::Command::new("convert")
+        .args(["-density", "150"])
+        .arg(format!("{}[0]", file.display()))
+        .args([
+            "-background",
+            "white",
+            "-alpha",
+            "remove",
+            "-alpha",
+            "off",
+            "-quality",
+            "88",
+        ])
+        .arg(target)
+        .status()
+        .map(|status| status.success() && target.is_file())
+        .unwrap_or(false);
+    if converted && !cover_is_blank(target) {
+        return true;
+    }
+    let _ = std::fs::remove_file(target);
+    false
+}
+
+/// A rendered page with a pixel standard deviation near zero is a uniform sheet (blank scan or failed render).
+fn cover_is_blank(path: &Path) -> bool {
+    let output = std::process::Command::new("convert")
+        .arg(path)
+        .args(["-format", "%[fx:standard_deviation]", "info:"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<f64>()
+            .map(|std| std <= 0.002)
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 /// `mark_duplicate_index_pending`: the next scan (Flask's scheduler, or the startup check) picks the new book up.
