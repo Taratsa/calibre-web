@@ -41,6 +41,7 @@ const STATIC_PATHS = [
   '/galeri/',
   '/jelajah/',
   '/kebijakan-preservasi/',
+  '/kebijakan-privasi/',
   '/torrent/',
   '/category/',
   '/formats/',

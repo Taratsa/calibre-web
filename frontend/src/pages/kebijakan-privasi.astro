@@ -1,0 +1,208 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+
+const updated = '23 Desember 2026';
+const updatedIso = '2026-12-23';
+---
+
+<BaseLayout
+  title="Kebijakan Privasi"
+  description="Kebijakan privasi taratsa.id, Pustaka Taratsa, Tutur, dan Semai Tuai: data apa yang tercatat, siapa yang memprosesnya, dan pilihan Anda."
+>
+  <article class="mx-auto max-w-3xl">
+    <header class="mb-8 border-b pb-6 border-[var(--border-subtle)]">
+      <h1 class="mb-3">Kebijakan Privasi</h1>
+      <p class="m-0 text-[var(--muted)]">
+        Terakhir diperbarui: <time datetime={updatedIso}>{updated}</time>. Berlaku untuk
+        <a href="https://taratsa.id/">taratsa.id</a> (situs publikasi), <a href="https://pustaka.taratsa.id/">pustaka.taratsa.id</a>
+        (Pustaka Taratsa, termasuk feed OPDS, server MCP, dan alamat onionnya), <a href="https://tutur.taratsa.id/">tutur.taratsa.id</a>
+        (Tutur) dan <a href="https://semaituai.taratsa.id/">semaituai.taratsa.id</a> (Semai Tuai).
+      </p>
+    </header>
+
+    <section class="mb-10">
+      <h2>Ringkasnya</h2>
+      <ul class="list">
+        <li>Membaca dan mencari di keempat situs, serta mengunduh di Pustaka, tidak memerlukan akun. Tidak ada pendaftaran publik; akun Semai Tuai dibuat oleh pengelola.</li>
+        <li>Di Tutur dan Semai Tuai, Umami juga merekam sesi kunjungan (gerak kursor, klik, gulir, dan halaman yang tampil).</li>
+        <li>Tidak ada iklan, dan kami tidak menjual atau menyewakan data.</li>
+        <li>Seperti server web pada umumnya, alamat IP dan permintaan Anda tercatat di log.</li>
+        <li>Statistik kunjungan memakai Umami yang kami kelola sendiri, serta Cloudflare.</li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Yang tercatat otomatis</h2>
+      <ul class="list">
+        <li>
+          <strong>Log server (kedua situs):</strong> alamat IP, peramban dan sistem operasi, waktu, serta alamat halaman
+          yang diminta. Kata pencarian adalah bagian dari alamat itu, jadi ikut tercatat.
+        </li>
+        <li>
+          <strong>Log unduhan (pustaka):</strong> nama berkas, alamat IP, negara, dan peramban. Jumlah unduhan per buku
+          disimpan untuk daftar terpopuler, tanpa alamat IP.
+        </li>
+        <li>
+          <strong>Statistik Umami (keempat situs):</strong> halaman yang dibuka (termasuk kata pencarian di alamatnya),
+          perujuk, jenis perangkat dan peramban, bahasa, serta perkiraan lokasi. Di pustaka juga dicatat unduhan,
+          pembukaan pembaca PDF dan EPUB, pemakaian feed OPDS dan alat MCP, kecepatan halaman, dan galat skrip. Umami
+          tidak memakai cookie dan berjalan di server kami (umami.kenadera.org).
+        </li>
+        <li>
+          <strong>Rekaman sesi Umami (Tutur dan Semai Tuai):</strong> selain statistik di atas, kedua situs memuat
+          <code>recorder.js</code>, yang merekam interaksi kunjungan: gerak kursor, klik, gulir, dan isi halaman yang
+          tampil (termasuk teks yang terlihat di editor Semai Tuai). Isian formulir disamarkan. Rekaman dikirim ke
+          server Umami kami.
+        </li>
+        <li>
+          <strong>Surel buletin (taratsa.id):</strong> perangkat lunak situs (Ghost) dapat mencatat apakah surel dibuka.
+          Saat ini pendaftaran anggota ditutup.
+        </li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Pihak lain yang terlibat</h2>
+      <ul class="list">
+        <li>
+          <strong>Cloudflare</strong> meneruskan seluruh lalu lintas kedua situs, melindunginya dari penyalahgunaan, dan
+          memuat skrip statistik Cloudflare Web Analytics. Cloudflare memproses alamat IP dan data teknis peramban Anda,
+          termasuk di luar Indonesia. Lihat
+          <a href="https://www.cloudflare.com/privacypolicy/" rel="noopener noreferrer">kebijakan privasi Cloudflare</a>.
+          Halaman masuk akun memakai verifikasi Cloudflare Turnstile.
+        </li>
+        <li>
+          <strong>jsDelivr</strong> menyajikan skrip pencarian dan pengumuman di taratsa.id.
+        </li>
+        <li>
+          <strong>YouTube dan Internet Archive:</strong> halaman video memuat gambar mini dan pemutar dari layanan
+          tersebut. Mereka menerima alamat IP Anda dan menerapkan kebijakan mereka sendiri.
+        </li>
+        <li>
+          <strong>Torrent:</strong> saat Anda mengunduh lewat torrent, alamat IP Anda terlihat oleh tracker, DHT, dan
+          peserta lain. Ini sifat jaringan BitTorrent, bukan sesuatu yang dapat kami sembunyikan.
+        </li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Cookie dan penyimpanan di peramban</h2>
+      <ul class="list">
+        <li>
+          Pilihan tema, pengaturan pembaca, dan posisi baca di Pustaka disimpan di peramban Anda sendiri
+          (<code>localStorage</code>). Anda dapat menghapusnya kapan saja lewat pengaturan peramban.
+        </li>
+        <li>
+          Semai Tuai menyimpan draf usulan tamu dan nama tamu di <code>localStorage</code> agar tidak hilang saat
+          mengetik; sesi masuk memakai cookie sesi.
+        </li>
+        <li>
+          Formulir umpan balik di pustaka (Formbricks, di server kami: feedback.taratsa.id) juga menyimpan statusnya di
+          peramban. Isi yang Anda kirim lewat formulir itu kami terima.
+        </li>
+        <li>
+          Cookie sesi dipakai untuk masuk akun. Cloudflare dapat menyetel cookie keamanan berumur pendek. Tidak ada
+          cookie iklan.
+        </li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Data yang Anda berikan</h2>
+      <ul class="list">
+        <li>
+          <strong>Akun pengelola dan kontributor</strong> (dibuat oleh kami): nama pengguna, surel, kata sandi dalam
+          bentuk hash, dan rahasia verifikasi dua langkah yang terenkripsi. Tindakan pengelolaan dicatat di log audit
+          beserta alamat IP.
+        </li>
+        <li>
+          <strong>Akun Semai Tuai</strong> (dibuat oleh pengelola, tanpa pendaftaran publik): nama, surel, kata sandi
+          dalam bentuk hash, dan 2FA bila diaktifkan. Setiap perubahan bab dicatat sebagai riwayat revisi beserta akun
+          yang menyuntingnya.
+        </li>
+        <li>
+          <strong>Unggahan Semai Tuai:</strong> PDF pindaian dan berkas lain yang diunggah disimpan di server kami dan
+          dipakai untuk OCR serta pembuatan EPUB.
+        </li>
+        <li>
+          <strong>Usulan dan ulasan tamu Semai Tuai:</strong> nama yang Anda tuliskan dan teks yang dikirim disimpan
+          bersama usulan. Tampilan publik memakai nama saja, bukan surel atau nomor akun. Catatan tinjauan hanya untuk
+          pengelola.
+        </li>
+        <li>
+          <strong>Surel kepada kami</strong> (naskah, laporan hak cipta, koreksi, pertanyaan) disimpan selama diperlukan
+          untuk menanganinya.
+        </li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Per situs</h2>
+      <ul class="list">
+        <li>
+          <strong>taratsa.id</strong> (Ghost): artikel dan buletin. Pendaftaran anggota dan komentar sedang ditutup.
+          Statistik Umami tanpa perekam sesi, Cloudflare, dan skrip jsDelivr.
+        </li>
+        <li>
+          <strong>pustaka.taratsa.id</strong>: koleksi buku, termasuk OPDS, MCP, galeri, video, dan torrent. Akun hanya
+          untuk pengelola dan kontributor. Video memuat YouTube dan Internet Archive; tersedia umpan balik Formbricks dan
+          pembaca di peramban.
+        </li>
+        <li>
+          <strong>tutur.taratsa.id</strong> (Tutur): kamus dan permainan kata. Tanpa akun dan tanpa unggahan. Kata
+          pencarian dikirim ke API dan tercatat di log; Umami dengan perekam sesi; Cloudflare.
+        </li>
+        <li>
+          <strong>semaituai.taratsa.id</strong> (Semai Tuai): penyuntingan naskah bersama. Akun oleh pengelola (kata
+          sandi dan 2FA), kolaborasi langsung, unggahan PDF, usulan tamu, dan EPUB jadi. Umami dengan perekam sesi;
+          Cloudflare.
+        </li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Berapa lama disimpan</h2>
+      <p>
+        Log server web dirotasi otomatis. Untuk log aplikasi (termasuk log unduhan), statistik Umami, rekaman sesi,
+        dan log audit, kami belum menetapkan jadwal penghapusan otomatis. Data akun disimpan selama akun aktif;
+        usulan tamu, revisi naskah, dan berkas unggahan disimpan selama diperlukan untuk pekerjaan penyuntingan. Data
+        dapat kami ungkapkan bila diwajibkan oleh hukum atau permintaan resmi yang sah.
+      </p>
+    </section>
+
+    <section class="mb-10">
+      <h2>Pilihan Anda</h2>
+      <ul class="list">
+        <li>
+          Di pustaka, mengaktifkan <em>Do Not Track</em> di peramban menghentikan pencatatan statistik Umami. Ini tidak
+          menghentikan log server atau statistik Cloudflare, dan belum berlaku di taratsa.id.
+        </li>
+        <li>Anda dapat memblokir skrip statistik; kedua situs tetap dapat dibaca.</li>
+        <li>Anda dapat mengakses koleksi lewat alamat onion atau jaringan pribadi (VPN/Tor).</li>
+        <li>
+          Di Semai Tuai, usulan tamu memakai nama pilihan Anda sendiri; Anda bisa tidak mencantumkan nama asli. Anda
+          dapat meminta penghapusan usulan yang pernah dikirim.
+        </li>
+      </ul>
+    </section>
+
+    <section class="mb-10">
+      <h2>Hak Anda dan kontak</h2>
+      <p>
+        Anda dapat meminta informasi, akses, koreksi, penghapusan, atau pembatasan atas data pribadi Anda, dan
+        menyampaikan keberatan. Hubungi <a href="mailto:redaksi@taratsa.id">redaksi@taratsa.id</a>. Perubahan kebijakan
+        ini diumumkan di halaman ini dengan tanggal pembaruan.
+      </p>
+    </section>
+  </article>
+</BaseLayout>
+
+<style>
+  .list {
+    display: grid;
+    gap: 0.5rem;
+    margin: 0;
+    padding-left: 1.25rem;
+    list-style: disc;
+  }
+</style>
