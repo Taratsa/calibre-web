@@ -2802,6 +2802,30 @@ pub(crate) fn fts_ids(app_db: &FsPath, metadata_db: &FsPath, term: &str) -> Opti
 
 /// `search_query` + `get_search_results` for the guest: LIKE over title, tags, series, publishers and all author words,
 /// narrowed by the trigram index when it is usable, ordered by `books.sort`.
+const MAX_SEARCH_CHARS: usize = 200;
+const MAX_SEARCH_WORDS: usize = 12;
+const MAX_SEARCH_OFFSET: i64 = 10_000;
+
+/// The first [`MAX_SEARCH_CHARS`] characters, cut before the word after the [`MAX_SEARCH_WORDS`]th.
+fn capped_term(term: &str) -> String {
+    let mut words = 0;
+    let mut inside = false;
+    let mut out = String::new();
+    for character in term.chars().take(MAX_SEARCH_CHARS) {
+        let separator = character == ',' || character == ' ';
+        if !separator && !inside {
+            words += 1;
+            if words > MAX_SEARCH_WORDS {
+                break;
+            }
+        }
+        inside = !separator;
+        out.push(character);
+    }
+    out.truncate(out.trim_end_matches([',', ' ']).len());
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn search_page(
     conn: &Connection,
@@ -2814,7 +2838,9 @@ fn search_page(
     term: &str,
 ) -> Render {
     register_lower(conn).map_err(|error| Refuse(format!("lower(): {error}")))?;
-    let term = strip_whitespace(term).to_lowercase();
+    // Every word is another LIKE over every author and the offset is how many rows are collected: bound both.
+    let term = capped_term(&strip_whitespace(term).to_lowercase());
+    let offset = offset.min(MAX_SEARCH_OFFSET);
     let candidates = fts_ids(app_db, metadata_db, &term);
     if candidates.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Page::Search {
@@ -3574,6 +3600,13 @@ fn render_osd(ctx: &Ctx) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_search_term_is_cut_to_twelve_words_and_two_hundred_characters() {
+        assert_eq!(super::capped_term("doe, john"), "doe, john");
+        assert_eq!(super::capped_term(&"a,".repeat(400)), ["a"; 12].join(","));
+        assert_eq!(super::capped_term(&"é".repeat(500)).chars().count(), 200);
+    }
+
     use super::{
         Catalog, Pagination, atom_time, format_float, fts_expression, language_tag, letter_pattern,
         link_path, media_score, percent_decode, percent_decode_plus, py_slice, unlink_path,

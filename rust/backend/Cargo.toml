@@ -43,7 +43,7 @@ regex = "1.13.2"
 lopdf = { version = "0.48.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ab_glyph = "0.2.33"
-ammonia = "=4.2.6"
+ammonia = "=4.2.7"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 isolang = "2.4.0"
 serde_yaml_ng = "0.10.0"

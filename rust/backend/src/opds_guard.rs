@@ -15,9 +15,10 @@ use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/opds/{*rest}", any(guard))
@@ -77,6 +78,16 @@ static DUMMY_HASH: LazyLock<String> =
     LazyLock::new(|| password::generate("not-a-real-opds-account"));
 /// scrypt is 32 MiB per attempt: bound how many Basic-auth verifications run at once across the process.
 static SCRYPT: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
+/// One verification at a time per address and per username (striped, so memory is fixed): checking the counters,
+/// verifying and recording the failure must not interleave, or parallel guesses all pass the check.
+static IP_LOCKS: [Mutex<()>; 64] = [const { Mutex::const_new(()) }; 64];
+static NAME_LOCKS: [Mutex<()>; 64] = [const { Mutex::const_new(()) }; 64];
+
+fn stripe<'a>(locks: &'a [Mutex<()>; 64], key: &str) -> &'a Mutex<()> {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    &locks[(hasher.finish() % 64) as usize]
+}
 
 async fn check_basic(state: &Arc<AppState>, headers: &HeaderMap) -> Checked {
     let Some((name, password)) = basic_credentials(headers) else {
@@ -89,6 +100,9 @@ async fn check_basic(state: &Arc<AppState>, headers: &HeaderMap) -> Checked {
     let name_key = format!("basic-name:{lookup}");
     let day_key = format!("basic-name-day:{lookup}");
     let ip_key = format!("basic-ip:{ip}");
+    // Always the address first, then the name, so two requests cannot wait on each other.
+    let _ip_turn = stripe(&IP_LOCKS, &ip).lock().await;
+    let _name_turn = stripe(&NAME_LOCKS, &lookup).lock().await;
     // Failed attempts only: a working OPDS client keeps its own counters empty.
     if state.limits.blocked(&name_key, 3, minute)
         || state.limits.blocked(&day_key, 40, day)

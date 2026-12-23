@@ -82,7 +82,7 @@ impl ParsedQuery {
         }
         let text = STRIP.replace_all(&text, " ");
         let mut parsed = Self::default();
-        for captures in TOKEN.captures_iter(&text) {
+        for captures in TOKEN.captures_iter(&text).take(MAX_QUERY_WORDS) {
             let negative = captures
                 .get(1)
                 .or_else(|| captures.get(3))
@@ -110,7 +110,7 @@ impl ParsedQuery {
                 }
                 if negative {
                     parsed.excluded_words.push(word);
-                } else if parsed.plain.len() < MAX_QUERY_WORDS {
+                } else {
                     parsed.plain.push(word);
                 }
             }

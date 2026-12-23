@@ -1069,3 +1069,30 @@ async fn profile_and_upload_answer_unsupported_cases_without_flask() {
     assert_eq!(kobo.status, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(kobo.headers[header::CACHE_CONTROL], "no-store");
 }
+
+/// Guesses sent at once must be counted one by one: after three failures even the right password, already queued
+/// behind them, is refused. Without the per-name lock every request passes the check before any failure is recorded.
+#[tokio::test]
+async fn parallel_basic_auth_guesses_cannot_outrun_the_limit() {
+    let f = fixture(None);
+    let attempt = |password: &str| {
+        let value = format!(
+            "Basic {}",
+            taratsa_backend::session::base64_encode(format!("adminzxc:{password}").as_bytes())
+        );
+        let request = Request::builder()
+            .uri("/opds/new")
+            .header(header::HOST, "pustaka.example")
+            .header(header::AUTHORIZATION, value)
+            .body(Body::empty())
+            .unwrap();
+        let app = f.app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+    // Accepted while nothing has failed (and it warms the settings cache, so the burst below queues in order).
+    assert_ne!(attempt("correct horse").await, StatusCode::UNAUTHORIZED);
+    let mut burst: Vec<_> = (0..8).map(|_| attempt("wrong")).collect();
+    burst.push(attempt("correct horse"));
+    let statuses = futures_util::future::join_all(burst).await;
+    assert_eq!(statuses, vec![StatusCode::UNAUTHORIZED; 9]);
+}

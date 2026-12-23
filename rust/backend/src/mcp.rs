@@ -5,6 +5,7 @@
 //! one Prometheus counter, a tracing line and one Umami `mcp-tool` event (no query text or book content is sent).
 
 use crate::ocr_status::CacheKey;
+use crate::ratelimit::RateLimiter;
 use crate::{AppState, analytics, library, metrics, ocr_status, opds, settings};
 use axum::Router;
 use axum::body::Bytes;
@@ -35,6 +36,10 @@ const DEFAULT_TEXT_CHARS: usize = 8_000;
 const MAX_TEXT_CHARS: usize = 20_000;
 const TOOL_RATE_LIMIT: usize = 120;
 const TOOL_RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_SESSIONS: usize = 4096;
+const INITIALIZE_RATE_LIMIT: usize = 30;
+/// MCP's own buckets: a flood of anonymous keys here must not evict the login limiter's username windows.
+static LIMITS: LazyLock<RateLimiter> = LazyLock::new(RateLimiter::new);
 const SESSION_HEADER: &str = "mcp-session-id";
 const TOOL_NAMES: &[&str] = &[
     "search_catalog",
@@ -158,6 +163,17 @@ async fn handle(
 
     match method {
         "initialize" => {
+            let caller = crate::twofa::client_ip(&headers);
+            if !LIMITS.allow(
+                &format!("mcp-init:{caller}"),
+                INITIALIZE_RATE_LIMIT,
+                TOOL_RATE_WINDOW,
+            ) {
+                return json_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    error(id, -32000, "Too many requests; try again in a minute"),
+                );
+            }
             let protocol = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
@@ -227,9 +243,17 @@ fn remember_session(name: &str, version: &str) -> String {
     let mut sessions = SESSIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if sessions.len() > 4096 {
+    // A hard cap: expired sessions go first, then the longest idle ones, a batch at a time so a flood of
+    // `initialize` calls does not sort the map on every insert.
+    if sessions.len() >= MAX_SESSIONS {
         sessions
             .retain(|_, session| now.duration_since(session.seen) < Duration::from_secs(24 * 3600));
+        if sessions.len() >= MAX_SESSIONS {
+            let mut seen: Vec<Instant> = sessions.values().map(|session| session.seen).collect();
+            let (_, cutoff, _) = seen.select_nth_unstable(MAX_SESSIONS / 8);
+            let cutoff = *cutoff;
+            sessions.retain(|_, session| session.seen > cutoff);
+        }
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
     sessions.insert(
@@ -306,10 +330,7 @@ async fn call_tool_response(
         ip
     };
     let limit_key = format!("mcp-tool:{caller}");
-    if !state
-        .limits
-        .allow(&limit_key, TOOL_RATE_LIMIT, TOOL_RATE_WINDOW)
-    {
+    if !LIMITS.allow(&limit_key, TOOL_RATE_LIMIT, TOOL_RATE_WINDOW) {
         record_call(state, headers, &client, name, "rate_limited", 0, 0);
         let mut response = json_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -317,8 +338,7 @@ async fn call_tool_response(
         );
         response.headers_mut().insert(
             header::RETRY_AFTER,
-            state
-                .limits
+            LIMITS
                 .retry_after(&limit_key, TOOL_RATE_WINDOW)
                 .to_string()
                 .parse()
@@ -616,7 +636,8 @@ fn parse_query(raw: &str) -> ParsedQuery {
         text = text.replace('"', " ");
     }
     let mut parsed = ParsedQuery::default();
-    for captures in QUERY_TOKEN.captures_iter(&text) {
+    // Words, phrases and exclusions together: each one is several LIKE scans over the library.
+    for captures in QUERY_TOKEN.captures_iter(&text).take(MAX_QUERY_WORDS) {
         let negative = captures
             .get(1)
             .or_else(|| captures.get(3))
@@ -648,7 +669,7 @@ fn parse_query(raw: &str) -> ParsedQuery {
             }
             if negative {
                 parsed.not_words.push(word);
-            } else if parsed.words.len() < MAX_QUERY_WORDS {
+            } else {
                 parsed.words.push(word);
             }
         }

@@ -28,6 +28,7 @@ pub const WEBP_QUALITY: &str = "75";
 pub const PAGE_SIZE: i64 = 24;
 /// Longest side of the grid thumbnail (`?size=sm`).
 const THUMB_EDGE: u32 = 480;
+static THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const JOB_NAME: &str = "Photo Gallery Scan";
 
 /// Schema version in `PRAGMA user_version`: 0 is a new file (or the first release, which had one `scans` row per book
@@ -738,6 +739,12 @@ async fn image(
     let unchanged = crate::cover::conditional_not_modified(&request_headers, &etag, None).is_some();
     let app_db = state.app_db.clone();
     let cache = state.cache_directory.join("gallery");
+    // A first thumbnail starts a `convert` process; anonymous requests must not start an unlimited number.
+    let _turn = if small && !unchanged {
+        THUMBNAILS.acquire().await.ok()
+    } else {
+        None
+    };
     let result = tokio::task::spawn_blocking(move || -> Result<Option<Vec<u8>>, String> {
         let Some(conn) = reader(&app_db, &settings.metadata_db()).map_err(|e| e.to_string())? else {
             return Ok(None);
