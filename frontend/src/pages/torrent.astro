@@ -216,3 +216,22 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
     )}
   </article>
 </BaseLayout>
+
+<style>
+  /* Links that act as buttons: side by side with a gap, stacking when the line is too narrow. */
+  .button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    margin: 0 0.5rem 0.5rem 0;
+    padding: 0.5rem 1rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--fg);
+    text-decoration: none;
+  }
+  .button:hover {
+    text-decoration: underline;
+  }
+</style>
