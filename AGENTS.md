@@ -770,6 +770,18 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   and stays seeded (all data is symlinked, so it costs no disk); nothing retires old ones yet.
 - **Public routes**: `/torrent/` (batches list, mutable magnet, RSS link), `/torrent/<name>.torrent` (any batch, name `^pustaka-\d{8}(-\d+)?$`; backend `GET /api/torrent/<name>.torrent` via index), `/torrent/latest.torrent`, `/torrent/rss.xml` (RSS 2.0, item/batch, guid=infohash, `.torrent` enclosure; `length` = batch payload size). Rollout: rebuild backend+Astro images, `docker compose up -d mutable`, then `taratsa_backend torrent build`. Library read-only; torrent carries stored bytes, not `calibredb export` copies (`/files`). Unit tests: piece hashing, infohash/piece SHA-1, relink after rename/replace, snapshot consistency, Transmission reply parsing; NOT run: whole library, admin browser pages, remote download.
 
+### Security limits and proxy rules (2026-12-23)
+- Anonymous input is bounded: catalogue search 12 terms (`search.ts` `MAX_SEARCH_TERMS`, per field box too), full-text
+  and MCP queries 12 tokens INCLUDING exclusions, OPDS search 200 chars / 12 words / offset 10,000, MCP sessions 4,096
+  (`initialize` 30/min per IP, MCP has its own `RateLimiter`), 4 concurrent gallery thumbnail conversions.
+- OPDS Basic auth holds a per-IP and per-username lock across check, verify and record; do not move the `blocked()`
+  check outside it (test `parallel_basic_auth_guesses_cannot_outrun_the_limit`).
+- Production Caddy (backup `/home/devuser/backups/Caddyfile.pre-security.2026-12-23`): the pustaka hosts `abort` peers
+  outside Cloudflare's ranges (needs global `order abort first`), overwrite `Cf-Connecting-Ip` for them and answer
+  `/metrics` 404 (scrape `calibre-web-automated:8084` inside Docker). A new Cloudflare range must be added to the list.
+  The onion site is HTTP from the Docker network and is not IP-filtered.
+- The repo directory is mode 750: `data/.key` and `app.db` are 644 and owned by the app user, so keep it that way.
+
 ### Galeri (`/galeri/`, 2026-12-19)
 - Photos of PDF pages + EPUB illustrations. `gallery_scan.rs`: `pdftoppm` (`poppler-utils`, 1800 px long edge) → RF-DETR-Medium (`rust/rfdetr_photo`, threshold 0.45; older crops 0.65), `taratsa_text::onnx_environment()`, CPU (half cores ≤4); crops WebP (`convert`, `gallery::WEBP_QUALITY` 75; covers 80) in `gallery.db` beside `app.db`. Derived data: nothing in `library/`; deleting `gallery.db` costs rescan. Page-by-page commit (resumes first unscanned page; PDF size/mtime change restarts); failed book doesn't stop others; deleted book/format dropped (`gallery::forget`; job prunes gone PDFs).
 - **In-flight window**: `Pool::window()` = `4 x engines + 2` must outlast slowest engine's page (commit is page-ordered). `gallery_scan::advance` claims with `UPDATE scans SET done = ?unit WHERE done = ?unit - 1` in the INSERT tx: two scanners on one page → one stores it, other stops that file (logged); tests `two_scans_cannot_store_the_same_page_twice`, `scans_running_on_different_threads_store_every_page_exactly_once`. Manual second `gallery-scan` halves speed.
