@@ -481,7 +481,7 @@ APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend
 | `EXPORT_CACHE_MB` | `2048` | size cap for metadata-embedded exports in `CACHE_DIRECTORY/exports`; `0` disables storing, oldest evicted first |
 | `SECRET_KEY` | none | overrides the stored signing key, like Flask |
 | `ONION_LOCATION` | none | adds the `Onion-Location` header |
-| `UMAMI_URL` | `https://umami.kenadera.org/api/send` | Umami endpoint of the server-side `file-download`, `opds-feed` and `mcp-tool` events; `off` disables them |
+| `UMAMI_URL` | `https://umami.taratsa.id/api/send` | Umami endpoint of the server-side `file-download`, `opds-feed` and `mcp-tool` events; `off` disables them |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | none | Cloudflare Turnstile on the login form; both are required, and without them the widget and the check are off |
 | `FLASK_BACKEND_URL` | `http://127.0.0.1:8083` | where anything not ported (and every case Rust refuses) is proxied |
 

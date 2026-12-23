@@ -209,7 +209,7 @@ impl AppState {
             umami_url: match env("UMAMI_URL").as_deref() {
                 Some("off") => None,
                 Some(url) => Some(url.to_owned()),
-                None => Some("https://umami.kenadera.org/api/send".to_owned()),
+                None => Some("https://umami.taratsa.id/api/send".to_owned()),
             },
             book_slugs_path: env("BOOK_SLUGS_PATH").map(PathBuf::from),
             book_slugs: std::sync::Mutex::new(None),
