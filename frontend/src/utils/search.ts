@@ -95,10 +95,17 @@ export function normalizeText(value: string): string {
  * Split a search box into words, "phrases" and -exclusions. An unclosed quote is read as plain words, and a lone "-"
  * is ignored, so a half-typed query never throws or silently empties the results.
  */
+/** Every term is its own synchronous index search on the single SSR thread, so their number is bounded. */
+export const MAX_SEARCH_TERMS = 12;
+
 export function parseQuery(raw: string): ParsedQuery {
   const parsed: ParsedQuery = { words: [], phrases: [], notWords: [], notPhrases: [] };
   const pattern = /(-?)"([^"]*)"|(-?)(\S+)/g;
+  const seen = new Set<string>();
   for (const match of raw.matchAll(pattern)) {
+    if (seen.size >= MAX_SEARCH_TERMS) break;
+    if (seen.has(match[0].toLowerCase())) continue;
+    seen.add(match[0].toLowerCase());
     const negative = (match[1] ?? match[3]) === '-';
     if (match[2] !== undefined) {
       const phrase = normalizeText(match[2]);
@@ -198,7 +205,7 @@ export function searchCatalog(request: SearchRequest): SearchOutcome {
     for (const word of parsed.words) highlight.add(word.toLowerCase());
   }
   for (const key of Object.keys(FIELD_KEYS) as FieldRequestKey[]) {
-    const value = (request[key] ?? '').trim();
+    const value = [...new Set((request[key] ?? '').trim().split(/\s+/))].slice(0, MAX_SEARCH_TERMS).join(' ');
     if (!value) continue;
     // Field boxes filter precisely (prefix only): typo tolerance belongs to the main box, and here "aidit" must not
     // return "Audit" in a title or "Adit" as an author.
@@ -281,7 +288,7 @@ export function suggestForBookPath(pathname: string, limit = 12): BookPathSugges
   }
   if (/^\d+$/.test(slug)) return null;
 
-  const words = [...new Set(normalizeText(slug.replace(/-/g, ' ')).split(' ').filter(word => word.length >= 3 && !/^\d+$/.test(word)))];
+  const words = [...new Set(normalizeText(slug.replace(/-/g, ' ')).split(' ').filter(word => word.length >= 3 && !/^\d+$/.test(word)))].slice(0, MAX_SEARCH_TERMS);
   const { ms, byId: map } = ensureIndex();
 
   const idMatch = /-(\d+)$/.exec(slug);

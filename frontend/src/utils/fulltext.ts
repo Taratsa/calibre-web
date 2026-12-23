@@ -68,7 +68,7 @@ export function parseQuery(raw: string): ParsedQuery | null {
   if ((text.match(/"/g) ?? []).length % 2 === 1) text = text.replace(/"/g, ' ');
   text = text.replace(STRIP, ' ');
   const parsed: ParsedQuery = { plain: [], phrases: [], excludedWords: [], excludedPhrases: [] };
-  for (const match of text.matchAll(TOKEN)) {
+  for (const match of [...text.matchAll(TOKEN)].slice(0, MAX_QUERY_WORDS)) {
     const negative = (match[1] ?? match[3]) === '-';
     if (match[2] !== undefined) {
       const inner = match[2].replace(/-/g, ' ').split(/\s+/).filter(Boolean).join(' ');
@@ -79,7 +79,7 @@ export function parseQuery(raw: string): ParsedQuery | null {
     const word = (match[4] ?? '').replace(/"/g, '').replace(/^-+|-+$/g, '');
     if (!word) continue;
     if (negative) parsed.excludedWords.push(word);
-    else if (parsed.plain.length < MAX_QUERY_WORDS) parsed.plain.push(word);
+    else parsed.plain.push(word);
   }
   if (parsed.plain.length === 0 && parsed.phrases.length === 0) return null;
   return parsed;
