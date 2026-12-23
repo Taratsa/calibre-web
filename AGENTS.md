@@ -548,6 +548,17 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   reload same page/query; `/table` + `/ajax/*selected*` retired 2026-11-30. Edit w/o delete: no Merge/Delete, confirm ->
   "You are missing permissions to delete books"; no edit -> 403 manager/rows/cell/save/bulk; non-admin cancel -> 403,
   sees `/tasks`, `/tasks/rows`.
+- **Agent metadata API + superadmin approval** (`rust/backend/src/agent_changes.rs`, `agent_admin.rs`,
+  `admin_api.rs`): bearer `ADMIN_API_TOKEN` (same gate as `/api/admin/v1/*`) can `GET /api/admin/v1/books[?q=]`,
+  `/books/<id>` (title, authors, tags, series/index, publisher, languages codes, pubdate, rating, comments, formats,
+  identifiers) and `POST /books/<id>/changes` `{"changes":{field:value},"note":...}` -> PENDING `agent_change` row
+  (`app.db`, created in `authdb::ensure_schema`); `GET /api/admin/v1/changes[/<id>]` follows it. NO delete endpoint;
+  proposals cannot clear metadata (empty string/list, rating 0, pubdate `0101-01-01` refused). Only a signed-in
+  `ROLE_ADMIN` at `/admin/agent-changes` (Astro page `/admin/agent-changes`; host Caddy `@astro_dashboard` includes it;
+  JSON `GET /api/admin/agent-changes` + CSRF posts `/admin/agent-changes/<id>/approve|reject` in `agent_admin.rs`) can
+  apply/reject; approval uses `bookedit::save_full` (one tx, folder move, duplicates pending) + audit `agent_change`;
+  agent token/non-admin gets 401/403, 409 `?error=conflict`, failure `?error=failed` + status/error. Tests
+  `tests/agent_changes.rs`.
 
 ### Authentication (login, 2FA, Turnstile)
 - Rust owns `/login`, `/login/2fa`, 2FA pages (`login.rs`, `twofa.rs`, `auth_page.rs`); password alone cannot mint

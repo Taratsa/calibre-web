@@ -1,12 +1,13 @@
-//! `/api/admin/v1/*`: a READ-ONLY status API for operators and tooling, authenticated by one bearer token.
+//! `/api/admin/v1/*`: an operator/agent API authenticated by one bearer token.
 //!
 //! It exists so a person or an agent can inspect the running system (queue, task messages, OCR and entity speed, audit
-//! trail, fixity, gallery, the user list without secrets) without a browser session, which Cloudflare's challenge and
-//! Turnstile make impossible for scripts. Properties that keep it safe to leave on:
+//! trail, fixity, gallery, the user list without secrets) and propose book metadata edits without a browser session,
+//! which Cloudflare's challenge and Turnstile make impossible for scripts. Properties that keep it safe to leave on:
 //! - Off unless `ADMIN_API_TOKEN` holds at least 32 characters; then every route answers 404 (not 401), so the API's
 //!   existence is not advertised.
-//! - GET only (`/api/admin/v1/*` with another method answers 405) and every database is opened read-only. No handler
-//!   queues, cancels, edits or deletes anything.
+//! - Status reads are GET only and read-only. The only write is `POST /api/admin/v1/books/<id>/changes`, which stores a
+//!   PENDING metadata proposal in `app.db`; nothing in `metadata.db` changes until a signed-in administrator approves it
+//!   at `/admin/agent-changes` (see `agent_changes.rs`). There is no delete endpoint, and a proposal cannot clear a field.
 //! - The token is compared in constant time; wrong or missing credentials are limited to 10 a minute per client address,
 //!   after which the answer is 429 even for the right token, so a guessing run cannot be confirmed.
 //! - No secret is ever returned: no password hash, 2FA secret, recovery code, session, `.key`, SMTP password or OAuth
@@ -18,10 +19,11 @@ use crate::jobs::{Stat, TaskView};
 use crate::{AppState, entity_stats, ocr_stats};
 use axum::Json;
 use axum::Router;
-use axum::extract::{ConnectInfo, Query, State};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Path as PathParam, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -59,6 +61,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/admin/v1/gallery", read_only(gallery))
         .route("/api/admin/v1/fixity", read_only(fixity))
         .route("/api/admin/v1/library", read_only(library))
+        .route("/api/admin/v1/books", read_only(books))
+        .route("/api/admin/v1/books/{id}", read_only(book))
+        .route(
+            "/api/admin/v1/books/{id}/changes",
+            post(propose).fallback(not_found),
+        )
+        .route("/api/admin/v1/changes", read_only(changes))
+        .route("/api/admin/v1/changes/{id}", read_only(change))
         .route("/api/admin/v1/{*rest}", any(not_found))
 }
 
@@ -144,7 +154,7 @@ async fn not_found(
 ) -> Response {
     gate!(state, peer, headers);
     if method != axum::http::Method::GET {
-        return error(StatusCode::METHOD_NOT_ALLOWED, "This API is read-only");
+        return error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
     error(StatusCode::NOT_FOUND, "Unknown endpoint")
 }
@@ -158,7 +168,7 @@ async fn index(
     reply(
         StatusCode::OK,
         json!({
-            "read_only": true,
+            "writes": "metadata change proposals only; a superadmin must approve them at /admin/agent-changes",
             "endpoints": {
                 "health": "uptime and workers",
                 "tasks": "?status=waiting|running|done|failed|cancelled&limit=N",
@@ -170,6 +180,11 @@ async fn index(
                 "gallery": "photo scan counts",
                 "fixity": "checksum status counts and problem files",
                 "library": "catalogue counts",
+                "books": "?q=<title|author|id>&limit=N — editable book metadata",
+                "book": "books/<id> — one book's metadata",
+                "propose": "POST books/<id>/changes {\"changes\":{field:value},\"note\":\"...\"} — pending superadmin approval; no delete or clear",
+                "changes": "?status=pending|applying|applied|rejected|failed&book_id=N&limit=N",
+                "change": "changes/<id>",
             }
         }),
     )
@@ -499,6 +514,256 @@ async fn library(
         }))
     })
     .await
+}
+
+enum ProposeOutcome {
+    Created(Value),
+    NotFound,
+    TooMany,
+}
+
+async fn metadata_settings(state: &Arc<AppState>) -> Result<crate::settings::Settings, Response> {
+    state
+        .settings()
+        .await
+        .map(|settings| (*settings).clone())
+        .map_err(|failure| {
+            tracing::warn!(%failure, "admin api: settings could not be read");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Settings could not be read",
+            )
+        })
+}
+
+async fn books(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    gate!(state, peer, headers);
+    let settings = match metadata_settings(&state).await {
+        Ok(settings) => settings,
+        Err(response) => return response,
+    };
+    let metadata = settings.metadata_db();
+    let q = query.get("q").cloned().unwrap_or_default();
+    if q.chars().count() > 200 {
+        return error(StatusCode::BAD_REQUEST, "q must be at most 200 characters");
+    }
+    let rows = limit(&query, 20).min(100);
+    blocking(move || {
+        let conn = crate::settings::open_read_only(&metadata)?;
+        let ids = crate::agent_changes::search(&conn, &q, rows)?;
+        let mut books = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(book) = crate::agent_changes::read_book(&conn, id)? {
+                books.push(book);
+            }
+        }
+        Ok(json!({ "books": books }))
+    })
+    .await
+}
+
+async fn book(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    PathParam(id): PathParam<i64>,
+) -> Response {
+    gate!(state, peer, headers);
+    let settings = match metadata_settings(&state).await {
+        Ok(settings) => settings,
+        Err(response) => return response,
+    };
+    let metadata = settings.metadata_db();
+    match tokio::task::spawn_blocking(move || -> Result<Option<Value>, rusqlite::Error> {
+        let conn = crate::settings::open_read_only(&metadata)?;
+        crate::agent_changes::read_book(&conn, id)
+    })
+    .await
+    {
+        Ok(Ok(Some(book))) => reply(StatusCode::OK, json!({ "book": book })),
+        Ok(Ok(None)) => error(StatusCode::NOT_FOUND, "Book not found"),
+        Ok(Err(failure)) => {
+            tracing::warn!(%failure, "admin api book query failed");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The database could not be read",
+            )
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+    }
+}
+
+/// `POST /api/admin/v1/books/<id>/changes`: store a pending metadata proposal. The body is
+/// `{"changes": {"field": value, ...}, "note": "optional"}`; validated by `agent_changes::canonicalize`. Nothing is
+/// applied here — a signed-in superadmin approves or rejects it at `/admin/agent-changes`.
+async fn propose(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    PathParam(id): PathParam<i64>,
+    body: Bytes,
+) -> Response {
+    gate!(state, peer, headers);
+    let rate_key = format!("admin-api-proposals:{}", peer.ip());
+    let window = Duration::from_secs(3600);
+    if state.limits.blocked(&rate_key, 120, window) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many change proposals; try again later",
+        );
+    }
+    if body.len() > crate::agent_changes::MAX_BODY_BYTES {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large");
+    }
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return error(StatusCode::BAD_REQUEST, "Request body must be JSON");
+    };
+    let Some(object) = payload.as_object() else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object",
+        );
+    };
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "changes" | "note"))
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!("unknown request field '{unknown}' (only 'changes' and 'note' are accepted)"),
+        );
+    }
+    let Some(changes_value) = object.get("changes") else {
+        return error(StatusCode::BAD_REQUEST, "'changes' is required");
+    };
+    let changes = match crate::agent_changes::canonicalize(changes_value) {
+        Ok(changes) => changes,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
+    let note = match object.get("note") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.chars().count() > crate::agent_changes::MAX_NOTE_CHARS {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "note must be at most 500 characters",
+                );
+            }
+            if trimmed.chars().any(char::is_control) {
+                return error(StatusCode::BAD_REQUEST, "note contains control characters");
+            }
+            trimmed.to_owned()
+        }
+        Some(_) => return error(StatusCode::BAD_REQUEST, "note must be a string"),
+    };
+    let settings = match metadata_settings(&state).await {
+        Ok(settings) => settings,
+        Err(response) => return response,
+    };
+    let metadata = settings.metadata_db();
+    let app_db = state.app_db.clone();
+    let outcome =
+        tokio::task::spawn_blocking(move || -> Result<ProposeOutcome, rusqlite::Error> {
+            let conn = crate::settings::open_read_only(&metadata)?;
+            if crate::agent_changes::read_book(&conn, id)?.is_none() {
+                return Ok(ProposeOutcome::NotFound);
+            }
+            drop(conn);
+            if crate::agent_changes::pending_count(&app_db)? >= crate::agent_changes::MAX_PENDING {
+                return Ok(ProposeOutcome::TooMany);
+            }
+            let proposal = crate::agent_changes::create(&app_db, id, &changes, &note)?;
+            Ok(ProposeOutcome::Created(json!({
+                "id": proposal,
+                "book_id": id,
+                "status": "pending",
+                "changes": changes,
+                "note": note,
+            })))
+        })
+        .await;
+    match outcome {
+        Ok(Ok(ProposeOutcome::Created(value))) => {
+            state.limits.allow(&rate_key, 120, window);
+            reply(StatusCode::CREATED, value)
+        }
+        Ok(Ok(ProposeOutcome::NotFound)) => error(StatusCode::NOT_FOUND, "Book not found"),
+        Ok(Ok(ProposeOutcome::TooMany)) => error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many pending change proposals; wait for an administrator to review them",
+        ),
+        Ok(Err(failure)) => {
+            tracing::warn!(%failure, "admin api proposal failed");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The database could not be read",
+            )
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+    }
+}
+
+async fn changes(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    gate!(state, peer, headers);
+    let status = match query.get("status") {
+        None => None,
+        Some(value) if crate::agent_changes::STATUSES.contains(&value.as_str()) => {
+            Some(value.clone())
+        }
+        Some(_) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "status must be one of: pending, applying, applied, rejected, failed",
+            );
+        }
+    };
+    let book_id = match query.get("book_id") {
+        None => None,
+        Some(value) => match value.parse::<i64>() {
+            Ok(id) => Some(id),
+            Err(_) => return error(StatusCode::BAD_REQUEST, "book_id must be an integer"),
+        },
+    };
+    let rows = limit(&query, 50);
+    let app_db = state.app_db.clone();
+    blocking(move || {
+        let list = crate::agent_changes::list(&app_db, status.as_deref(), book_id, rows)?;
+        Ok(json!({ "changes": list }))
+    })
+    .await
+}
+
+async fn change(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    PathParam(id): PathParam<i64>,
+) -> Response {
+    gate!(state, peer, headers);
+    let app_db = state.app_db.clone();
+    match tokio::task::spawn_blocking(move || crate::agent_changes::get(&app_db, id)).await {
+        Ok(Ok(Some(proposal))) => reply(StatusCode::OK, json!({ "change": proposal })),
+        Ok(Ok(None)) => error(StatusCode::NOT_FOUND, "Change proposal not found"),
+        Ok(Err(failure)) => {
+            tracing::warn!(%failure, "admin api change query failed");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The database could not be read",
+            )
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,154 @@
+---
+import AdminLayout from '~/layouts/AdminLayout.astro';
+import { dashboard } from '~/utils/admin-dashboard';
+import { agentChanges } from '~/utils/agent-changes';
+
+const account = await dashboard(Astro.request, '/admin/agent-changes');
+if (account instanceof Response) return account;
+if (!account.dashboard) {
+  return new Response(
+    account.locale.startsWith('en')
+      ? 'Only administrators can review agent changes.'
+      : 'Hanya administrator yang dapat meninjau perubahan agen.',
+    { status: 403 },
+  );
+}
+const data = await agentChanges(Astro.request);
+if (data instanceof Response) return data;
+const { pending, recent } = data;
+const csrf = account.dashboard.csrf;
+const english = account.locale.startsWith('en');
+const t = (en: string, id: string) => (english ? en : id);
+
+const LABELS: Record<string, string> = {
+  title: t('Title', 'Judul'),
+  authors: t('Authors', 'Penulis'),
+  tags: t('Categories', 'Kategori'),
+  series: t('Series', 'Seri'),
+  series_index: t('Series index', 'Nomor seri'),
+  publisher: t('Publisher', 'Penerbit'),
+  languages: t('Languages', 'Bahasa'),
+  pubdate: t('Publication date', 'Tanggal terbit'),
+  rating: t('Rating', 'Nilai'),
+  comments: t('Description', 'Deskripsi'),
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: t('Pending', 'Menunggu'),
+  applying: t('Applying', 'Menerapkan'),
+  applied: t('Applied', 'Diterapkan'),
+  rejected: t('Rejected', 'Ditolak'),
+  failed: t('Failed', 'Gagal'),
+};
+
+function show(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+  const text = String(value);
+  return text.length ? text : '—';
+}
+
+const query = Astro.url.searchParams;
+const notices: [string, string, string][] = [
+  ['done', 'approved', t('Change approved and applied.', 'Perubahan disetujui dan diterapkan.')],
+  ['done', 'rejected', t('Change rejected. Nothing was written.', 'Perubahan ditolak. Tidak ada yang ditulis.')],
+  ['error', 'csrf', t('The form expired. Reload the page and try again.', 'Formulir kedaluwarsa. Muat ulang halaman dan coba lagi.')],
+  ['error', 'conflict', t('That proposal was already decided.', 'Usulan itu sudah diputuskan.')],
+  ['error', 'notfound', t('That proposal no longer exists.', 'Usulan itu sudah tidak ada.')],
+  ['error', 'failed', t('The change could not be applied; see the error in Recent decisions.', 'Perubahan tidak dapat diterapkan; lihat galat di Keputusan terbaru.')],
+  ['error', 'db', t('The proposal could not be saved. Nothing was written.', 'Usulan tidak dapat disimpan. Tidak ada yang ditulis.')],
+];
+const notice = notices.find(([name, value]) => query.get(name) === value);
+---
+
+<AdminLayout account={account}>
+  {notice && (
+    <p class={`flash flash-${notice[0] === 'done' ? 'success' : 'error'}`} role={notice[0] === 'done' ? 'status' : 'alert'}>
+      {notice[2]}
+    </p>
+  )}
+  <h1 class="plain-title">{t('Agent change requests', 'Permintaan perubahan agen')}</h1>
+  <p class="plain-subtitle">
+    {t(
+      'Book metadata edits proposed by bots/AI agents through the admin API. Nothing changes until a signed-in administrator approves it. Agents cannot delete books or clear metadata.',
+      'Ubah metadata buku yang diusulkan bot/agen AI melalui API admin. Tidak ada yang berubah sampai administrator yang masuk menyetujuinya. Agen tidak dapat menghapus buku atau mengosongkan metadata.',
+    )}
+  </p>
+
+  <section class="plain-section">
+    <h2>{t('Pending', 'Menunggu')} ({pending.length})</h2>
+    {pending.length === 0 && <p class="plain-muted">{t('No pending proposals.', 'Tidak ada usulan yang menunggu.')}</p>}
+    {pending.map((proposal) => (
+      <article class="plain-section">
+        <h3>
+          #{proposal.id} · <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
+        </h3>
+        <p class="plain-muted">
+          {t('Proposed', 'Diusulkan')} {proposal.created_at} UTC{proposal.note ? ` — ${proposal.note}` : ''}
+        </p>
+        <div class="plain-table-wrap">
+          <table>
+            <thead>
+              <tr><th>{t('Field', 'Kolom')}</th><th>{t('Current', 'Saat ini')}</th><th>{t('Proposed', 'Usulan')}</th></tr>
+            </thead>
+            <tbody>
+              {Object.entries(proposal.changes).map(([field, proposed]) => (
+                <tr>
+                  <td>{LABELS[field] ?? field}</td>
+                  <td class="plain-muted"><span style="white-space: pre-wrap">{show(proposal.current ? proposal.current[field] : null)}</span></td>
+                  <td><strong><span style="white-space: pre-wrap">{show(proposed)}</span></strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div class="plain-actions">
+          <form method="post" action={`/admin/agent-changes/${proposal.id}/approve`}>
+            <input type="hidden" name="csrf_token" value={csrf} />
+            <button type="submit">{t('Approve and apply', 'Setujui dan terapkan')}</button>
+          </form>
+          <form method="post" action={`/admin/agent-changes/${proposal.id}/reject`}>
+            <input type="hidden" name="csrf_token" value={csrf} />
+            <button type="submit">{t('Reject', 'Tolak')}</button>
+          </form>
+          <a class="button" href={`/admin/book/${proposal.book_id}`}>{t('Open in book editor', 'Buka di editor buku')}</a>
+        </div>
+      </article>
+    ))}
+  </section>
+
+  <section class="plain-section">
+    <h2>{t('Recent decisions', 'Keputusan terbaru')}</h2>
+    {recent.length === 0 ? (
+      <p class="plain-muted">{t('No decided proposals yet.', 'Belum ada usulan yang diputuskan.')}</p>
+    ) : (
+      <div class="plain-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>{t('Book', 'Buku')}</th>
+              <th>{t('Status', 'Status')}</th>
+              <th>{t('Decided by', 'Diputuskan oleh')}</th>
+              <th>{t('When', 'Waktu')}</th>
+              <th>{t('Error', 'Galat')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {recent.map((proposal) => (
+              <tr>
+                <td>{proposal.id}</td>
+                <td><a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a></td>
+                <td><span class="plain-badge">{STATUS_LABELS[proposal.status] ?? proposal.status}</span></td>
+                <td>{proposal.decided_by_name || '—'}</td>
+                <td>{proposal.applied_at || proposal.decided_at || '—'}</td>
+                <td>{proposal.error || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </section>
+</AdminLayout>

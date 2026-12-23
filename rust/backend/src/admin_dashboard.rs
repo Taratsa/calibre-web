@@ -53,7 +53,12 @@ async fn data(state: &Arc<AppState>, headers: &HeaderMap) -> Result<serde_json::
                 tracing::error!(%error, "loading dashboard users");
                 unavailable
             })?;
-            Some((users, torrent_admin::entries(&app_db).into_iter().next()))
+            let pending_changes = crate::agent_changes::pending_count(&app_db).unwrap_or(0);
+            Some((
+                users,
+                torrent_admin::entries(&app_db).into_iter().next(),
+                pending_changes,
+            ))
         } else {
             None
         };
@@ -65,7 +70,7 @@ async fn data(state: &Arc<AppState>, headers: &HeaderMap) -> Result<serde_json::
         "name": name, "instance": settings.title, "locale": twofa::locale(headers),
         "admin": admin, "edit": crate::whoami::can_edit(access.role),
     });
-    if let Some((users, newest)) = details {
+    if let Some((users, newest, pending_changes)) = details {
         let secret = state.secret(&settings);
         let now = twofa::now();
         let token = session::session_csrf(headers, &secret, now)
@@ -84,7 +89,7 @@ async fn data(state: &Arc<AppState>, headers: &HeaderMap) -> Result<serde_json::
         value["dashboard"] = serde_json::json!({
             "users": users, "torrent": torrent, "csrf": session::csrf_token(&secret, &token, now),
             "upload_formats": settings.upload_formats, "workers": state.queue().workers(),
-            "max_workers": crate::jobs::MAX_WORKERS,
+            "max_workers": crate::jobs::MAX_WORKERS, "pending_changes": pending_changes,
         });
     }
     Ok(value)

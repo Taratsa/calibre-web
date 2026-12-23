@@ -58,6 +58,9 @@ pub fn ensure_schema(app_db: &Path) {
     if let Err(error) = ensure_change_stamp(&conn) {
         tracing::error!("cannot create rust_changes: {error}");
     }
+    if let Err(error) = crate::agent_changes::ensure_schema(&conn) {
+        tracing::error!("cannot prepare agent_change: {error}");
+    }
     for (name, kind) in TWOFA_COLUMNS {
         if let Err(error) =
             conn.execute_batch(&format!("ALTER TABLE user ADD COLUMN {name} {kind}"))
