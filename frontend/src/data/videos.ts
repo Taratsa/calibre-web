@@ -37,7 +37,14 @@ export interface FilmVideo extends CrawledVideo {
   channelUrl: string
   providerTitle: string
   providerDescription: string
+  /** Summary generated from the subtitle (`video-summaries.json`); used when the provider gives no description. */
+  summary?: string
+  /** Deleted or private at the source (`video-unavailable.json`): no thumbnail, player, or video structured data. */
+  unavailable?: boolean
 }
+
+const summaries = readDataJson<Record<string, string>>('video-summaries', false)
+const unavailableIds = new Set(readDataJson<string[]>('video-unavailable', false))
 
 const entities: Record<string, string> = {
   '&amp;': '&',
@@ -113,11 +120,14 @@ function dedupeById(items: FilmVideo[]) {
 }
 
 export const videos: FilmVideo[] = dedupeById(
-  (rawData.videos as CrawledVideo[]).map((video) => ({
+  // `videoseries` is a playlist embed the WordPress crawl mistook for a video ID.
+  (rawData.videos as CrawledVideo[]).filter((video) => video.id !== 'videoseries').map((video) => ({
     ...video,
     title: decodeEntities(video.title) || 'Video tanpa judul',
     year: video.date?.slice(0, 4) || '—',
-    thumbnail: video.thumbnailUrl || thumbnailFor(video),
+    thumbnail: unavailableIds.has(video.id) ? null : video.thumbnailUrl || thumbnailFor(video),
+    summary: summaries[video.id],
+    unavailable: unavailableIds.has(video.id),
     sourceLabel: labelFor(video.type),
     sourceDomain: domainFor(video.sourceUrl),
     channel: video.channel || 'Kanal tidak tersedia',

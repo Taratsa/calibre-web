@@ -23,6 +23,7 @@
     "enrich:video-descriptions": "bun scripts/enrich-video-descriptions.ts",
     "enrich:video-transcripts": "bun scripts/enrich-video-transcripts.ts",
     "validate:videos": "bun scripts/validate-videos.ts",
+    "check:video-availability": "bun scripts/check-video-availability.ts",
     "check": "astro check",
     "astro": "astro"
   },

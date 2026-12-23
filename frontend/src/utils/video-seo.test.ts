@@ -24,6 +24,10 @@ const video = (over: Partial<FilmVideo> = {}): FilmVideo => ({
 });
 
 describe('videoDescription', () => {
+  test('uses the generated summary only when the source has no description', () => {
+    expect(videoDescription(video({ summary: 'Ringkasan isi.' }))).toBe('Ringkasan isi.');
+    expect(videoDescription(video({ summary: 'Ringkasan isi.', providerDescription: 'Asli.' }))).toBe('Asli.');
+  });
   test('uses the source description when there is one', () => {
     expect(videoDescription(video({ providerDescription: 'Ringkasan asli.' }))).toBe('Ringkasan asli.');
   });

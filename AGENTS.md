@@ -150,6 +150,13 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   page for date/description (`videoDescriptionHeaderRenderer.publishDate`,
   `expandableVideoDescriptionBodyRenderer.attributedDescription`). Resumable (saves every 25, skips existing). 1,151
   entries; listing has no dates (approximate_date unusable); descriptions empty.
+- **Summaries** (`frontend/src/data/video-summaries.json`, `{id: text}`): generated once (2026-12-24, omp small model,
+  from title + subtitle) for videos without a provider description; used by meta description, JSON-LD, sitemap and page
+  (labelled "Ringkasan dibuat otomatis"). No generator script in the repo: newly imported videos keep the fallback line.
+- **Unavailable videos**: `bun run check:video-availability` (`frontend/`) rewrites `video-unavailable.json` (thumbnail
+  404 and oEmbed 403/404). Those pages keep their text but have no thumbnail, player, `VideoObject` or sitemap entry.
+  Rerun when GSC reports video sitemap errors, then restart `pustaka-astro`. The crawl artefact `videoseries` is
+  dropped in `videos.ts`.
 - Detail pages embed `youtube-nocookie.com` or `archive.org/embed/<id>`; non-embeddable YouTube (`embeddable: false`)
   links thumbnail to YouTube. YouTube descriptions:
   `bun run enrich:video-descriptions -- --collection mei-1998 --concurrency 1 --delay-ms 2500` (429 after burst;

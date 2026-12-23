@@ -2,7 +2,7 @@ import type { FilmVideo } from '../data/videos'
 
 /** A useful fallback when the source catalogue has no provider description. */
 export function videoDescription(video: FilmVideo): string {
-  const sourceDescription = video.providerDescription.trim()
+  const sourceDescription = video.providerDescription.trim() || video.summary
   if (sourceDescription) return sourceDescription
 
   const channel = video.channel && video.channel !== 'Kanal tidak tersedia'
