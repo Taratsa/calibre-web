@@ -41,10 +41,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Image build (since 2026-12-21):** `Dockerfile` builder is `rust:1.100.1-trixie` (the forge binary needs glibc 2.38;
   bookworm has 2.36), installs the pinned release with upstream `install.sh` (`ARG FORGE_VERSION=v0.2.3`; the script
   checks the archive SHA-256, `forge setup` verifies the backend's OpenSSH signature), and runs
-  `forge build --release --locked`. `.cargo/config.toml` sets `-C target-cpu=x86-64-v3` for
-  `x86_64-unknown-linux-gnu`; both cargo and Forge read it, and the Dockerfile copies it into the builder
-  (v3 needs AVX2/BMI2/FMA; older CPUs get SIGILL); `[env]` also sets target-named
-  `CFLAGS_x86_64_unknown_linux_gnu`/`CXXFLAGS_x86_64_unknown_linux_gnu = -march=x86-64-v3` for cc-rs C/C++ deps
+  `forge build --release --locked`. `.cargo/config.toml` sets `-C target-cpu=native` for
+  `x86_64-unknown-linux-gnu` (this host builds only for itself; artifacts use this CPU's AVX-512/VAES/SHA-NI/etc.
+  and get SIGILL on older CPUs); both cargo and Forge read it, and the Dockerfile copies it into the builder;
+  `[env]` also sets target-named
+  `CFLAGS_x86_64_unknown_linux_gnu`/`CXXFLAGS_x86_64_unknown_linux_gnu = -march=native` for cc-rs C/C++ deps
   (bundled SQLite, zstd). Prebuilt plugins exist only for stable **1.100.1**, **1.99.1** and
   **nightly-2026-11-13**, and a plugin matches an exact rustc build: bump `rust-toolchain.toml` and `FORGE_VERSION`
   together. A toolchain without a plugin silently builds with LLVM; `--no-llvm-fallback`/`FORGE_NO_LLVM_FALLBACK=1`

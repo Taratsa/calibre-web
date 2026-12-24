@@ -1,11 +1,10 @@
-# Compile the x86-64 Linux target (backend, CLI, rebuildd, tests) for x86-64-v3: AVX/AVX2, BMI1/BMI2, FMA, LZCNT,
-# MOVBE. Applies to plain `cargo` and to `forge` (which wraps Cargo); the Dockerfile copies this file into the builder.
-# The fleet is modern x86_64; older CPUs without v3 will fault (SIGILL) at runtime.
+# This host builds only for itself: use every CPU feature it has (AVX-512, VAES, SHA-NI, etc. on this machine). Artifacts
+# will SIGILL on any CPU that lacks them. Applies to plain `cargo` and to `forge` (which wraps Cargo); the Dockerfile
+# copies this file into the builder, and Docker builds on this host see the same CPUID.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "target-cpu=x86-64-v3"]
-
-# C/C++ dependencies built by the `cc` crate (bundled SQLite, zstd, ...) get the same baseline. The target-named
+rustflags = ["-C", "target-cpu=native"]
+# C/C++ dependencies built by the `cc` crate (bundled SQLite, zstd, ...) get the same host baseline. The target-named
 # variables are read by cc-rs for x86_64-unknown-linux-gnu only (cross-compiles keep their own flags).
 [env]
-CFLAGS_x86_64_unknown_linux_gnu = { value = "-march=x86-64-v3", force = false }
-CXXFLAGS_x86_64_unknown_linux_gnu = { value = "-march=x86-64-v3", force = false }
+CFLAGS_x86_64_unknown_linux_gnu = { value = "-march=native", force = false }
+CXXFLAGS_x86_64_unknown_linux_gnu = { value = "-march=native", force = false }
