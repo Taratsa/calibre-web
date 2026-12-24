@@ -120,13 +120,15 @@ fn action_form(task: u64, action: &str, csrf: &str, label: &str) -> String {
     )
 }
 
-fn runtime(started: Option<DateTime<Utc>>, ended: Option<DateTime<Utc>>) -> String {
+fn runtime(
+    started: Option<DateTime<Utc>>,
+    ended: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> String {
     let Some(started) = started else {
         return String::new();
     };
-    let seconds = (ended.unwrap_or_else(Utc::now) - started)
-        .num_seconds()
-        .max(0);
+    let seconds = (ended.unwrap_or(now) - started).num_seconds().max(0);
     let hours = seconds / 3600;
     let minutes = (seconds % 3600) / 60;
     let seconds = seconds % 60;
@@ -139,12 +141,86 @@ fn runtime(started: Option<DateTime<Utc>>, ended: Option<DateTime<Utc>>) -> Stri
     }
 }
 
+/// Seconds still to go from elapsed time and the fraction done; `None` until the task is running with a
+/// measurable fraction (and while paused, so the estimate is not frozen).
+fn eta_seconds(task: &TaskView, now: DateTime<Utc>) -> Option<u64> {
+    if task.stat != Stat::Started || task.paused || task.pause_requested {
+        return None;
+    }
+    if !(task.progress > 0.0 && task.progress < 1.0) || !task.progress.is_finite() {
+        return None;
+    }
+    let elapsed_ms = (now - task.started?).num_milliseconds();
+    if elapsed_ms <= 0 {
+        return None;
+    }
+    let remaining_ms = elapsed_ms as f64 * (1.0 - task.progress) / task.progress;
+    if !remaining_ms.is_finite() {
+        return None;
+    }
+    Some((remaining_ms / 1000.0).ceil().clamp(1.0, u64::MAX as f64) as u64)
+}
+
+/// Compact remaining-time text for the ETA column, in the page's language.
+fn format_eta(locale: &str, seconds: u64) -> String {
+    let en = locale.starts_with("en");
+    if seconds < 60 {
+        return if en {
+            "~<1m".to_owned()
+        } else {
+            "~<1mnt".to_owned()
+        };
+    }
+    let minutes = seconds.div_ceil(60);
+    if minutes < 60 {
+        return if en {
+            format!("~{minutes}m")
+        } else {
+            format!("~{minutes}mnt")
+        };
+    }
+    let hours = minutes / 60;
+    let rem_minutes = minutes % 60;
+    if hours < 24 {
+        if rem_minutes == 0 {
+            if en {
+                format!("~{hours}h")
+            } else {
+                format!("~{hours}j")
+            }
+        } else if en {
+            format!("~{hours}h {rem_minutes:02}m")
+        } else {
+            format!("~{hours}j {rem_minutes:02}mnt")
+        }
+    } else {
+        let days = hours / 24;
+        let rem_hours = hours % 24;
+        if rem_hours == 0 {
+            if en {
+                format!("~{days}d")
+            } else {
+                format!("~{days}hr")
+            }
+        } else if en {
+            format!("~{days}d {rem_hours}h")
+        } else {
+            format!("~{days}hr {rem_hours}j")
+        }
+    }
+}
+
+fn eta_text(locale: &str, task: &TaskView, now: DateTime<Utc>) -> String {
+    eta_seconds(task, now).map_or_else(|| "–".to_owned(), |seconds| format_eta(locale, seconds))
+}
+
 fn rows_html(
     locale: &str,
     access: &crate::settings::Access,
     user: &str,
     csrf: &str,
     tasks: &[TaskView],
+    now: DateTime<Utc>,
 ) -> String {
     let admin = access.role & ROLE_ADMIN != 0;
     let mut body = String::from("<tbody id=\"taskrows\">");
@@ -165,11 +241,12 @@ fn rows_html(
             body.push_str(&format!("<td>{}</td>", e(&task.user)));
         }
         body.push_str(&format!(
-            "<td>{}</td><td>{}</td><td>{} %</td><td>{}</td><td>{}</td><td>{}</td>",
+            "<td>{}</td><td>{}</td><td>{} %</td><td class=\"plain-muted\">{}</td><td>{}</td><td>{}</td><td>{}</td>",
             e(&message),
             e(status_text(locale, task)),
             (task.progress * 100.0).round() as i64,
-            e(&runtime(task.started, task.ended)),
+            e(&eta_text(locale, task, now)),
+            e(&runtime(task.started, task.ended, now)),
             e(&task.started.map_or_else(String::new, |at| at.to_rfc3339())),
             e(error),
         ));
@@ -207,7 +284,7 @@ fn rows_html(
     if tasks.is_empty() {
         body.push_str(&format!(
             "<tr><td colspan=\"{}\">{}</td></tr>",
-            if admin { 8 } else { 6 },
+            if admin { 9 } else { 7 },
             e(t(
                 locale,
                 "No active or recent tasks.",
@@ -234,7 +311,7 @@ fn page_html(
     };
     let body = format!(
         "<h1 class=\"plain-title\">{tasks}</h1><p class=\"plain-subtitle\">{subtitle}</p>\
-         <div class=\"plain-table-wrap\"><table id=\"tasktable\"><thead><tr>{headers}<th>{task}</th><th>{status}</th><th>{progress}</th><th>{runtime}</th><th>{start}</th><th>{message}</th>{actions}</tr></thead>{rows}</table></div>\
+         <div class=\"plain-table-wrap\"><table id=\"tasktable\"><thead><tr>{headers}<th>{task}</th><th>{status}</th><th>{progress}</th><th>{eta}</th><th>{runtime}</th><th>{start}</th><th>{message}</th>{actions}</tr></thead>{rows}</table></div>\
          <p id=\"task-status\" class=\"plain-muted\" role=\"status\" aria-live=\"polite\"></p>\
          <script>setInterval(() => fetch('/tasks/rows').then(r => r.text()).then(html => {{ const old=document.getElementById('taskrows'); const parsed=new DOMParser().parseFromString(html,'text/html').querySelector('tbody'); if(parsed) old.replaceWith(parsed); }}), 5000);</script>",
         tasks = e(t(locale, "Tasks", "Tugas")),
@@ -247,6 +324,7 @@ fn page_html(
         task = e(t(locale, "Task", "Tugas")),
         status = e(t(locale, "Status", "Status")),
         progress = e(t(locale, "Progress", "Kemajuan")),
+        eta = "ETA",
         runtime = e(t(locale, "Run Time", "Waktu Jalan")),
         start = e(t(locale, "Start Time", "Waktu Mulai")),
         message = e(t(locale, "Message", "Pesan")),
@@ -280,7 +358,7 @@ async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
         csrf,
     } = identity;
     let tasks = state.queue().tasks();
-    let rows = rows_html(&access.locale, &access, &user, &csrf, &tasks);
+    let rows = rows_html(&access.locale, &access, &user, &csrf, &tasks, Utc::now());
     html(
         page_html(
             &access.locale,
@@ -312,6 +390,7 @@ async fn rows(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
             &user,
             &csrf,
             &state.queue().tasks(),
+            Utc::now(),
         ),
         StatusCode::OK,
     )
@@ -371,4 +450,120 @@ async fn control(
     }
     act(state.queue(), id);
     rows(State(state), headers).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(stat: Stat, progress: f64, started: Option<DateTime<Utc>>) -> TaskView {
+        TaskView {
+            num: 1,
+            user: "admin".to_owned(),
+            name: "OCR scan".to_owned(),
+            message: String::new(),
+            stat,
+            progress,
+            error: None,
+            added: Utc::now(),
+            started,
+            ended: None,
+            hidden: false,
+            cancellable: true,
+            pausable: false,
+            paused: false,
+            pause_requested: false,
+            scheduled: false,
+        }
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn eta_uses_elapsed_time_and_progress() {
+        let now = at("2026-12-24T08:00:00Z");
+        let task = view(
+            Stat::Started,
+            0.25,
+            Some(now - chrono::Duration::seconds(100)),
+        );
+        assert_eq!(eta_seconds(&task, now), Some(300));
+        let task = view(
+            Stat::Started,
+            0.5,
+            Some(now - chrono::Duration::seconds(90)),
+        );
+        assert_eq!(eta_seconds(&task, now), Some(90));
+    }
+
+    #[test]
+    fn eta_is_only_shown_while_measurably_running() {
+        let now = at("2026-12-24T08:00:00Z");
+        let started = Some(now - chrono::Duration::seconds(100));
+        assert_eq!(eta_seconds(&view(Stat::Waiting, 0.5, started), now), None);
+        assert_eq!(eta_seconds(&view(Stat::Success, 0.5, started), now), None);
+        assert_eq!(eta_seconds(&view(Stat::Started, 0.0, started), now), None);
+        assert_eq!(eta_seconds(&view(Stat::Started, 1.0, started), now), None);
+        assert_eq!(eta_seconds(&view(Stat::Started, 0.5, None), now), None);
+        let mut paused = view(Stat::Started, 0.5, started);
+        paused.paused = true;
+        assert_eq!(eta_seconds(&paused, now), None);
+        let mut pausing = view(Stat::Started, 0.5, started);
+        pausing.pause_requested = true;
+        assert_eq!(eta_seconds(&pausing, now), None);
+    }
+
+    #[test]
+    fn eta_text_is_compact_and_localised() {
+        assert_eq!(format_eta("en", 45), "~<1m");
+        assert_eq!(format_eta("id", 45), "~<1mnt");
+        assert_eq!(format_eta("en", 60), "~1m");
+        assert_eq!(format_eta("en", 125), "~3m");
+        assert_eq!(format_eta("en", 4500), "~1h 15m");
+        assert_eq!(format_eta("id", 4500), "~1j 15mnt");
+        assert_eq!(format_eta("en", 7200), "~2h");
+        assert_eq!(format_eta("id", 7200), "~2j");
+        assert_eq!(format_eta("en", 90_000), "~1d 1h");
+        assert_eq!(format_eta("id", 90_000), "~1hr 1j");
+        assert_eq!(format_eta("id", 86_400), "~1hr");
+    }
+
+    #[test]
+    fn the_task_row_has_an_eta_column() {
+        let now = at("2026-12-24T08:00:00Z");
+        let access = crate::settings::Access {
+            id: 1,
+            language: "all".to_owned(),
+            role: ROLE_ADMIN,
+            denied: String::new(),
+            allowed: String::new(),
+            sidebar_view: 0,
+            locale: "en".to_owned(),
+            has_archived: false,
+        };
+        let task = view(
+            Stat::Started,
+            0.25,
+            Some(now - chrono::Duration::seconds(100)),
+        );
+        let rows = rows_html("en", &access, "admin", "csrf", &[task], now);
+        assert!(
+            rows.contains("<td>25 %</td><td class=\"plain-muted\">~5m</td>"),
+            "{rows}"
+        );
+        let finished = view(
+            Stat::Success,
+            1.0,
+            Some(now - chrono::Duration::seconds(100)),
+        );
+        let rows = rows_html("en", &access, "admin", "csrf", &[finished], now);
+        assert!(
+            rows.contains("<td>100 %</td><td class=\"plain-muted\">–</td>"),
+            "{rows}"
+        );
+    }
 }

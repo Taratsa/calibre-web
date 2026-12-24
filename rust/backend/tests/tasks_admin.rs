@@ -229,6 +229,66 @@ async fn tasks_page_has_admin_rows_and_non_admins_only_see_their_tasks() {
     sleep(Duration::from_millis(30)).await;
 }
 
+struct ProgressHold {
+    release: Arc<AtomicBool>,
+}
+
+impl Job for ProgressHold {
+    fn name(&self) -> String {
+        "Progress hold".to_owned()
+    }
+    fn cancellable(&self) -> bool {
+        true
+    }
+    fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        ctx.progress(0.25);
+        while !self.release.load(Ordering::SeqCst) {
+            if ctx.cancelled() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_running_task_with_progress_shows_an_eta() {
+    let fixture = fixture();
+    let cookie = login(&fixture, "adminzxc").await;
+    let release = Arc::new(AtomicBool::new(false));
+    let number = fixture.state.queue().add(
+        Some("adminzxc"),
+        ProgressHold {
+            release: release.clone(),
+        },
+        false,
+    );
+    for _ in 0..200 {
+        if fixture
+            .state
+            .queue()
+            .tasks()
+            .iter()
+            .any(|task| task.num == number && task.progress == 0.25)
+        {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    let page = request(&fixture, "GET", "/tasks", Some(&cookie), None).await;
+    assert!(page.body.contains("<th>ETA</th>"), "{}", page.body);
+    let rows = request(&fixture, "GET", "/tasks/rows", Some(&cookie), None).await;
+    assert!(
+        rows.body
+            .contains(r#"<td>25 %</td><td class="plain-muted">~"#),
+        "{}",
+        rows.body
+    );
+    release.store(true, Ordering::SeqCst);
+    sleep(Duration::from_millis(30)).await;
+}
+
 #[tokio::test]
 async fn rows_poll_and_admin_cancel_use_the_same_csrf_contract() {
     let fixture = fixture();
