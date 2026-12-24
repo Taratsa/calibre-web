@@ -80,6 +80,10 @@ pub(crate) fn page(body: String, status: StatusCode) -> Response {
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
+    headers.insert(
+        header::HeaderName::from_static("cloudflare-cdn-cache-control"),
+        HeaderValue::from_static("no-store"),
+    );
     headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
     headers.insert(
         header::HeaderName::from_static("x-robots-tag"),
@@ -97,6 +101,10 @@ pub(crate) fn redirect(location: &str, extra_cookie: Option<String>) -> Response
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("cloudflare-cdn-cache-control"),
+        HeaderValue::from_static("no-store"),
     );
     if let Some(cookie) = extra_cookie.and_then(|value| HeaderValue::from_str(&value).ok()) {
         headers.insert(header::SET_COOKIE, cookie);

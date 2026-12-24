@@ -277,6 +277,13 @@ async fn saving_changes_the_row_stamps_flask_and_refuses_a_stale_form() {
         "y@example.org"
     );
 
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute(
+            "INSERT INTO user_session (user_id, session_key, random, expiry) VALUES (3, 'sess3', 'r3', 9999999999)",
+            [],
+        )
+        .unwrap();
     let form = format!(
         "csrf_token={token}&name=yarasiju&email=new%40example.org&kindle_mail=&locale=en&default_language=ind&download_role=on&edit_role=on&show_8=on&password=Abcdef1%21"
     );
@@ -303,6 +310,11 @@ async fn saving_changes_the_row_stamps_flask_and_refuses_a_stale_form() {
     assert!(
         taratsa_backend::password::verify(&hash, "Abcdef1!"),
         "the new password verifies"
+    );
+    assert_eq!(
+        query_row::<i64>(&f, "SELECT COUNT(*) FROM user_session WHERE user_id = 3"),
+        0,
+        "changing the password revoked the account's sessions"
     );
     assert!(
         query_row::<i64>(&f, "SELECT stamp FROM rust_changes WHERE id = 1") > before,

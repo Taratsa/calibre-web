@@ -812,7 +812,13 @@ async fn edit_save(
                 kobo_only_shelves_sync: edit_for_db.kobo_only_shelves_sync,
                 password_hash: hash.as_deref(),
             },
-        )
+        )?;
+        // A changed password must invalidate every existing session of that account (cookies are validated against
+        // `user_session` only, never against the password hash).
+        if hash.is_some() {
+            authdb::delete_sessions(&app_db, id)?;
+        }
+        Ok::<(), rusqlite::Error>(())
     })
     .await;
     match written {
@@ -1204,9 +1210,12 @@ async fn reset_password(
         return back(id, &error_query(&error));
     }
     let (app_db, uid) = (state.app_db.clone(), user.id);
-    if blocking(move || users_db::set_password(&app_db, uid, &hash))
-        .await
-        .is_err()
+    if blocking(move || {
+        users_db::set_password(&app_db, uid, &hash)?;
+        authdb::delete_sessions(&app_db, uid)
+    })
+    .await
+    .is_err()
     {
         // The mail is out but the row did not change: say so, the old password still works.
         return fail("Oops! An unknown error occurred. Please try again later.");

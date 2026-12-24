@@ -234,12 +234,6 @@ async fn handle_as(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    if origin == Origin::Opds
-        && let Some(response) =
-            crate::opds_guard::refuse_two_factor_basic_auth(&state, &headers, "/opds/cover").await
-    {
-        return response;
-    }
     let settings = match state.settings().await {
         Ok(settings) => settings,
         Err(error) => {
@@ -259,24 +253,28 @@ async fn handle_as(
     if matches!(subject, Subject::Series(_)) && settings.series_thumbnails {
         return plain::not_supported("Series thumbnails are not supported\n");
     }
-    let identity = match crate::session::identify(&state, &settings, &headers).await {
-        Ok(crate::session::Who::Anonymous(access)) | Ok(crate::session::Who::User(access)) => {
-            access
+    // OPDS covers follow the same identity rules as OPDS feeds: a Basic credential identifies an account (and a
+    // correct one with 2FA enabled is refused), otherwise a verified session, otherwise the guest. Site covers use
+    // only the session cookie. The guest row is the anonymous identity (never `id == 0`).
+    let (identity, signed_in) = if origin == Origin::Opds {
+        match crate::opds_guard::basic_identity(&state, &headers).await {
+            crate::opds_guard::BasicOutcome::User(access) => (access, true),
+            crate::opds_guard::BasicOutcome::TwoFactor(refusal) => return refusal,
+            crate::opds_guard::BasicOutcome::Invalid => return plain::basic_challenge(),
+            crate::opds_guard::BasicOutcome::Absent => {
+                match session_identity(&state, &settings, &headers).await {
+                    Some(identity) => identity,
+                    None => return plain::internal_error(),
+                }
+            }
         }
-        Err(_) => {
-            let Some(access) = tokio::task::spawn_blocking({
-                let app_db = state.app_db.clone();
-                move || crate::settings::load_guest_access(&app_db)
-            })
-            .await
-            .ok()
-            .and_then(Result::ok) else {
-                return plain::internal_error();
-            };
-            access
+    } else {
+        match session_identity(&state, &settings, &headers).await {
+            Some(identity) => identity,
+            None => return plain::internal_error(),
         }
     };
-    if origin == Origin::Site && !settings.anonymous_browse && identity.id == 0 {
+    if !signed_in && !settings.anonymous_browse {
         return plain::basic_challenge();
     }
     let metadata_db = settings.metadata_db();
@@ -447,6 +445,26 @@ fn placeholder_response(data: Vec<u8>, fmt: &str, route: CoverRoute, method: &Me
     response
 }
 
+/// The session-cookie identity (`signed_in` false for the anonymous/guest visitor); `None` on database failure.
+async fn session_identity(
+    state: &Arc<AppState>,
+    settings: &crate::settings::Settings,
+    headers: &HeaderMap,
+) -> Option<(crate::settings::Access, bool)> {
+    match crate::session::identify(state, settings, headers).await {
+        Ok(crate::session::Who::User(access)) => Some((access, true)),
+        Ok(crate::session::Who::Anonymous(access)) => Some((access, false)),
+        Err(_) => {
+            let app_db = state.app_db.clone();
+            tokio::task::spawn_blocking(move || crate::settings::load_guest_access(&app_db))
+                .await
+                .ok()?
+                .ok()
+                .map(|access| (access, false))
+        }
+    }
+}
+
 /// `/opds/cover/<id>` and its three aliases always use the original JPEG, without Accept negotiation.
 async fn opds_cover(
     State(state): State<Arc<AppState>>,
@@ -455,11 +473,6 @@ async fn opds_cover(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(response) =
-        crate::opds_guard::refuse_two_factor_basic_auth(&state, &headers, "/opds/cover").await
-    {
-        return response;
-    }
     if book_id.is_empty() || !book_id.bytes().all(|byte| byte.is_ascii_digit()) {
         return plain::not_found();
     }

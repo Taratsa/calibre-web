@@ -470,47 +470,31 @@ async fn submit_login(
     let app_db = state.app_db.clone();
     let lookup = username.clone();
     let user = tokio::task::spawn_blocking(move || authdb::find_user(&app_db, &lookup)).await;
-    let user = match user {
-        Ok(Ok(Some(user))) if user.name != "Guest" => user,
-        Ok(Ok(_)) => {
-            tracing::warn!(
-                "login failed for \"{username}\" from {}",
-                client_ip(&headers)
-            );
-            return rerender(
-                auth_page::strings(locale).wrong,
-                StatusCode::OK,
-                &csrf,
-                None,
-            );
-        }
+    let found = match user {
+        Ok(Ok(Some(user))) if user.name != "Guest" => Some(user),
+        Ok(Ok(_)) => None,
         Ok(Err(error)) => {
             tracing::error!("login lookup failed: {error}");
-            return rerender(
-                auth_page::strings(locale).wrong,
-                StatusCode::OK,
-                &csrf,
-                None,
-            );
+            None
         }
         Err(error) => {
             tracing::error!("login lookup task failed: {error}");
-            return rerender(
-                auth_page::strings(locale).wrong,
-                StatusCode::OK,
-                &csrf,
-                None,
-            );
+            None
         }
     };
 
-    // scrypt is deliberately slow: keep it off the async workers.
-    let stored = user.password.clone();
+    // scrypt is deliberately slow: keep it off the async workers. Unknown accounts still pay one scrypt against the
+    // dummy hash, so response time does not reveal which usernames exist (as OPDS Basic auth does).
+    let stored = found
+        .as_ref()
+        .map(|user| user.password.clone())
+        .unwrap_or_else(crate::opds_guard::dummy_hash);
     let candidate = password.clone();
     let verified =
         tokio::task::spawn_blocking(move || crate::password::verify(&stored, &candidate))
             .await
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && found.is_some();
     if !verified {
         tracing::warn!(
             "login failed for \"{username}\" from {}",
@@ -529,6 +513,14 @@ async fn submit_login(
     state
         .limits
         .clear(&format!("login-ip:{}", client_ip(&headers)));
+    let Some(user) = found else {
+        return rerender(
+            auth_page::strings(locale).wrong,
+            StatusCode::OK,
+            &csrf,
+            None,
+        );
+    };
     if user.has_twofa() {
         let pending = Pending {
             uid: user.id,

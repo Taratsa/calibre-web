@@ -275,6 +275,12 @@ async fn execute(State(state): State<Arc<AppState>>, headers: HeaderMap, body: B
     if !valid_strategy(&selected) {
         return json_response(StatusCode::OK, invalid_strategy(&selected));
     }
+    if !editor.can_delete() {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({"success":false,"error":"Missing permission to delete books"}),
+        );
+    }
     if queue_active(&state) || !reserve(&state.app_db) {
         return json_response(
             StatusCode::CONFLICT,

@@ -35,7 +35,11 @@ fn remove_book_folder(library: &Path, path: &str) -> Result<Option<String>, Stri
             "Deleting book from database only, book path in database not valid: {path}"
         )));
     }
-    let folder = library.join(path);
+    let Some(folder) = crate::filename::safe_join(library, path) else {
+        return Ok(Some(format!(
+            "Deleting book from database only, book path in database not valid: {path}"
+        )));
+    };
     if !folder.exists() {
         return Ok(Some(format!(
             "Deleting book from database only, book path in database not valid: {path}"

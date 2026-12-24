@@ -263,7 +263,8 @@ pub(crate) fn create_book(
         .map_err(|error| error.to_string())?;
     }
     // The file and its cover; written before the commit, removed again if anything after this fails.
-    let folder = library.join(&path);
+    let folder =
+        filename::safe_join(library, &path).ok_or("the book folder path escapes the library")?;
     let final_file = folder.join(format!("{file_stem}.{extension}"));
     let mut written: Vec<std::path::PathBuf> = Vec::new();
     let write = (|| -> std::io::Result<()> {

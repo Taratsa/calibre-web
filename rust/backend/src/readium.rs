@@ -1100,273 +1100,255 @@ fn read_resource(epub: &FsPath, member: &str) -> Result<(Vec<u8>, &'static str),
     Ok((data, media_type))
 }
 
-/// Return unchanged bytes for a clean member, or a tokenizer-level rewrite for active content. The scanner deliberately
-/// edits only complete tag/element spans, so whitespace, quote style, entities and all other bytes stay untouched.
+/// Return unchanged bytes for a clean member; a member with active content (script elements in any namespace,
+/// event-handler/`srcdoc` attributes, script or HTML-document URLs) is rewritten with a real parser: html5ever's
+/// HTML5 tree for `text/html` and an XML event rewrite for XHTML/SVG. A lexical scanner missed CDATA, namespace
+/// prefixes and named-entity obfuscation (all parsed differently by the browser). Internal DTD subsets are rejected
+/// rather than resolved, so entity definitions cannot smuggle schemes past the checks.
 fn sanitize_markup(data: &[u8], media_type: &str) -> Option<Vec<u8>> {
-    let markup = matches!(
-        media_type,
-        "application/xhtml+xml" | "text/html" | "image/svg+xml"
-    );
-    if !markup {
+    match media_type {
+        "text/html" => sanitize_html(data),
+        "application/xhtml+xml" | "image/svg+xml" => sanitize_xml(data),
+        _ => Some(data.to_vec()),
+    }
+}
+
+fn is_url_attribute(local: &str) -> bool {
+    matches!(
+        local,
+        "href"
+            | "src"
+            | "action"
+            | "formaction"
+            | "data"
+            | "poster"
+            | "background"
+            | "lowsrc"
+            | "dynsrc"
+    )
+}
+
+/// URL schemes that execute markup or script; whitespace and control characters are ignored like browsers do.
+fn dangerous_url(value: &str) -> bool {
+    let compact: String = value
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && !ch.is_ascii_control())
+        .flat_map(char::to_lowercase)
+        .collect();
+    const SCRIPT_SCHEMES: [&str; 4] = ["javascript:", "vbscript:", "livescript:", "mocha:"];
+    if SCRIPT_SCHEMES
+        .iter()
+        .any(|scheme| compact.starts_with(scheme))
+    {
+        return true;
+    }
+    compact.starts_with("data:")
+        && (compact.contains("text/html")
+            || compact.contains("application/xhtml")
+            || compact.contains("image/svg"))
+}
+
+fn dangerous_attribute_name(local: &str) -> bool {
+    local.starts_with("on") || local == "srcdoc"
+}
+
+fn sanitize_html(data: &[u8]) -> Option<Vec<u8>> {
+    use html5ever::tendril::TendrilSink;
+    use html5ever::{parse_document, serialize};
+    use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
+
+    fn walk(node: &Handle, changed: &mut bool) {
+        if let NodeData::Element { attrs, .. } = &node.data {
+            let mut attrs = attrs.borrow_mut();
+            let before = attrs.len();
+            attrs.retain(|attr| {
+                let local = attr.name.local.as_ref();
+                !(dangerous_attribute_name(local)
+                    || (is_url_attribute(local) && dangerous_url(&attr.value)))
+            });
+            if attrs.len() != before {
+                *changed = true;
+            }
+        }
+        let children: Vec<Handle> = node.children.borrow().clone();
+        let mut kept = Vec::with_capacity(children.len());
+        for child in children {
+            if let NodeData::Element { name, .. } = &child.data
+                && {
+                    let local: &str = name.local.as_ref();
+                    local == "script"
+                }
+            {
+                *changed = true;
+                continue;
+            }
+            walk(&child, changed);
+            kept.push(child);
+        }
+        node.children.replace(kept);
+    }
+
+    let dom = parse_document(RcDom::default(), Default::default())
+        .from_utf8()
+        .read_from(&mut &data[..])
+        .ok()?;
+    let mut changed = false;
+    walk(&dom.document, &mut changed);
+    if !changed {
         return Some(data.to_vec());
     }
-    if media_type != "text/html" {
-        parse_xml(data)?;
-    }
     let mut out = Vec::with_capacity(data.len());
-    let mut cursor = 0;
-    let mut changed = false;
-    while cursor < data.len() {
-        let Some(relative) = data[cursor..].iter().position(|&byte| byte == b'<') else {
-            out.extend_from_slice(&data[cursor..]);
-            break;
-        };
-        let start = cursor + relative;
-        out.extend_from_slice(&data[cursor..start]);
-        let end = tag_end(data, start)?;
-        let token = &data[start..=end];
-        if token.starts_with(b"<!--") {
-            let close = find_bytes(data, start + 4, b"-->")? + 3;
-            out.extend_from_slice(&data[start..close]);
-            cursor = close;
-            continue;
-        }
-        if token.starts_with(b"<![CDATA[") {
-            let close = find_bytes(data, start + 9, b"]]>")? + 3;
-            out.extend_from_slice(&data[start..close]);
-            cursor = close;
-            continue;
-        }
-        let (closing, name_start) = if data.get(start + 1) == Some(&b'/') {
-            (true, start + 2)
-        } else {
-            (false, start + 1)
-        };
-        let name_end = tag_name_end(data, name_start);
-        if name_end == name_start {
-            if media_type == "text/html" {
-                out.extend_from_slice(token);
-                cursor = end + 1;
-                continue;
-            }
-            return None;
-        }
-        let local = ascii_lower(&data[name_start..name_end]);
-        if local == "script" {
-            changed = true;
-            if closing {
-                cursor = end + 1;
-                continue;
-            }
-            if tag_self_closing(token) {
-                cursor = end + 1;
-                continue;
-            }
-            cursor = script_close_end(data, end + 1).unwrap_or(data.len());
-            continue;
-        }
-        if closing {
-            out.extend_from_slice(token);
-            cursor = end + 1;
-            continue;
-        }
-        let removals = active_attribute_spans(data, name_end, end);
-        if removals.is_empty() {
-            out.extend_from_slice(token);
-        } else {
-            changed = true;
-            let mut from = start;
-            for (remove_start, remove_end) in removals {
-                out.extend_from_slice(&data[from..remove_start]);
-                from = remove_end;
-            }
-            out.extend_from_slice(&data[from..=end]);
-        }
-        cursor = end + 1;
-    }
-    if changed {
-        Some(out)
-    } else {
-        Some(data.to_vec())
-    }
+    let document: SerializableHandle = dom.document.clone().into();
+    serialize(&mut out, &document, Default::default()).ok()?;
+    Some(out)
 }
 
-fn tag_end(data: &[u8], start: usize) -> Option<usize> {
-    let mut quote = None;
-    for (offset, &byte) in data[start + 1..].iter().enumerate() {
-        match (quote, byte) {
-            (Some(q), value) if value == q => quote = None,
-            (None, b'"' | b'\'') => quote = Some(byte),
-            (None, b'>') => return Some(start + 1 + offset),
+fn xml_element_is_script(start: &quick_xml::events::BytesStart) -> Option<bool> {
+    let qname = start.name();
+    let name: &str = qname.as_ref();
+    let local = name.rsplit(':').next().unwrap_or(name);
+    Some(local.eq_ignore_ascii_case("script"))
+}
+
+fn xml_attrs_active(start: &quick_xml::events::BytesStart) -> Option<bool> {
+    for attr in start.attributes().with_checks(false) {
+        let attr = attr.ok()?;
+        let key: &str = attr.key.as_ref();
+        let local = key.rsplit(':').next().unwrap_or(key);
+        if dangerous_attribute_name(local) {
+            return Some(true);
+        }
+        if is_url_attribute(local)
+            && let Ok(value) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            && dangerous_url(&value)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn xml_doc_type_has_subset(doctype: &str) -> bool {
+    doctype.contains('[') || doctype.contains("<!ENTITY")
+}
+
+fn sanitize_xml(data: &[u8]) -> Option<Vec<u8>> {
+    use quick_xml::events::Event;
+    use quick_xml::reader::Reader;
+
+    let mut reader = Reader::from_reader(data);
+    let mut buf = Vec::new();
+    let mut needs_rewrite = false;
+    loop {
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Eof => break,
+            Event::DocType(doctype) => {
+                let text: &str = doctype.as_ref();
+                if xml_doc_type_has_subset(text) {
+                    return None;
+                }
+            }
+            Event::PI(pi) => {
+                let text: &str = pi.as_ref();
+                if text
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("xml-stylesheet")
+                {
+                    needs_rewrite = true;
+                }
+            }
+            Event::Start(start) | Event::Empty(start) => {
+                needs_rewrite |= xml_element_is_script(&start)? || xml_attrs_active(&start)?;
+            }
             _ => {}
         }
+        buf.clear();
     }
-    None
-}
-
-fn tag_name_end(data: &[u8], mut index: usize) -> usize {
-    while index < data.len()
-        && !data[index].is_ascii_whitespace()
-        && !matches!(data[index], b'/' | b'>')
-    {
-        index += 1;
+    if !needs_rewrite {
+        return Some(data.to_vec());
     }
-    index
-}
 
-fn tag_self_closing(token: &[u8]) -> bool {
-    token[..token.len().saturating_sub(1)]
-        .iter()
-        .rev()
-        .find(|byte| !byte.is_ascii_whitespace())
-        == Some(&b'/')
-}
-
-fn ascii_lower(value: &[u8]) -> String {
-    value
-        .iter()
-        .map(|byte| byte.to_ascii_lowercase() as char)
-        .collect()
-}
-
-fn find_bytes(data: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    data[from..]
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|offset| from + offset)
-}
-
-fn script_close_end(data: &[u8], from: usize) -> Option<usize> {
-    let mut cursor = from;
-    while let Some(relative) = data[cursor..].iter().position(|&byte| byte == b'<') {
-        let start = cursor + relative;
-        if data.get(start + 1) == Some(&b'/') {
-            let name_start = start + 2;
-            let name_end = tag_name_end(data, name_start);
-            if ascii_lower(&data[name_start..name_end]) == "script" {
-                return tag_end(data, start).map(|end| end + 1);
+    let mut reader = Reader::from_reader(data);
+    let mut writer = quick_xml::Writer::new(Vec::with_capacity(data.len()));
+    let mut buf = Vec::new();
+    let mut depth = 0usize;
+    let mut skipping_at: Option<usize> = None;
+    loop {
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Eof => break,
+            Event::Start(start) => {
+                if skipping_at.is_some() {
+                    depth += 1;
+                } else if xml_element_is_script(&start)? {
+                    skipping_at = Some(depth);
+                    depth += 1;
+                } else {
+                    let clean = clean_xml_start(&start)?;
+                    writer.write_event(Event::Start(clean)).ok()?;
+                    depth += 1;
+                }
+            }
+            Event::Empty(start) => {
+                if skipping_at.is_none() && !xml_element_is_script(&start)? {
+                    let clean = clean_xml_start(&start)?;
+                    writer.write_event(Event::Empty(clean)).ok()?;
+                }
+            }
+            Event::End(end) => {
+                depth = depth.saturating_sub(1);
+                match skipping_at {
+                    Some(start_depth) if start_depth == depth => skipping_at = None,
+                    _ => writer.write_event(Event::End(end)).ok()?,
+                }
+            }
+            Event::PI(pi) => {
+                let text: &str = pi.as_ref();
+                if skipping_at.is_none()
+                    && !text
+                        .trim_start()
+                        .to_ascii_lowercase()
+                        .starts_with("xml-stylesheet")
+                {
+                    writer.write_event(Event::PI(pi)).ok()?;
+                }
+            }
+            other => {
+                if skipping_at.is_none() {
+                    writer.write_event(other).ok()?;
+                }
             }
         }
-        cursor = start + 1;
+        buf.clear();
     }
-    None
+    if skipping_at.is_some() {
+        return None;
+    }
+    Some(writer.into_inner())
 }
 
-fn active_attribute_spans(data: &[u8], mut cursor: usize, end: usize) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    while cursor < end {
-        let whitespace = cursor;
-        // HTML tokenizes `/` before an attribute name as a self-closing marker it then reconsumes, so
-        // `<img src=x /onerror=...>` carries a real `onerror`. Skip it as a separator and remove it with the attribute.
-        while cursor < end && (data[cursor].is_ascii_whitespace() || data[cursor] == b'/') {
-            cursor += 1;
+fn clean_xml_start<'a>(
+    start: &quick_xml::events::BytesStart<'a>,
+) -> Option<quick_xml::events::BytesStart<'a>> {
+    let qname = start.name();
+    let name: &str = qname.as_ref();
+    let mut clean = quick_xml::events::BytesStart::new(name.to_owned());
+    for attr in start.attributes().with_checks(false) {
+        let attr = attr.ok()?;
+        let key: &str = attr.key.as_ref();
+        let local = key.rsplit(':').next().unwrap_or(key);
+        if dangerous_attribute_name(local) {
+            continue;
         }
-        if cursor >= end {
-            break;
-        }
-        let name_start = cursor;
-        while cursor < end
-            && !data[cursor].is_ascii_whitespace()
-            && !matches!(data[cursor], b'=' | b'/' | b'>')
+        if is_url_attribute(local)
+            && let Ok(value) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            && dangerous_url(&value)
         {
-            cursor += 1;
-        }
-        if cursor == name_start {
-            cursor += 1;
             continue;
         }
-        let name = ascii_lower(&data[name_start..cursor]);
-        while cursor < end && data[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        let mut value = &data[cursor..cursor];
-        if cursor < end && data[cursor] == b'=' {
-            cursor += 1;
-            while cursor < end && data[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            let value_start = cursor;
-            if cursor < end && matches!(data[cursor], b'"' | b'\'') {
-                let quote = data[cursor];
-                cursor += 1;
-                let content_start = cursor;
-                while cursor < end && data[cursor] != quote {
-                    cursor += 1;
-                }
-                value = &data[content_start..cursor.min(end)];
-                if cursor < end {
-                    cursor += 1;
-                }
-            } else {
-                while cursor < end && !data[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                value = &data[value_start..cursor];
-            }
-        }
-        let local = name.rsplit(':').next().unwrap_or(&name);
-        let url = matches!(local, "href" | "src" | "action" | "formaction" | "data");
-        if local.starts_with("on") || local == "srcdoc" || (url && javascript_url(value)) {
-            spans.push((whitespace, cursor));
-        }
+        clean.push_attribute(attr);
     }
-    spans
-}
-
-fn javascript_url(value: &[u8]) -> bool {
-    let decoded = decode_entities(value);
-    let compact: Vec<u8> = decoded
-        .into_iter()
-        .filter(|byte| !byte.is_ascii_whitespace() && *byte <= 0x7f && *byte >= 0x20)
-        .map(|byte| byte.to_ascii_lowercase())
-        .collect();
-    compact.starts_with(b"javascript:")
-}
-
-fn decode_entities(value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len());
-    let mut cursor = 0;
-    while cursor < value.len() {
-        if value[cursor] != b'&' {
-            out.push(value[cursor]);
-            cursor += 1;
-            continue;
-        }
-        let Some(relative) = value[cursor + 1..].iter().position(|&byte| byte == b';') else {
-            out.push(value[cursor]);
-            cursor += 1;
-            continue;
-        };
-        let end = cursor + 1 + relative;
-        let entity = &value[cursor + 1..end];
-        let decoded = match entity {
-            b"amp" => Some(b'&'),
-            b"lt" => Some(b'<'),
-            b"gt" => Some(b'>'),
-            b"quot" => Some(b'"'),
-            b"apos" => Some(b'\''),
-            _ => {
-                let number = entity
-                    .strip_prefix(b"#x")
-                    .or_else(|| entity.strip_prefix(b"#X"));
-                let parsed = number
-                    .and_then(|n| u32::from_str_radix(std::str::from_utf8(n).ok()?, 16).ok())
-                    .or_else(|| {
-                        entity
-                            .strip_prefix(b"#")
-                            .and_then(|n| std::str::from_utf8(n).ok()?.parse::<u32>().ok())
-                    });
-                parsed.and_then(|code| (code <= 0x7f).then_some(code as u8))
-            }
-        };
-        if let Some(decoded) = decoded {
-            out.push(decoded);
-        } else {
-            out.extend_from_slice(&value[cursor..=end]);
-        }
-        cursor = end + 1;
-    }
-    out
+    Some(clean)
 }
 
 #[cfg(test)]
@@ -1435,5 +1417,47 @@ mod tests {
     fn clean_self_closing_markup_keeps_its_exact_bytes() {
         let clean = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><br/><img src="a.png" /></body></html>"#;
         assert_eq!(sanitized(clean, "application/xhtml+xml"), clean);
+    }
+
+    #[test]
+    fn parser_confusions_cannot_smuggle_scripts_or_urls() {
+        // HTML: CDATA opens a bogus comment ending at the first `>`, so the script after it is a real element.
+        let cdata = sanitized(
+            "<p>a</p><![CDATA[><script>alert(1)</script>]]><p>b</p>",
+            "text/html",
+        );
+        assert!(!cdata.contains("alert(1)"), "{cdata}");
+        // Namespaced XHTML elements have the same local name as `<script>`.
+        let namespaced = sanitized(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:x="urn:x"><x:script>alert(2)</x:script><p>ok</p></html>"#,
+            "application/xhtml+xml",
+        );
+        assert!(!namespaced.contains("alert(2)"), "{namespaced}");
+        // HTML named entities and numeric XML references decode inside URL attributes before the scheme check.
+        let html_entity = sanitized(
+            r#"<p><a href="java&Tab;script:alert(3)">x</a></p>"#,
+            "text/html",
+        );
+        assert!(
+            !html_entity.contains("script:") && !html_entity.contains("href"),
+            "{html_entity}"
+        );
+        let xml_entity = sanitized(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="&#106;avascript&#58;alert(4)">x</a></html>"#,
+            "application/xhtml+xml",
+        );
+        assert!(
+            !xml_entity.contains("avascript") && !xml_entity.contains("href"),
+            "{xml_entity}"
+        );
+        // An internal DTD subset could define entities that expand to a dangerous URL, so the member is rejected.
+        let dtd = r#"<!DOCTYPE html [<!ENTITY x "javascript:alert(5)">]><html xmlns="http://www.w3.org/1999/xhtml"><a href="&x;">x</a></html>"#;
+        assert!(sanitize_markup(dtd.as_bytes(), "application/xhtml+xml").is_none());
+        // XSLT processing instructions are dropped.
+        let pi = sanitized(
+            r#"<?xml-stylesheet type="text/xsl" href="x.xsl"?><html xmlns="http://www.w3.org/1999/xhtml"><p>ok</p></html>"#,
+            "application/xhtml+xml",
+        );
+        assert!(!pi.contains("xml-stylesheet") && pi.contains("ok"), "{pi}");
     }
 }

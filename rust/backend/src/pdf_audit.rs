@@ -58,6 +58,8 @@ pub const DEFAULT_LIMIT: usize = 500;
 pub const MAX_LIMIT: usize = 50_000;
 /// The largest PDF the audit parses; a bigger one is reported as too large instead of exhausting memory.
 const MAX_DOCUMENT_BYTES: u64 = 512 * 1024 * 1024;
+/// Decompressed Form XObject content stream cap while measuring placements (guards against decompression bombs).
+const MAX_FORM_STREAM_BYTES: usize = 256 * 1024 * 1024;
 
 const FORBIDDEN: (&str, &str) = (
     "Only administrators can audit PDF compression.",
@@ -706,7 +708,10 @@ fn walk_content(
                     }
                     let decoded;
                     let nested_content = if stream.dict.has(b"Filter") {
-                        let Ok(bytes) = stream.decompressed_content() else {
+                        // Form XObject content streams are scanned only; cap decompressed size against bombs.
+                        let Ok(bytes) =
+                            stream.decompressed_content_with_limit(MAX_FORM_STREAM_BYTES)
+                        else {
                             complete = false;
                             return;
                         };

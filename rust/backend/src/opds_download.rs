@@ -84,6 +84,11 @@ async fn handle(
     let Some(book_id) = numeric_id(&book_id) else {
         return plain::not_found();
     };
+    match crate::show::archived(&state, access.id, book_id).await {
+        Some(false) => {}
+        Some(true) => return plain::not_found(),
+        None => return plain::internal_error(),
+    }
 
     // `book_format.lower()`, then `book_format.split(".")[0]`; this public build stores EPUB and PDF only.
     let book_format = book_format

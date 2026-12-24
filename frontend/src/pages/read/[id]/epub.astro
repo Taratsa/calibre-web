@@ -124,8 +124,7 @@ const config = JSON.stringify({
   <script is:inline src={`${assetRoot}js/libs/jquery.min.js`} data-cfasync="false"></script>
   <script is:inline src={`${assetRoot}js/libs/pickr/pickr.min.js`} data-cfasync="false"></script>
   <script is:inline src={`${assetRoot}js/libs/screenfull.min.js`} data-cfasync="false"></script>
-  <script is:inline src={`${assetRoot}js/libs/readium.js`} data-cfasync="false"></script>
   <script is:inline define:vars={{ readerConfig: config }} data-cfasync="false">window.calibre=JSON.parse(readerConfig);</script>
-  <script is:inline src={`${assetRoot}js/reading/epub.js`} data-cfasync="false"></script>
+  <script src="../../../scripts/reading/epub.js"></script>
 </body>
 </html>

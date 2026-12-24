@@ -489,8 +489,10 @@ fn relocate(
     if title_dir == new_title_dir && author_dir == new_author_dir {
         return Ok(());
     }
-    let old = env.library.join(&book.path);
-    let new = env.library.join(&new_author_dir).join(&new_title_dir);
+    let old = crate::filename::safe_join(env.library, &book.path)
+        .ok_or_else(|| SaveError::Files("The stored book path is invalid".to_owned()))?;
+    let new = crate::filename::safe_join(env.library, &format!("{new_author_dir}/{new_title_dir}"))
+        .ok_or_else(|| SaveError::Files("The new book folder is invalid".to_owned()))?;
     let described = |error: &std::io::Error| {
         SaveError::Files(format!(
             "Rename title from: '{}' to '{}' failed with error: {error}",

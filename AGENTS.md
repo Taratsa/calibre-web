@@ -441,12 +441,13 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   and Flask-WTF token (salt `wtf-csrf-token`, `django-concat`, NOT session's `hmac`; `validate_csrf` rejects it).
   Labels: `src/reader_strings.json` (`tools/gen_reader_strings.py`). Logged-in, invalid cookie, `kepub`, trailing slash
   stay with Flask. `include_str!` templates MUST also go in the Dockerfile builder stage.
-- `/read/<id>/epub` (`templates/read.html`, `static/js/reading/epub.js`) uses Readium `EpubNavigator`; it cannot read
-  zips, so `cps/readium.py` builds manifest + positions (~1,024 chars each); `web.py` serves
-  `/show/readium/<id>/{manifest.json,positions.json,<zip path>}`. Under `/show/` so production Caddyfile sends `/show/*`
-  to Flask with `private, no-store`; same `viewer_required` permissions.
-- Bundle `static/js/libs/readium.js` built from `readium-reader/` (`cd readium-reader && npm install && npx vite build`).
-  Rebuild and commit when bumping `@readium/*`.
+- `/read/<id>/epub` (`frontend/src/pages/read/[id]/epub.astro`, `frontend/src/scripts/reading/epub.js`) uses Readium
+  `EpubNavigator` from npm (`@readium/navigator@2.19.0`, `@readium/shared@2.11.0` in `frontend/package.json`), bundled
+  by Astro with the page (no committed `readium.js`). The navigator cannot read zips, so `rust/backend/src/readium.rs`
+  builds manifest + positions (~1,024 chars each) and serves `/show/readium/<id>/{manifest.json,positions.json,<member>}`
+  with `private, no-store`; same viewer permissions. `frontend/astro.config.ts` Vite plugin removes `'unsafe-inline'`
+  from Readium's blob-iframe `script-src` (injected scripts load from `blob:` URLs); the build fails if the upstream
+  pattern disappears. Bump `@readium/*` versions and rebuild; do not commit a static bundle.
 - `EpubPreferences` (theme, font size 70-300% via Readium CSS `zoom`, font family, columns, **text alignment**
   default/left/justify) in `localStorage` (`calibre.reader.*`); position per book under
   `calibre.reader.locator.<id>`. `/ajax/bookmark` stores a Readium locator JSON; old CFI bookmarks ignored.

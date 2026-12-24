@@ -14,8 +14,7 @@ bun run analyze          # ANALYZE=1 astro build
 
 This writes `dist/client/bundle-stats.html` and `dist/server/bundle-stats.html` (gzip and brotli
 sizes included). Normal `bun run build` is unchanged. The report covers the Astro client graph,
-including the pdf.js reader chunk; `public/static/js/libs/readium.js` (separate Vite build) and
-`public/pdfjs/` (copied assets) are outside it.
+including the pdf.js and Readium EPUB reader chunks; `public/pdfjs/` (copied assets) is outside it.
 
 ## Frontend SSR CPU (Bun)
 

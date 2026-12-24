@@ -18,7 +18,7 @@
 //! Configuration (environment):
 //!   PUSTAKA_REPO            repository root (default /home/devuser/workspaces/calibre-web)
 //!   REBUILD_BIND            listen address (default 127.0.0.1:9777)
-//!   REBUILD_TOKEN           optional; when set, POST /rebuild requires `X-Frontend-Token`
+//!   REBUILD_TOKEN           optional; when set, GET /status and POST /rebuild require `X-Frontend-Token`
 //!   REBUILD_DEBOUNCE_SECS   quiet time before a rebuild (default 90)
 //!   REBUILD_MIN_INTERVAL_SECS  minimum spacing between two runs (default 300)
 //!   REBUILD_MAX_WAIT_SECS   longest a continuous change stream may defer a rebuild (default 600)

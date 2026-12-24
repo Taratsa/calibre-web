@@ -121,8 +121,9 @@ pub async fn data(
         HeaderValue::from_static("noindex"),
     );
     if let Some(cookie) = cookie
-        && let Ok(value) =
-            HeaderValue::from_str(&format!("session={cookie}; HttpOnly; Path=/; SameSite=Lax"))
+        && let Ok(value) = HeaderValue::from_str(&format!(
+            "session={cookie}; HttpOnly; Secure; Path=/; SameSite=Lax"
+        ))
     {
         out.insert(header::SET_COOKIE, value);
     }

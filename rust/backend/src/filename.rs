@@ -52,7 +52,32 @@ fn clean(value: &str, limit: usize, unicode: bool, replace_whitespace: bool) -> 
         text
     };
     let text = strip_whitespaces(truncate_bytes(text, limit));
-    (!text.is_empty()).then(|| text.to_owned())
+    // Re-check after truncation and zero-width/whitespace trimming: a value like `..\u{200B}xx` passes the initial
+    // trailing-dot rule but becomes `..` once trimmed. Reject every path-shaped or separator-bearing result; a trailing
+    // dot exposed by truncation becomes `_` like the initial rule above.
+    if text.is_empty() || text == "." || text == ".." || text.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    if let Some(stem) = text.strip_suffix('.') {
+        return Some(format!("{stem}_"));
+    }
+    Some(text.to_owned())
+}
+
+/// Join a stored `<author>/<title>` relative path below `library`, refusing any component that could escape it (`..`,
+/// `.`, empty parts, backslashes or NULs). Used before folder creation, renames and removal.
+pub fn safe_join(library: &std::path::Path, relative: &str) -> Option<std::path::PathBuf> {
+    if relative.is_empty() || relative.contains(['\\', '\0']) {
+        return None;
+    }
+    let mut path = library.to_path_buf();
+    for part in relative.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return None;
+        }
+        path.push(part);
+    }
+    Some(path)
 }
 
 /// `re.sub(r"[*+:\\\"/<>?]+", "_", v)` then `re.sub(r"[|]+", ",", v)`.
@@ -183,6 +208,25 @@ mod tests {
         assert_eq!(out.len(), 128);
         assert_eq!(out.chars().count(), 64);
         assert_eq!(valid_filename(&"a".repeat(300), false).unwrap().len(), 128);
+    }
+
+    #[test]
+    fn rejects_path_components_formed_by_truncation_or_trimming() {
+        // `..` + 32 zero-width spaces + `x` truncated to 96 bytes ends in zero-width spaces and trims to `..`.
+        let tricky = format!("..{}x", "\u{200B}".repeat(32));
+        assert_eq!(library_name(&tricky, 96, false), None);
+        // Plain dots keep the existing trailing-dot rewrite (`._`, `_`); only the zero-width/truncation form becomes `..`.
+        assert_eq!(valid_filename("..", false).as_deref(), Some("._"));
+        assert_eq!(valid_filename(".", false).as_deref(), Some("_"));
+        assert_eq!(valid_filename("a.", false).as_deref(), Some("a_"));
+        assert!(safe_join(std::path::Path::new("/lib"), "..").is_none());
+        assert!(safe_join(std::path::Path::new("/lib"), "A/..").is_none());
+        assert_eq!(
+            safe_join(std::path::Path::new("/lib"), "A/B (3)")
+                .unwrap()
+                .to_string_lossy(),
+            "/lib/A/B (3)"
+        );
     }
 
     #[test]

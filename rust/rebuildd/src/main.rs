@@ -386,25 +386,38 @@ fn chrono_stamp() -> String {
     format!("{}.{:03}Z", now.as_secs(), now.subsec_millis())
 }
 
-async fn status_handler(State(status): State<Arc<Status>>) -> Response {
+fn token_ok(status: &Status, headers: &HeaderMap) -> bool {
+    let Some(expected) = status.config.token.as_deref() else {
+        return true;
+    };
+    let given = headers
+        .get("x-frontend-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    constant_time_eq(given.as_bytes(), expected.as_bytes())
+}
+
+async fn status_handler(State(status): State<Arc<Status>>, headers: HeaderMap) -> Response {
+    if !token_ok(&status, &headers) {
+        tracing::warn!("rebuild status refused: bad or missing X-Frontend-Token");
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({"ok": false, "error": "forbidden"})),
+        )
+            .into_response();
+    }
     (StatusCode::OK, axum::Json(status.status_json().await)).into_response()
 }
 
 /// `POST /rebuild`: queue one refresh. The token, when configured, is the same `WEBHOOK_TOKEN` the old listener used.
 async fn request_handler(State(status): State<Arc<Status>>, headers: HeaderMap) -> Response {
-    if let Some(expected) = status.config.token.as_deref() {
-        let given = headers
-            .get("x-frontend-token")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
-        if !constant_time_eq(given.as_bytes(), expected.as_bytes()) {
-            tracing::warn!("rebuild request refused: bad or missing X-Frontend-Token");
-            return (
-                StatusCode::FORBIDDEN,
-                axum::Json(serde_json::json!({"ok": false, "error": "forbidden"})),
-            )
-                .into_response();
-        }
+    if !token_ok(&status, &headers) {
+        tracing::warn!("rebuild request refused: bad or missing X-Frontend-Token");
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({"ok": false, "error": "forbidden"})),
+        )
+            .into_response();
     }
     status.schedule.lock().await.request(Instant::now());
     let wait = status.schedule.lock().await.wait_seconds(Instant::now());

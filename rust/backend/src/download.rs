@@ -82,6 +82,13 @@ async fn handle(
         return login_redirect(&uri);
     }
 
+    // Archived books are hidden from their owner (feeds/readers already check this).
+    match crate::show::archived(&state, access.id, book_id).await {
+        Some(false) => {}
+        Some(true) => return plain::not_found(),
+        None => return plain::internal_error(),
+    }
+
     // `book_format.split(".")[0]`
     let book_format = book_format.split('.').next().unwrap_or("").to_owned();
     let metadata_db = settings.metadata_db();

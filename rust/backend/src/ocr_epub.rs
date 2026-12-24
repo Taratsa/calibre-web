@@ -457,22 +457,30 @@ fn epub_path(rootfile: &str, href: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 fn percent_decode(value: &str) -> String {
-    let mut out = String::new();
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
     let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let Ok(v) = u8::from_str_radix(&value[i + 1..i + 3], 16)
+            && let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
         {
-            out.push(v as char);
+            out.push(high << 4 | low);
             i += 3;
             continue;
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn rootfile_and_spine(archive: &mut ZipArchive<File>) -> Result<(String, Vec<String>), EpubError> {
@@ -1201,6 +1209,15 @@ mod tests {
             Some("OEBPS/Text/a.xhtml".to_owned())
         );
         assert_eq!(epub_path("content.opf", "../x"), Some("x".to_owned()));
+        // A percent sign before a non-ASCII byte must not panic (was a byte-index slice into a char boundary).
+        assert_eq!(
+            epub_path("OEBPS/content.opf", "text/ch1%C3%A9.xhtml"),
+            Some("OEBPS/text/ch1é.xhtml".to_owned())
+        );
+        assert_eq!(
+            epub_path("OEBPS/content.opf", "text/a%aé.xhtml"),
+            Some("OEBPS/text/a%aé.xhtml".to_owned())
+        );
     }
     #[test]
     fn sanitizer() {

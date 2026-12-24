@@ -89,6 +89,16 @@ function thumbnailFor(video: CrawledVideo) {
   return null
 }
 
+function httpUrl(value: string | undefined): string | null {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? value : null
+  } catch {
+    return null
+  }
+}
+
 function domainFor(url: string) {
   try {
     return new URL(url).hostname.replace(/^www\./, '')
@@ -121,20 +131,27 @@ function dedupeById(items: FilmVideo[]) {
 
 export const videos: FilmVideo[] = dedupeById(
   // `videoseries` is a playlist embed the WordPress crawl mistook for a video ID.
-  (rawData.videos as CrawledVideo[]).filter((video) => video.id !== 'videoseries').map((video) => ({
-    ...video,
-    title: decodeEntities(video.title) || 'Video tanpa judul',
-    year: video.date?.slice(0, 4) || '—',
-    thumbnail: unavailableIds.has(video.id) ? null : video.thumbnailUrl || thumbnailFor(video),
-    summary: summaries[video.id],
-    unavailable: unavailableIds.has(video.id),
-    sourceLabel: labelFor(video.type),
-    sourceDomain: domainFor(video.sourceUrl),
-    channel: video.channel || 'Kanal tidak tersedia',
-    channelUrl: video.channelUrl || video.watchUrl,
-    providerTitle: decodeEntities(video.providerTitle || video.title),
-    providerDescription: decodeEntities(video.providerDescription || ''),
-  })),
+  (rawData.videos as CrawledVideo[]).filter((video) => video.id !== 'videoseries').map((video) => {
+    const watchUrl = httpUrl(video.watchUrl) ?? '/'
+    return {
+      ...video,
+      title: decodeEntities(video.title) || 'Video tanpa judul',
+      year: video.date?.slice(0, 4) || '—',
+      sourceUrl: httpUrl(video.sourceUrl) ?? '/',
+      watchUrl,
+      embedUrl: httpUrl(video.embedUrl) ?? '',
+      channelUrl: httpUrl(video.channelUrl) ?? watchUrl,
+      catalogueUrl: httpUrl(video.catalogueUrl) ?? undefined,
+      thumbnail: unavailableIds.has(video.id) ? null : httpUrl(video.thumbnailUrl) ?? thumbnailFor(video),
+      summary: summaries[video.id],
+      unavailable: unavailableIds.has(video.id),
+      sourceLabel: labelFor(video.type),
+      sourceDomain: domainFor(httpUrl(video.sourceUrl) ?? ''),
+      channel: video.channel || 'Kanal tidak tersedia',
+      providerTitle: decodeEntities(video.providerTitle || video.title),
+      providerDescription: decodeEntities(video.providerDescription || ''),
+    }
+  }),
 )
 
 export const totalPosts = rawData.totalPosts

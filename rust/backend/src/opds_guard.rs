@@ -76,6 +76,11 @@ enum Checked {
 /// accounts exist. Generated once; the cost is one scrypt.
 static DUMMY_HASH: LazyLock<String> =
     LazyLock::new(|| password::generate("not-a-real-opds-account"));
+
+/// A throwaway hash for equal-time password checks of unknown usernames (login and Basic auth).
+pub(crate) fn dummy_hash() -> String {
+    DUMMY_HASH.clone()
+}
 /// scrypt is 32 MiB per attempt: bound how many Basic-auth verifications run at once across the process.
 static SCRYPT: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
 /// One verification at a time per address and per username (striped, so memory is fixed): checking the counters,

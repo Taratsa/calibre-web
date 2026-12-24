@@ -385,12 +385,17 @@ fn cover_image(
     None
 }
 
+/// XMP metadata packets are kilobytes; a 16 MiB cap rejects decompression bombs from uploaded PDFs.
+const MAX_METADATA_STREAM_BYTES: usize = 16 << 20;
+
 fn stream_text(object: &lopdf::Object) -> Option<String> {
     let stream = object.as_stream().ok()?;
     if stream.dict.get(b"Subtype").ok()?.as_name().ok()? != b"XML" {
         return None;
     }
-    let bytes = stream.decompressed_content().ok()?;
+    let bytes = stream
+        .decompressed_content_with_limit(MAX_METADATA_STREAM_BYTES)
+        .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 

@@ -1,7 +1,11 @@
-/* global $, calibre, Readium, screenfull, Pickr */
+/* global $, calibre, screenfull, Pickr */
 
-// EPUB reader built on the Readium ts-toolkit navigator (bundled in js/libs/readium.js, source in /readium-reader).
-// The server (cps/readium.py) provides the manifest, the position list and single files out of the EPUB zip.
+import { EpubNavigator, EpubPreferences } from '@readium/navigator';
+import { HttpFetcher, Link, Locator, Manifest, Publication } from '@readium/shared';
+
+// EPUB reader built on the Readium ts-toolkit navigator, imported from npm and bundled by Astro with this page.
+// Bundling applies the CSP patch in frontend/astro.config.ts (no inline scripts inside chapter blob frames).
+// The Rust backend (`rust/backend/src/readium.rs`) provides the manifest, the position list and single files.
 
 (function () {
     "use strict";
@@ -17,11 +21,6 @@
         } else {
             console.error("Reader page is out of date and could not be refreshed");
         }
-        return;
-    }
-
-    if (typeof Readium === "undefined") {
-        console.error("Readium navigator not loaded");
         return;
     }
 
@@ -98,7 +97,7 @@
 
     function preferences() {
         var colors = themeColors();
-        return new Readium.EpubPreferences({
+        return new EpubPreferences({
             backgroundColor: colors.bg,
             textColor: colors.fg,
             fontSize: appearance.fontSize / 100,
@@ -240,13 +239,13 @@
 
     function go(locatorJson) {
         if (!navigator) return;
-        var locator = Readium.Locator.deserialize(locatorJson);
+        var locator = Locator.deserialize(locatorJson);
         if (locator) navigator.go(locator, false, function () {});
     }
 
     function goToHref(href) {
         if (!navigator) return;
-        var link = new Readium.Link({ href: href });
+        var link = new Link({ href: href });
         navigator.goLink(link, false, function () {});
     }
 
@@ -329,7 +328,7 @@
         var key = locatorKey(locator);
         for (var i = 0; i < bookmarks.length; i++) {
             try {
-                var saved = Readium.Locator.deserialize(JSON.parse(bookmarks[i]));
+                var saved = Locator.deserialize(JSON.parse(bookmarks[i]));
                 if (saved && locatorKey(saved) === key) return i;
             } catch (e) {}
         }
@@ -357,7 +356,7 @@
         $bookmarksList.empty();
         bookmarks.forEach(function (raw, index) {
             var locator;
-            try { locator = Readium.Locator.deserialize(JSON.parse(raw)); } catch (e) { return; }
+            try { locator = Locator.deserialize(JSON.parse(raw)); } catch (e) { return; }
             if (!locator) return;
             var label = locator.title || "";
             if (!label && publication) {
@@ -399,7 +398,7 @@
         var saved = load(POSITION_KEY, "");
         var source = saved || (calibre.bookmark && calibre.bookmark.charAt(0) === "{" ? calibre.bookmark : "");
         if (source) {
-            try { return Readium.Locator.deserialize(JSON.parse(source)); } catch (e) {}
+            try { return Locator.deserialize(JSON.parse(source)); } catch (e) {}
         }
         return undefined;
     }
@@ -553,12 +552,12 @@
     function start() {
         var manifestUrl = new URL(calibre.manifestUrl, window.location.href).href;
         return fetchJson(manifestUrl, 2).then(function (json) {
-            var manifest = Readium.Manifest.deserialize(json);
+            var manifest = Manifest.deserialize(json);
             if (!manifest) throw new Error("manifest not understood");
             manifest.setSelfLink(manifestUrl);
-            publication = new Readium.Publication({
+                publication = new Publication({
                 manifest: manifest,
-                fetcher: new Readium.HttpFetcher(undefined, manifest.baseURL),
+                    fetcher: new HttpFetcher(undefined, manifest.baseURL),
             });
             return publication.positionsFromManifest();
         }).then(function (list) {
@@ -590,7 +589,7 @@
             new MutationObserver(titleFrames).observe(viewerElement, { childList: true, subtree: true });
             titleFrames();
 
-            navigator = new Readium.EpubNavigator(
+                navigator = new EpubNavigator(
                 viewerElement,
                 publication,
                 {

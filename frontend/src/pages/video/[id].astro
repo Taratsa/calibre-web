@@ -42,7 +42,7 @@ const videoJsonLd = {
   description: videoMetaDescription(video),
   thumbnailUrl: video.thumbnail ? [video.thumbnail] : undefined,
   uploadDate,
-  embedUrl: video.embedUrl,
+    embedUrl: video.embedUrl || undefined,
   publisher: video.channel && video.channel !== 'Kanal tidak tersedia'
     ? { '@type': 'Organization', name: video.channel, url: video.channelUrl }
     : undefined,
@@ -85,7 +85,7 @@ const videoJsonLd = {
           allowfullscreen
         />
       )}
-      {video.type === 'video' && <video controls preload="metadata" src={video.embedUrl} />}
+      {video.type === 'video' && video.embedUrl && <video controls preload="metadata" src={video.embedUrl} />}
       {video.type === 'archive' && (
         <iframe
           src={`https://archive.org/embed/${encodeURIComponent(video.id)}`}

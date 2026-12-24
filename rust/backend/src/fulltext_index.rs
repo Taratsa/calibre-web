@@ -103,9 +103,18 @@ impl Progress {
 
 fn json(value: serde_json::Value, status: StatusCode) -> Response {
     let mut response = (status, value.to_string()).into_response();
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    headers.insert(
+        axum::http::HeaderName::from_static("cloudflare-cdn-cache-control"),
+        axum::http::HeaderValue::from_static("no-store"),
     );
     response
 }

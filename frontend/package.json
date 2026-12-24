@@ -12,9 +12,9 @@
     "analyze": "ANALYZE=1 astro build",
     "preview": "astro preview",
     "profile:server": "mkdir -p profiles && HOST=${HOST:-127.0.0.1} PORT=${PORT:-4321} NODE_ENV=production bun --cpu-prof --cpu-prof-md --cpu-prof-dir=profiles scripts/profile-server.mjs",
-    "lint": "cd .. && oxlint frontend/src frontend/scripts frontend/astro.config.ts readium-reader/src readium-reader/vite.config.mjs --ignore-pattern 'frontend/src/data/**'",
-    "format": "cd .. && oxfmt -c frontend/.oxfmtrc.json frontend/src frontend/scripts frontend/astro.config.ts readium-reader/src readium-reader/vite.config.mjs",
-    "format:check": "cd .. && oxfmt --check -c frontend/.oxfmtrc.json frontend/src frontend/scripts frontend/astro.config.ts readium-reader/src readium-reader/vite.config.mjs",
+    "lint": "cd .. && oxlint frontend/src frontend/scripts frontend/astro.config.ts --ignore-pattern 'frontend/src/data/**'",
+    "format": "cd .. && oxfmt -c frontend/.oxfmtrc.json frontend/src frontend/scripts frontend/astro.config.ts",
+    "format:check": "cd .. && oxfmt --check -c frontend/.oxfmtrc.json frontend/src frontend/scripts frontend/astro.config.ts",
     "crawl:videos": "bun scripts/crawl-videos.ts",
     "import:videos-mei98": "bun scripts/import-mei98-videos.ts",
     "import:films-masasilam": "bun scripts/import-masasilam-films.ts",
@@ -29,6 +29,8 @@
   },
   "dependencies": {
     "@astrojs/image-napi": "0.1.0",
+    "@readium/navigator": "2.19.0",
+    "@readium/shared": "2.11.0",
     "@astrojs/node": "^11.2.0",
     "@fontsource/noto-sans": "^5.3.1",
     "@napi-rs/image": "1.16.1",
@@ -52,6 +54,9 @@
     "typescript": "^6.0.3"
   },
   "overrides": {
-    "@astrojs/compiler-rs": "0.6.0"
+    "@astrojs/compiler-rs": "0.6.0",
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2"
   }
 }

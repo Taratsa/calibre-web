@@ -82,7 +82,11 @@ case "${1:-}" in
         ;;
     status)
         if pid="$(supervisor_pid)"; then echo "running (supervisor pid $pid)"; else echo "stopped"; fi
-        curl -s --max-time 3 "http://$REBUILD_BIND/status" | head -c 600; echo
+        if [ -n "${REBUILD_TOKEN:-}" ]; then
+            curl -s --max-time 3 -H "X-Frontend-Token: $REBUILD_TOKEN" "http://$REBUILD_BIND/status" | head -c 600; echo
+        else
+            curl -s --max-time 3 "http://$REBUILD_BIND/status" | head -c 600; echo
+        fi
         ;;
     logs)
         exec tail -n 40 -F "$LOG"

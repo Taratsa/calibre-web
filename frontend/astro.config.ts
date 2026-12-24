@@ -8,6 +8,20 @@ import { visualizer } from 'rollup-plugin-visualizer';
 // `ANALYZE=1 bun run build` writes Rollup bundle reports; normal builds are unchanged.
 const analyze = process.env.ANALYZE === '1';
 
+// Readium injects its own frame scripts as `blob:` script sources (Injector.scriptify sets `src`), so the frame CSP
+// does not need `'unsafe-inline'` for scripts. Remove it so a missed book script is still blocked inside the blob
+// iframe; the Rust sanitizer (readium.rs) strips active content before the bundle renders a member.
+const noInlineScriptCsp = {
+  name: 'no-inline-script-csp',
+  enforce: 'pre',
+  transform(code: string, id: string) {
+    if (!id.includes('/@readium/navigator/') || !id.includes('FrameBlobBuilder')) return null;
+    const patched = code.replace(/`script-src ([^`]+) blob: 'unsafe-inline'`/g, (_, sources) => `\`script-src ${sources} blob:\``);
+    if (patched === code) throw new Error(`FrameBlobBuilder CSP pattern not found in ${id}`);
+    return { code: patched, map: null };
+  },
+};
+
 export default defineConfig({
   site: 'https://pustaka.taratsa.id',
   output: 'server',
@@ -20,6 +34,7 @@ export default defineConfig({
   },
   vite: {
     plugins: [
+      noInlineScriptCsp,
       tailwindcss(),
       ...(analyze
         ? [
