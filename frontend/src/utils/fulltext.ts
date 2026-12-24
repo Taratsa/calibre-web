@@ -21,7 +21,7 @@ const QUORUM = 0.6;
 // the old Manticore), and the long-query quorum already tolerates a missing word.
 const MAX_FUZZY_WORDS = 6;
 // Index order of the `fmt` attribute (rust/backend/src/fulltext.rs: FORMATS).
-const FORMATS = ['epub', 'pdf'] as const;
+const FORMATS = ['epub', 'pdf', 'desc'] as const;
 
 export type TextFormat = (typeof FORMATS)[number];
 

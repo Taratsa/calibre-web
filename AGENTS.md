@@ -306,8 +306,14 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   keep `calibre-web_manticore_data` until rollback unnecessary.
 - `rust/backend/src/fulltext.rs`: `text_chunks(body, book, fmt, seq, last)`, ~900 characters split at paragraphs
   via shared `rust/text_html`; id `book*1_000_000 + format*500_000 + seq` (EPUB=0, PDF=1), `last` highest format
-  `seq`. `src/luxir.rs`: reqwest connect/query/write 2/8/120 s, bulk 1000, match-index `book`/`fmt`, list old ids
-  then delete with replacements in same update (`commit_within_ms`). `tests/data/fulltext.json`, `tests/luxir_live.rs`.
+  `seq`. `DESC` pseudo-format (fmt=2) indexes the Calibre `comments` description: HTML→plain via `description::to_plain`,
+  chunks by lines (`chunk_plain_text`), id `10_000_000_000_000 + book*500_000 + seq` (own id space, never inside a
+  reader book's EPUB/PDF range). Description hits link to the book page ("Deskripsi buku"), not a reader; MCP
+  `search_book_text` returns `format: "description"` and `reader_url` = book URL. `src/luxir.rs`: reqwest
+  connect/query/write 2/8/120 s, bulk 1000, match-index `book`/`fmt`, list old ids then delete with replacements in
+  same update (`commit_within_ms`). `tests/data/fulltext.json`, `tests/luxir_live.rs`. Rebuild includes description
+  rows and removes stale `DESC` chunks; editor/agent-change/upload save hooks refresh `DESC`; CLI
+  `taratsa_backend fulltext-descriptions` indexes descriptions only.
 - OCR cache authoritative. `ocr_extract.rs` spawns `Luxir::replace_format` after caching, never fails OCR;
   `delete_book`/`delete_format` on removal. `POST /internal/fulltext/{replace,delete-book,delete-format}` loopback
   ONLY (else 403; 127.0.0.1:8084, `RUST_BACKEND_URL`); writer reads cache. Failed pushes logged, rebuild to heal.

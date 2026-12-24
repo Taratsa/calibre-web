@@ -258,6 +258,27 @@ async fn main() {
         }
         return;
     }
+    // `taratsa_backend fulltext-descriptions`: index only the Calibre book descriptions/comments into Luxir's
+    // `text_chunks` (the `DESC` pseudo-format), leaving existing OCR/EPUB and video chunks untouched.
+    if subcommand.as_deref() == Some("fulltext-descriptions") {
+        let app_db =
+            PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
+        let settings = match taratsa_backend::settings::load(&app_db) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("cannot read settings from {}: {error}", app_db.display());
+                std::process::exit(1);
+            }
+        };
+        match taratsa_backend::fulltext_index::reindex_descriptions(&settings.metadata_db()).await {
+            Ok(indexed) => println!("Indexed {indexed} book descriptions"),
+            Err(error) => {
+                eprintln!("fulltext-descriptions failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // `taratsa_backend gallery-scan [book id] [page limit]`: the admin "Scan PDFs for photographs" job from the shell.
     // The first full pass renders every PDF page and runs the detector on it, which takes days on a CPU, so it can be
     // stopped and rerun: a book resumes at the next page it has not finished.

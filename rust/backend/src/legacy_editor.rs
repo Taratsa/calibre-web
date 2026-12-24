@@ -609,6 +609,7 @@ async fn update(
         state.app_db.clone(),
         editor.user_locale.clone(),
     );
+    let metadata_db = settings.metadata_db();
     let cache = state.cache_directory.clone();
     let saved = tokio::task::spawn_blocking(move || -> Result<(), bookedit::SaveError> {
         let mut conn = authors::open_library(
@@ -631,6 +632,7 @@ async fn update(
     .await;
     match saved {
         Ok(Ok(())) => {
+            crate::fulltext_index::description_changed(&metadata_db, id);
             let (app_db, user, ip) = (
                 state.app_db.clone(),
                 editor.access.id,

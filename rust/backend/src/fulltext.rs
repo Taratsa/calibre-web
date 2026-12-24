@@ -10,27 +10,41 @@
 
 pub const TABLE: &str = "text_chunks";
 pub const CHUNK_CHARS: usize = 900;
-/// The `fmt` attribute: which reader page a chunk belongs to (`/read/<id>/ocr/<format>/`).
-pub const FORMATS: [&str; 2] = ["EPUB", "PDF"];
-/// A chunk id is `book_id * BOOK_STRIDE + format_index * FORMAT_STRIDE + sequence`, so the chunks of one format (or of
-/// the whole book) are a contiguous id range that is deleted without a scan, and no id collides with another book's.
-/// 500,000 chunks is about 450 MB of text in one file, far beyond any book here.
+/// The `fmt` attribute: reader formats (`/read/<id>/ocr/<format>/`), plus `DESC` for the book's description/comments
+/// (not a reader page; hits link to the book page instead).
+pub const FORMATS: [&str; 3] = ["EPUB", "PDF", "DESC"];
+/// The description format is not a file/format of a book; it has its own id space above the reader-format ranges.
+pub const DESCRIPTION_FORMAT: &str = "DESC";
+const DESCRIPTION_FORMAT_INDEX: usize = 2;
+/// A chunk id is `book_id * BOOK_STRIDE + format_index * FORMAT_STRIDE + sequence` for EPUB/PDF (the chunks of one
+/// book occupy one contiguous range, legacy compatibility), and `DESCRIPTION_BASE + book_id * FORMAT_STRIDE + sequence`
+/// for [`DESCRIPTION_FORMAT`]. 500,000 chunks is about 450 MB of text in one file, far beyond any book here.
 pub const BOOK_STRIDE: i64 = 1_000_000;
 pub const FORMAT_STRIDE: i64 = 500_000;
+/// Above every realistic `book_id * BOOK_STRIDE` (allows 20 million books before overlap).
+const DESCRIPTION_BASE: i64 = 10_000_000_000_000;
 
 /// Whether the index knows this format (case-insensitive).
 pub fn formats_known(name: &str) -> bool {
     format_index(name).is_some()
 }
 
-/// `0` for EPUB, `1` for PDF (case-insensitive).
+/// `0` for EPUB, `1` for PDF, `2` for DESC (case-insensitive).
 pub fn format_index(book_format: &str) -> Option<usize> {
     let wanted = book_format.to_uppercase();
     FORMATS.iter().position(|name| *name == wanted)
 }
 
+/// Whether this pseudo-format holds the book description/comments.
+pub fn is_description_format(book_format: &str) -> bool {
+    format_index(book_format) == Some(DESCRIPTION_FORMAT_INDEX)
+}
+
 pub fn chunk_id(book_id: i64, book_format: &str, sequence: i64) -> Option<i64> {
     let index = format_index(book_format)?;
+    if index == DESCRIPTION_FORMAT_INDEX {
+        return Some(DESCRIPTION_BASE + book_id * FORMAT_STRIDE + sequence);
+    }
     Some(book_id * BOOK_STRIDE + index as i64 * FORMAT_STRIDE + sequence)
 }
 
@@ -48,10 +62,23 @@ pub fn id_range(book_id: i64, book_format: Option<&str>) -> Option<(i64, i64)> {
 /// Chunks of at least `size` characters (the last may be shorter), cut between reader blocks.
 /// `size` counts characters, as Python's `len(block)` does.
 pub fn chunk_text(markup: &str, size: usize) -> Vec<String> {
+    pack_blocks(text_html::html_to_blocks(markup), size)
+}
+
+/// Chunk plain text (the normalized book description): one block per line, then the same packing/900-character rule.
+pub fn chunk_plain_text(text: &str, size: usize) -> Vec<String> {
+    let blocks = text
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty());
+    pack_blocks(blocks, size)
+}
+
+fn pack_blocks<I: IntoIterator<Item = String>>(blocks: I, size: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut buffer: Vec<String> = Vec::new();
     let mut length = 0usize;
-    for block in text_html::html_to_blocks(markup) {
+    for block in blocks {
         length += block.chars().count();
         buffer.push(block);
         if length >= size {
@@ -64,6 +91,15 @@ pub fn chunk_text(markup: &str, size: usize) -> Vec<String> {
         out.push(buffer.join(" "));
     }
     out
+}
+
+/// Chunk a book's searchable text according to its format: descriptions are plain text already.
+pub fn chunks_for_format(book_format: &str, text: &str) -> Vec<String> {
+    if is_description_format(book_format) {
+        chunk_plain_text(text, CHUNK_CHARS)
+    } else {
+        chunk_text(text, CHUNK_CHARS)
+    }
 }
 
 /// The independent video index: do not reuse `text_chunks` or its book-only id and count assumptions.
@@ -217,5 +253,26 @@ mod tests {
         assert_eq!(format_index("MOBI"), None);
         assert_eq!(chunk_id(1, "MOBI", 0), None);
         assert_eq!(id_range(1, Some("MOBI")), None);
+    }
+
+    #[test]
+    fn descriptions_have_their_own_id_space_and_plain_chunks() {
+        assert_eq!(format_index("desc"), Some(2));
+        assert!(is_description_format("DESC"));
+        let low = chunk_id(1, "DESC", 0).unwrap();
+        assert_eq!(
+            id_range(1, Some("DESC")),
+            Some((low, low + FORMAT_STRIDE - 1))
+        );
+        assert_eq!(chunk_id(1, "DESC", 3), Some(low + 3));
+        // Never inside any reader book's contiguous EPUB/PDF range.
+        assert!(low > chunk_id(1_000_000, "PDF", 0).unwrap());
+        assert_eq!(
+            chunk_plain_text("alpha\nbeta\n\ngamma", 5),
+            vec!["alpha".to_owned(), "beta gamma".to_owned()]
+        );
+        assert!(chunk_plain_text("", CHUNK_CHARS).is_empty());
+        assert_eq!(chunks_for_format("DESC", "satu dua"), vec!["satu dua"]);
+        assert_eq!(chunks_for_format("EPUB", "<p>satu</p>"), vec!["satu"]);
     }
 }

@@ -537,7 +537,7 @@ impl Luxir {
     ) -> Result<usize, LuxirError> {
         let index = fulltext::format_index(book_format)
             .ok_or_else(|| LuxirError(format!("unknown format {book_format}")))?;
-        let chunks = fulltext::chunk_text(markup, fulltext::CHUNK_CHARS);
+        let chunks = fulltext::chunks_for_format(book_format, markup);
         let last = chunks.len().saturating_sub(1);
         let docs: Vec<Value> = chunks
             .iter()
@@ -581,6 +581,25 @@ impl Luxir {
             .search(
                 TABLE,
                 &json!({"query": {"all": true}, "limit": 0,
+                    "ops": {"books": {"field_facet": {"field": "book", "limit": -1}}}}),
+            )
+            .await;
+        facet_values(answer.as_ref().ok(), "books")
+    }
+
+    /// Every book id that has chunks of one format (empty when the collection does not exist yet).
+    pub async fn indexed_books_for_format(&self, book_format: &str) -> HashSet<i64> {
+        let Some(index) = fulltext::format_index(book_format) else {
+            return HashSet::new();
+        };
+        if self.ensure_table().await.is_err() {
+            return HashSet::new();
+        }
+        let answer = self
+            .search(
+                TABLE,
+                &json!({"query": {"match": {"field": "fmt", "val": index.to_string()}},
+                    "limit": 0,
                     "ops": {"books": {"field_facet": {"field": "book", "limit": -1}}}}),
             )
             .await;

@@ -545,6 +545,7 @@ pub fn approve(
                  ON CONFLICT(id) DO UPDATE SET scan_pending = 1",
                 [],
             );
+            crate::fulltext_index::description_changed(&settings.metadata_db(), book_id);
             let details = format!("Approved agent change #{id}: {}", fields.join(", "));
             authdb::audit_resource(
                 app_db,

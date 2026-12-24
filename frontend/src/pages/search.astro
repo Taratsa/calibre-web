@@ -613,11 +613,17 @@ const nothingFound =
                       <span aria-hidden="true">·</span>
                     </>
                   )}
-                  <span>{where(hit.progress)}</span>
-                  <span aria-hidden="true">·</span>
-                  <a href={`/read/${book.id}/ocr/${hit.format}/`}>
-                    Baca teks ({hit.format.toUpperCase()})
-                  </a>
+                  {hit.format === 'desc' ? (
+                    <a href={`${bookPath(book)}/`}>Deskripsi buku</a>
+                  ) : (
+                    <>
+                      <span>{where(hit.progress)}</span>
+                      <span aria-hidden="true">·</span>
+                      <a href={`/read/${book.id}/ocr/${hit.format}/`}>
+                        Baca teks ({hit.format.toUpperCase()})
+                      </a>
+                    </>
+                  )}
                 </p>
               </div>
             </li>

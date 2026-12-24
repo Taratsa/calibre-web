@@ -319,6 +319,7 @@ pub(crate) fn create_book(
         &final_file,
     );
     mark_duplicates_pending(app_db);
+    crate::fulltext_index::description_changed(&settings.metadata_db(), book_id);
     let _ = std::fs::remove_file(temporary);
     Ok(Created {
         book_id,

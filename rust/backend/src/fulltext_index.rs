@@ -26,6 +26,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::stream::{self, StreamExt};
+use rusqlite::OptionalExtension;
 
 use crate::AppState;
 use crate::admin::require_admin;
@@ -127,6 +128,8 @@ struct Row {
     format: String,
     name: String,
     title: String,
+    /// Plain description text, set for the `DESC` pseudo-format rows only.
+    description: Option<String>,
 }
 
 fn rows(metadata_db: &Path) -> rusqlite::Result<Vec<Row>> {
@@ -147,9 +150,79 @@ fn rows(metadata_db: &Path) -> rusqlite::Result<Vec<Row>> {
             format: row.get(2)?,
             name: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
             title: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            description: None,
         })
     })?;
     rows.collect()
+}
+
+/// One `DESC` row for every book whose Calibre `comments` (description) has searchable plain text.
+fn description_rows(metadata_db: &Path) -> rusqlite::Result<Vec<Row>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        metadata_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut statement = conn.prepare(
+        "SELECT b.id, COALESCE(b.title, ''), c.text
+         FROM comments c JOIN books b ON b.id = c.book
+         WHERE c.text IS NOT NULL AND trim(c.text) <> ''
+         ORDER BY b.id",
+    )?;
+    let mut out = Vec::new();
+    let pairs = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for pair in pairs {
+        let (book, title, raw) = pair?;
+        let plain = crate::description::to_plain(&raw);
+        if !plain.trim().is_empty() {
+            out.push(Row {
+                book,
+                path: String::new(),
+                format: crate::fulltext::DESCRIPTION_FORMAT.to_owned(),
+                name: String::new(),
+                title,
+                description: Some(plain),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The plain description of one book (normalized, empty strings dropped), or `None` when it has none.
+fn description_text(metadata_db: &Path, book_id: i64) -> Result<Option<String>, String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        metadata_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|error| error.to_string())?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT text FROM comments WHERE book = ?1",
+            [book_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten();
+    Ok(raw
+        .map(|text| crate::description::to_plain(&text))
+        .filter(|text| !text.trim().is_empty()))
+}
+
+/// The searchable text of one rebuild row: cached OCR/EPUB markup, or the description for `DESC`.
+fn row_text(cache_directory: &Path, library: &Path, row: &Row) -> Option<String> {
+    if crate::fulltext::is_description_format(&row.format) {
+        return row
+            .description
+            .clone()
+            .filter(|text| !text.trim().is_empty());
+    }
+    cached_text(cache_directory, library, row)
 }
 
 /// The cached, ready text of one format, or `None` (no cache entry, a gone file, a body this build cannot read).
@@ -311,7 +384,12 @@ async fn rebuild(
         }
     };
     let metadata_db = settings.metadata_db();
-    let rows = tokio::task::spawn_blocking(move || rows(&metadata_db)).await;
+    let rows = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Row>> {
+        let mut rows = rows(&metadata_db)?;
+        rows.extend(description_rows(&metadata_db)?);
+        Ok(rows)
+    })
+    .await;
     let rows = match rows {
         Ok(Ok(rows)) => rows,
         Ok(Err(error)) => {
@@ -363,7 +441,7 @@ async fn index_rows(
             progress.set_message(format!("Indexing {}: {}", row.format, row.title));
             let text = tokio::task::spawn_blocking({
                 let row = row.clone();
-                move || cached_text(&cache, &library, &row)
+                move || row_text(&cache, &library, &row)
             })
             .await
             .ok()
@@ -411,6 +489,29 @@ async fn index_rows(
     for book in stale {
         if luxir.delete_book(book).await.is_ok() {
             progress.removed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    // A description that was removed or emptied leaves the book in the library; drop its stale DESC chunks too.
+    let with_desc: std::collections::HashSet<i64> = rows
+        .iter()
+        .filter(|row| crate::fulltext::is_description_format(&row.format))
+        .map(|row| row.book)
+        .collect();
+    let mut stale_desc: Vec<i64> = luxir
+        .indexed_books_for_format(crate::fulltext::DESCRIPTION_FORMAT)
+        .await
+        .difference(&with_desc)
+        .copied()
+        .collect();
+    stale_desc.sort_unstable();
+    for book in stale_desc {
+        if let Err(error) = luxir
+            .delete_format(book, crate::fulltext::DESCRIPTION_FORMAT)
+            .await
+        {
+            tracing::warn!(
+                "full-text rebuild: could not remove description of book {book}: {error}"
+            );
         }
     }
     let message = format!(
@@ -472,10 +573,14 @@ pub async fn reindex(
         return Err("Luxir is not configured (LUXIR_URL)".to_owned());
     };
     let metadata_db = metadata_db.to_path_buf();
-    let rows = tokio::task::spawn_blocking(move || rows(&metadata_db))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+    let rows = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Row>> {
+        let mut rows = rows(&metadata_db)?;
+        rows.extend(description_rows(&metadata_db)?);
+        Ok(rows)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
     let progress = fresh_progress();
     index_rows(
         luxir.clone(),
@@ -522,6 +627,103 @@ fn luxir_or_503() -> Result<Arc<Luxir>, Box<Response>> {
     })
 }
 
+/// Replace/remove the description chunks of one book in Luxir from the current `comments` row.
+pub async fn refresh_description(
+    luxir: &Luxir,
+    metadata_db: &Path,
+    book_id: i64,
+) -> Result<usize, String> {
+    let metadata_db = metadata_db.to_path_buf();
+    let text = tokio::task::spawn_blocking(move || description_text(&metadata_db, book_id))
+        .await
+        .map_err(|error| error.to_string())??;
+    match text {
+        Some(text) => luxir
+            .replace_format(book_id, crate::fulltext::DESCRIPTION_FORMAT, &text)
+            .await
+            .map_err(|error| error.to_string()),
+        None => {
+            luxir
+                .delete_format(book_id, crate::fulltext::DESCRIPTION_FORMAT)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(0)
+        }
+    }
+}
+
+/// Refresh one book's description chunks in the background after a metadata save; failures are logged, never fail the
+/// save (like the OCR extraction's full-text push).
+pub fn description_changed(metadata_db: &Path, book_id: i64) {
+    let Some(luxir) = Luxir::from_env() else {
+        return;
+    };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let metadata_db = metadata_db.to_path_buf();
+    handle.spawn(async move {
+        if let Err(error) = refresh_description(&luxir, &metadata_db, book_id).await {
+            tracing::warn!("Full-text description index of book {book_id} failed: {error}");
+        }
+    });
+}
+
+/// Index only book descriptions (`taratsa_backend fulltext-descriptions`), without rewriting OCR/EPUB chunks.
+pub async fn reindex_descriptions(metadata_db: &Path) -> Result<usize, String> {
+    let Some(luxir) = Luxir::from_env() else {
+        return Err("Luxir is not configured (LUXIR_URL)".to_owned());
+    };
+    let metadata_db = metadata_db.to_path_buf();
+    let rows = tokio::task::spawn_blocking(move || description_rows(&metadata_db))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    luxir
+        .ensure_table()
+        .await
+        .map_err(|error| error.to_string())?;
+    let with_desc: std::collections::HashSet<i64> = rows.iter().map(|row| row.book).collect();
+    let docs: Vec<(i64, String)> = rows
+        .into_iter()
+        .filter_map(|row| row.description.map(|text| (row.book, text)))
+        .collect();
+    let writes: Vec<Result<(), String>> = stream::iter(docs.into_iter().map(|(book, text)| {
+        let luxir = luxir.clone();
+        async move {
+            luxir
+                .replace_format(book, crate::fulltext::DESCRIPTION_FORMAT, &text)
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("book {book}: {error}"))
+        }
+    }))
+    .buffer_unordered(WRITERS)
+    .collect()
+    .await;
+    let mut indexed = 0usize;
+    for result in writes {
+        result?;
+        indexed += 1;
+    }
+    let mut stale: Vec<i64> = luxir
+        .indexed_books_for_format(crate::fulltext::DESCRIPTION_FORMAT)
+        .await
+        .difference(&with_desc)
+        .copied()
+        .collect();
+    stale.sort_unstable();
+    for book in stale {
+        if let Err(error) = luxir
+            .delete_format(book, crate::fulltext::DESCRIPTION_FORMAT)
+            .await
+        {
+            tracing::warn!("description index: could not remove book {book}: {error}");
+        }
+    }
+    Ok(indexed)
+}
+
 async fn internal_replace(
     State(state): State<Arc<AppState>>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
@@ -555,12 +757,20 @@ async fn internal_replace(
         Ok(luxir) => luxir,
         Err(response) => return *response,
     };
+    if crate::fulltext::is_description_format(&target.format) {
+        let metadata_db = settings.metadata_db();
+        return match refresh_description(&luxir, &metadata_db, target.book).await {
+            Ok(chunks) => json(serde_json::json!({"chunks": chunks}), StatusCode::OK),
+            Err(error) => json(serde_json::json!({"error": error}), StatusCode::BAD_GATEWAY),
+        };
+    }
     let row = Row {
         book: target.book,
         path: String::new(),
         format: target.format.to_uppercase(),
         name: String::new(),
         title: String::new(),
+        description: None,
     };
     let metadata_db = settings.metadata_db();
     let book = target.book;
@@ -687,7 +897,7 @@ async fn internal_delete_format(
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, loopback, rows};
+    use super::{Row, description_rows, description_text, loopback, rows};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     /// The rebuild's row query: PDF/EPUB only, one row per format, ordered, the format upper-cased.
@@ -720,6 +930,45 @@ mod tests {
             ],
             "MOBI is not indexed, EPUB sorts before PDF, ids ascend"
         );
+    }
+
+    #[test]
+    fn descriptions_become_plain_desc_rows_and_empty_ones_are_skipped() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("metadata.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT);
+             CREATE TABLE comments (book INTEGER PRIMARY KEY, text TEXT);
+             INSERT INTO books VALUES (1, 'Satu'), (2, 'Dua'), (3, 'Tiga'), (4, 'Empat');
+             INSERT INTO comments VALUES (1, '<p>Deskripsi <b>satu</b></p>'), (2, '   '), (3, 'Polos');",
+        )
+        .unwrap();
+        drop(db);
+        let found = description_rows(&path).expect("description rows");
+        let got: Vec<(i64, String, String)> = found
+            .iter()
+            .map(|row| {
+                (
+                    row.book,
+                    row.format.clone(),
+                    row.description.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, "DESC".to_owned(), "Deskripsi satu".to_owned()),
+                (3, "DESC".to_owned(), "Polos".to_owned()),
+            ]
+        );
+        assert_eq!(
+            description_text(&path, 1).unwrap().as_deref(),
+            Some("Deskripsi satu")
+        );
+        assert_eq!(description_text(&path, 2).unwrap(), None);
+        assert_eq!(description_text(&path, 4).unwrap(), None);
     }
 
     #[test]

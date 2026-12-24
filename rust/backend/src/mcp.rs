@@ -454,7 +454,7 @@ fn tools() -> Value {
         {
             "name": "search_book_text",
             "title": "Search inside book text",
-            "description": "Search OCR/EPUB text for the best passage per book. All words and \"phrases\" must be in one passage; -word and -\"phrase\" exclude. Short queries retry once with one-character typo tolerance when exact words find nothing. Read-only; results respect the public library filters.",
+            "description": "Search OCR/EPUB text and book descriptions for the best passage per book. All words and \"phrases\" must be in one passage; -word and -\"phrase\" exclude. Short queries retry once with one-character typo tolerance when exact words find nothing. Read-only; results respect the public library filters.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
@@ -1368,17 +1368,29 @@ async fn fulltext_result(
         .iter()
         .filter_map(|hit| {
             let book = books.get(&hit.book)?;
-            let format = crate::fulltext::FORMATS
-                .get(hit.fmt.max(0) as usize)
-                .copied()
-                .unwrap_or("PDF")
-                .to_ascii_lowercase();
+            let index = hit.fmt.max(0) as usize;
+            let is_description = index == 2;
+            let format = if is_description {
+                "description".to_owned()
+            } else {
+                crate::fulltext::FORMATS
+                    .get(index)
+                    .copied()
+                    .unwrap_or("PDF")
+                    .to_ascii_lowercase()
+            };
             let progress = if hit.last > 0 {
                 (100.0 * hit.seq as f64 / hit.last as f64)
                     .round()
                     .clamp(0.0, 100.0) as i64
             } else {
                 0
+            };
+            let book_url = book_url(state, &context.origin, hit.book);
+            let reader_url = if is_description {
+                book_url.clone()
+            } else {
+                format!("{}/read/{}/ocr/{}/", context.origin, hit.book, format)
             };
             Some(json!({
                 "book_id": hit.book,
@@ -1387,11 +1399,8 @@ async fn fulltext_result(
                 "format": format,
                 "snippet": highlight_snippet(&hit.body, &terms),
                 "progress": progress,
-                "url": book_url(state, &context.origin, hit.book),
-                "reader_url": format!(
-                    "{}/read/{}/ocr/{}/",
-                    context.origin, hit.book, format
-                ),
+                "url": book_url,
+                "reader_url": reader_url,
             }))
         })
         .collect();
