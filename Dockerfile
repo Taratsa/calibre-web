@@ -8,7 +8,7 @@ ARG MODELS_PYTHON_VERSION=3.12
 FROM ghcr.io/linuxserver/unrar:latest AS unrar
 # Trixie, not bookworm: the forge binary needs glibc 2.38 (bookworm has 2.36) and the runtime stage is trixie anyway, so the
 # backend now links the same libc and ImageMagick it runs against.
-FROM rust:1.100.1-trixie AS builder
+FROM rust:1.101.0-trixie AS builder
 
 ARG BUILD_DATE
 ARG VERSION
@@ -43,8 +43,10 @@ RUN find /app/calibre-web/rust -type f -exec touch {} +
 ENV CARGO_INCREMENTAL=1
 # Forge (https://github.com/0xtlt/forge, Apache-2.0/MIT): a Rust codegen backend plus a `forge` CLI that wraps Cargo, with a
 # content-addressed store of compiled crates. The installer checks the release's SHA-256 and `forge setup` its signature.
-# Pinned to the release below; Rust 1.100.1 is one of the backends it ships, matching rust-toolchain.toml. Anything forge
-# cannot compile falls back to LLVM crate by crate, with a `forge: warning:` line.
+# Pinned to the release below. Forge v0.2.3 ships prebuilt plugins only for Rust 1.100.1, 1.99.1 and nightly-2026-11-13,
+# so Rust 1.101.0 has no matching plugin yet and falls back to LLVM crate by crate, with a `forge: warning:` line.
+# `forge +1.101.0` selects the project toolchain explicitly; without it Forge would pick the installed 1.100.1 plugin.
+# Drop the `+1.101.0` once a Forge release ships a 1.101.0 plugin and bump `FORGE_VERSION` with `rust-toolchain.toml`.
 ARG FORGE_VERSION=v0.2.3
 RUN curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version "${FORGE_VERSION}" && \
     ln -s /root/.forge/bin/forge /usr/local/bin/forge && forge --version
@@ -54,7 +56,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/root/.forge/store,sharing=locked \
     --mount=type=cache,target=/app/calibre-web/rust/backend/target \
-    forge build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml && \
+    forge +1.101.0 build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml && \
     cp /app/calibre-web/rust/backend/target/release/taratsa_backend /usr/local/bin/ && \
     cp /app/calibre-web/rust/backend/target/release/ner_server /usr/local/bin/
 

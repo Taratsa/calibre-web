@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fast edit-and-test loop for the Rust backend: runs `forge` (https://github.com/0xtlt/forge) inside a Debian 13
-# container, because Forge needs glibc >= 2.38 and this host has 2.36. DEV ONLY: the production image is built by
-# the Dockerfile with plain rustc + LLVM, and `--release`, clippy and the image checks stay on cargo.
+# container, because Forge needs glibc >= 2.38 and this host has 2.36. DEV ONLY: `--release`, clippy and the image
+# checks stay on the Dockerfile/cargo build.
 #
 #   scripts/fast-rust.sh check                       # cargo check, Forge backend
 #   scripts/fast-rust.sh test --test gallery_seo     # build + run (`forge test --fast`: one process per test, parallel)
@@ -20,6 +20,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE="${PUSTAKA_FORGE_DIR:-$HOME/.cache/pustaka-forge}"
 IMAGE="${PUSTAKA_FORGE_IMAGE:-pustaka-forge:trixie}"
 CRATE="$REPO/rust/backend"
+TOOLCHAIN="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$REPO/rust-toolchain.toml" 2>/dev/null | head -n1 || true)"
 
 setup() {
   mkdir -p "$STATE/home" "$STATE/target"
@@ -38,13 +39,21 @@ EOF
 }
 
 # The container runs as the caller (a plugin directory owned by another user is refused) with the host's rustup
-# toolchain mounted in, so Forge compiles with the same pinned 1.100.1 as rust-toolchain.toml.
+# toolchain mounted in. Forge 0.2.3 has no 1.101.0 plugin, so `forge +<channel>` selects the pinned toolchain explicitly
+# (LLVM fallback) instead of Forge's recorded 1.100.1 plugin.
 run() {
   docker run --rm -t -u "$(id -u):$(id -g)" \
     -e HOME="$HOME" -e FORGE_HOME="$STATE/home" -e CARGO_TARGET_DIR="$STATE/target" \
     -e PATH="$HOME/.cargo/bin:$STATE/home/bin:/usr/local/bin:/usr/bin:/bin" \
     -v "$HOME/.cargo:$HOME/.cargo" -v "$HOME/.rustup:$HOME/.rustup" -v "$STATE:$STATE" \
     -v "$REPO:$REPO" -w "$CRATE" "$IMAGE" "$@"
+}
+
+forge_cmd() {
+  case "${1:-}" in
+    +*) run forge "$@" ;;
+    *) if [ -n "$TOOLCHAIN" ]; then run forge "+$TOOLCHAIN" "$@"; else run forge "$@"; fi ;;
+  esac
 }
 
 case "${1:-}" in
@@ -70,8 +79,8 @@ case "${1:-}" in
     done
     [ "$fast" = 1 ] && args=(--fast "${args[@]}")
     [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }
-    run forge test "${args[@]}" ;;
+    forge_cmd test "${args[@]}" ;;
   "") sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
   *) [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }
-     run forge "$@" ;;
+     forge_cmd "$@" ;;
 esac
