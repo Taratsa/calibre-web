@@ -14,7 +14,7 @@ use crate::settings::Settings;
 use anyhow::{Context, Result, anyhow, bail};
 use image::RgbImage;
 use rusqlite::{OptionalExtension, params};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -80,6 +80,9 @@ struct Run<'a, P: Fn(f64, String), C: Fn() -> bool> {
     pages: usize,
     photos: usize,
     skipped: usize,
+    /// Files that still need work when the scan began; progress is over these, not every file in the library.
+    pending_total: usize,
+    pending_done: usize,
     /// Wall time spent on the pages of this run (rendering and detecting overlap, the database is not counted), the
     /// base of the speed shown.
     busy: std::time::Duration,
@@ -136,6 +139,11 @@ pub fn scan(
     {
         bail!("book {id} has no PDF or EPUB");
     }
+    let pending = if limit == 0 {
+        pending_files(app, &books)
+    } else {
+        HashSet::new()
+    };
     let mut run = Run {
         app,
         limit,
@@ -149,6 +157,8 @@ pub fn scan(
         busy: std::time::Duration::ZERO,
         loop_started: None,
         file: FileCost::default(),
+        pending_total: pending.len(),
+        pending_done: 0,
     };
     let total = books.len();
     let mut failures = Vec::new();
@@ -162,7 +172,12 @@ pub fn scan(
             stopped = Some("page limit reached");
             break;
         }
-        if let Err(error) = run.book(pdf, index, total) {
+        let is_pending = pending.contains(&(pdf.id, pdf.kind.name()));
+        let outcome = run.book(pdf, index, total);
+        if is_pending {
+            run.pending_done += 1;
+        }
+        if let Err(error) = outcome {
             if is_model_error(&error) || error.downcast_ref::<DetectorDown>().is_some() {
                 // Nothing can be scanned without the model; every other book would fail the same way.
                 return Err(error);
@@ -350,11 +365,21 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         Ok(true)
     }
 
-    fn report(&self, file: &Source, unit: i64, pages: i64, index: usize, total: usize, done: i64) {
+    fn report(
+        &self,
+        file: &Source,
+        unit: i64,
+        pages: i64,
+        _index: usize,
+        _total: usize,
+        done: i64,
+    ) {
         let fraction = if self.limit > 0 {
             self.pages as f64 / self.limit as f64
+        } else if self.pending_total > 0 {
+            (self.pending_done as f64 + done as f64 / pages as f64) / self.pending_total as f64
         } else {
-            (index as f64 + done as f64 / pages as f64) / total as f64
+            1.0
         };
         let what = match file.kind {
             Kind::Pdf => "page",
@@ -678,6 +703,39 @@ struct Crop {
     /// The author's description of an EPUB image, else empty.
     alt: String,
     image: Vec<u8>,
+}
+
+/// Files with no completed scan for the same source, so progress and its ETA ignore books already done.
+fn pending_files(app: &Path, books: &[Source]) -> HashSet<(i64, &'static str)> {
+    let mut stored: HashMap<(i64, String), (String, i64, i64)> = HashMap::new();
+    if let Ok(conn) = crate::gallery::open(app)
+        && let Ok(mut statement) =
+            conn.prepare("SELECT book, format, source, done, pages FROM scans")
+        && let Ok(rows) = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+    {
+        for row in rows.flatten() {
+            stored.insert((row.0, row.1), (row.2, row.3, row.4));
+        }
+    }
+    books
+        .iter()
+        .filter(|file| {
+            let Some((source, done, pages)) = stored.get(&(file.id, file.kind.name().to_owned()))
+            else {
+                return true;
+            };
+            !matches!(crate::gallery::source(&file.path), Ok(current) if &current == source && done >= pages)
+        })
+        .map(|file| (file.id, file.kind.name()))
+        .collect()
 }
 
 /// The PDF and EPUB formats of every book (or of `book`), by id, PDFs first within a book.
@@ -1005,6 +1063,59 @@ mod tests {
             .unwrap();
         assert_eq!(won, 60, "each page has exactly one winner");
         assert_eq!((rows, pages), (60, 60), "one row per page, none doubled");
+    }
+
+    #[test]
+    fn pending_files_only_counts_scans_that_still_need_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app.db");
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let a = file("a.pdf", b"fixture-a");
+        let b = file("b.pdf", b"fixture-bb");
+        let c = file("c.pdf", b"fixture-ccc");
+        let conn = crate::gallery::open(&app).unwrap();
+        let insert = |book: i64, path: &Path, done: i64, pages: i64| {
+            let source = crate::gallery::source(path).unwrap();
+            conn.execute(
+                "INSERT INTO scans (book, format, source, done, pages) VALUES (?1, 'pdf', ?2, ?3, ?4)",
+                params![book, source, done, pages],
+            )
+            .unwrap();
+        };
+        insert(1, &a, 5, 5);
+        insert(2, &b, 1, 5);
+        insert(4, &a, 5, 5); // stored source differs from c.pdf
+        let books = [
+            Source {
+                id: 1,
+                kind: Kind::Pdf,
+                path: a,
+            },
+            Source {
+                id: 2,
+                kind: Kind::Pdf,
+                path: b,
+            },
+            Source {
+                id: 3,
+                kind: Kind::Epub,
+                path: dir.path().join("d.epub"),
+            },
+            Source {
+                id: 4,
+                kind: Kind::Pdf,
+                path: c,
+            },
+        ];
+        let pending = pending_files(&app, &books);
+        assert_eq!(
+            pending,
+            HashSet::from([(2, "pdf"), (3, "epub"), (4, "pdf")])
+        );
     }
 
     #[test]

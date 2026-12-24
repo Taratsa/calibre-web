@@ -178,7 +178,7 @@ async fn main() {
                 &config,
                 &ids,
                 &mut |message| println!("{message}"),
-                &mut |_| {},
+                &|_| {},
                 &mut || false,
             )
         });

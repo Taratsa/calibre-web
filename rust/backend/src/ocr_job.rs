@@ -262,7 +262,7 @@ pub fn scan_rows(metadata_db: &Path, book_ids: &[i64]) -> Result<Vec<ScanRow>, S
 
 /// Cache names are compared, not their contents: the exact current key is a ready result, and any other `<id>-*.json`
 /// (an older version or a changed source) is a stale result for that book.
-fn prioritize_scan(rows: &mut [ScanRow], config: &Config) {
+fn prioritize_scan(rows: &mut [ScanRow], config: &Config) -> usize {
     use crate::ocr_status::{CacheKey, cache_file_name, mtime_ns};
     let mut names: Vec<String> = Vec::with_capacity(rows.len());
     let mut fresh = std::collections::HashSet::new();
@@ -319,6 +319,7 @@ fn prioritize_scan(rows: &mut [ScanRow], config: &Config) {
         };
         previous.insert((id, format.to_ascii_uppercase()));
     }
+    let fresh_count = fresh.len();
     crate::analysis_job::prioritize(rows, |row| {
         let priority = if fresh.contains(&(row.book, row.format.clone())) {
             2
@@ -327,6 +328,7 @@ fn prioritize_scan(rows: &mut [ScanRow], config: &Config) {
         };
         (priority, row.book)
     });
+    fresh_count
 }
 
 /// How many newly processed files, and how many skipped or failed ones, the task message names before "+N more".
@@ -566,7 +568,7 @@ impl Job for OcrScan {
             &self.config,
             &self.book_ids,
             &mut |text| ctx.message(text),
-            &mut |fraction| ctx.progress(fraction),
+            &|fraction| ctx.progress(fraction),
             &mut || ctx.cancelled(),
         )?;
         ctx.message(message);
@@ -581,12 +583,13 @@ pub fn run_scan(
     config: &Config,
     book_ids: &[i64],
     notify: &mut dyn FnMut(String),
-    progress: &mut dyn FnMut(f64),
+    progress: &(dyn Fn(f64) + Sync),
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<String, String> {
     let mut rows = scan_rows(metadata_db, book_ids)?;
-    prioritize_scan(&mut rows, config);
+    let cached = prioritize_scan(&mut rows, config);
     let total = rows.len();
+    let work_total = total.saturating_sub(cached);
     if total == 0 {
         return Ok("No PDF or EPUB files require OCR".to_owned());
     }
@@ -621,8 +624,16 @@ pub fn run_scan(
             name: row.name.clone(),
         };
         let mut attempt = 0;
+        let on_progress = |done: u64, pages: u64| {
+            if pages == 0 || work_total == 0 {
+                return;
+            }
+            let fraction = (index as f64 + done as f64 / pages as f64) / work_total as f64;
+            progress(fraction.min(0.999));
+        };
+        let on_progress: ocr_extract::Progress<'_> = &on_progress;
         let outcome = loop {
-            let outcome = ocr_extract::scan_book_ocr(config, &book, &row.format, None);
+            let outcome = ocr_extract::scan_book_ocr(config, &book, &row.format, Some(on_progress));
             if !outcome.as_ref().is_err_and(OcrError::is_server_unreachable) {
                 // A success or a server answer (HTTP error, incomplete result) proves it is up. A file
                 // error neither proves that nor ends the run, so it leaves the count alone.
@@ -675,7 +686,12 @@ pub fn run_scan(
             }
         }
         summary.done = index + 1;
-        progress((index + 1) as f64 / total as f64);
+        let fraction = if work_total > 0 {
+            ((index + 1).min(work_total) as f64 / work_total as f64).min(0.999)
+        } else {
+            ((index + 1) as f64 / total as f64).min(0.999)
+        };
+        progress(fraction);
     }
     if book_ids.is_empty()
         && let Some(hook) = FULL_SCAN_HOOK.get()
@@ -845,7 +861,8 @@ mod tests {
             )
             .unwrap();
         }
-        prioritize_scan(&mut rows, &config);
+        let cached = prioritize_scan(&mut rows, &config);
+        assert_eq!(cached, 2, "only the fresh cache entries count as cached");
         let order: Vec<_> = rows
             .iter()
             .map(|row| (row.book, row.format.as_str()))
