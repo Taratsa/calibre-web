@@ -57,6 +57,7 @@
     "@astrojs/compiler-rs": "0.6.0",
     "css-select": "7.0.0",
     "css-what": "8.1.0",
-    "domutils": "4.1.2"
+    "domutils": "4.1.2",
+    "vite": "8.5.0-beta.0"
   }
 }
