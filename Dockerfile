@@ -27,6 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app/calibre-web
+# Cargo config (`-C target-cpu=x86-64-v3` for x86_64 Linux) is read by both `forge build` and plain cargo builds.
+COPY .cargo/ /app/calibre-web/.cargo/
 COPY rust/ /app/calibre-web/rust/
 # Cargo decides what to rebuild from mtimes, and the copied sources can come out OLDER than the artifacts kept in the
 # target cache mount below (a git checkout or archive gives them older timestamps). That silently shipped a binary
