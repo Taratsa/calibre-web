@@ -61,6 +61,9 @@ pub fn ensure_schema(app_db: &Path) {
     if let Err(error) = crate::agent_changes::ensure_schema(&conn) {
         tracing::error!("cannot prepare agent_change: {error}");
     }
+    if let Err(error) = crate::agent_keys::ensure_schema(&conn) {
+        tracing::error!("cannot prepare agent_api_key: {error}");
+    }
     for (name, kind) in TWOFA_COLUMNS {
         if let Err(error) =
             conn.execute_batch(&format!("ALTER TABLE user ADD COLUMN {name} {kind}"))

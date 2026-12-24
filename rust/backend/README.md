@@ -139,12 +139,16 @@ not visible and is not estimated. No titles or host names are logged.
 ### Operator and agent API
 
 `GET /api/admin/v1/{health,tasks,queue,users,audit,ocr,entities,gallery,fixity,library}` (`src/admin_api.rs`) answer
-JSON for an operator or an agent that cannot hold a browser session. Set `ADMIN_API_TOKEN` (32+ characters) and send
-`Authorization: Bearer <token>`; without the variable every route is 404. Reads are GET only (other methods on read
-routes: 405 once authenticated), every database is opened read-only, no secret is returned (no hashes, 2FA data,
-sessions or keys), 10 failed attempts a minute per socket address lock that address out (429). Caddy does not route the
-prefix: call it from the Docker network or `docker exec calibre-web-automated curl -H "Authorization: Bearer
-$ADMIN_API_TOKEN" http://127.0.0.1:8084/api/admin/v1/tasks?status=running`. Lists take `?limit=` (cap 500).
+JSON for an operator or an agent that cannot hold a browser session. Authenticate with `Authorization: Bearer <key>`
+where the key is created by a signed-in administrator at `/admin/agent-access` (`src/agent_keys.rs`; only a SHA-256
+hash is stored in `app.db` `agent_api_key`, revocable at once, `last_used_at` refreshed at most once a minute). The
+static `ADMIN_API_TOKEN` environment variable (32+ characters) also works as an ops fallback. With neither a key nor
+the variable every route is 404. Reads are GET only (other methods on read routes: 405 once authenticated), every
+database is opened read-only, no secret is returned (no hashes, 2FA data, sessions, keys or token hashes), 60 failed
+attempts a minute per client address lock that address out (429; `Cf-Connecting-Ip`/`X-Forwarded-For`, else the socket
+peer). The host Caddy routes `/api/admin/v1` and `/api/admin/v1/*` to the backend (`@rust_admin_api`); lists take
+`?limit=` (cap 500). While editing, call it on the Docker network or with `docker exec calibre-web-automated curl -H
+"Authorization: Bearer $ADMIN_API_TOKEN" http://127.0.0.1:8084/api/admin/v1/tasks?status=running`.
 
 Agents can also read and propose metadata changes (`src/agent_changes.rs`): `GET /api/admin/v1/books?q=` and
 `GET /api/admin/v1/books/<id>` return the editable metadata (title, authors, tags, series, series_index, publisher,
@@ -159,13 +163,22 @@ Approval applies the edit through `bookedit::save_full` (one transaction, folder
 scan pending) and writes an `agent_change` audit row; the agent token cannot approve, and a non-admin session gets 403.
 The table is created by `authdb::ensure_schema`; a row caught in `applying` by a restart becomes `failed`.
 
+Keys are managed at `/admin/agent-access` (Astro page `frontend/src/pages/admin/agent-access.astro`; `src/agent_keys.rs`
+owns the table): `GET /api/admin/agent-access` (session JSON: keys, `max_active`, `env_token`; never a token or hash),
+`POST /admin/agent-access/create` (form `name`, admin + CSRF) and `POST /admin/agent-access/<id>/revoke`. A created
+token is shown once: the create redirect carries it in a 120 s HttpOnly `pustaka_agent_key` cookie that the Astro page
+prints and clears; the database stores only SHA-256 (`token_hash`), max 50 active keys, names 1–64 characters without
+control characters, `last_used_at` refreshed at most once a minute; audit rows `agent_api_key` record create/revoke
+without any token material.
+
 ### Administration dashboard
 
 Route `/admin`, `/admin/` and `/admin/view` to Astro, not Rust. Astro forwards the session cookie to
 `GET /api/admin/dashboard` on `BACKEND_URL`. Anonymous requests return 401 to Astro; signed-in non-admins
 receive only their own navigation details. The private administrator response includes users, the newest torrent,
 queue limits, the session CSRF token and `pending_changes`. Keep `/admin/alive`, `/admin/queue-workers` and other
-actions on Rust. The agent review page `/admin/agent-changes` is Astro too (`frontend/src/pages/admin/agent-changes.astro`):
+actions on Rust. The agent review page `/admin/agent-changes` is Astro too (`frontend/src/pages/admin/agent-changes.astro`)
+and so is the key page `/admin/agent-access` (`frontend/src/pages/admin/agent-access.astro`):
 route it to Astro and keep only the approve/reject POSTs on Rust. The worker limit defaults to one; only different
 kinds of parallel-safe jobs can overlap.
 

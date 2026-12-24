@@ -8,6 +8,7 @@ pub mod admin_api;
 pub mod admin_dashboard;
 pub mod agent_admin;
 pub mod agent_changes;
+pub mod agent_keys;
 pub mod analysis;
 pub mod analysis_job;
 pub mod analytics;

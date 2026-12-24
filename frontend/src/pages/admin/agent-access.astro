@@ -1,0 +1,150 @@
+---
+import AdminLayout from '~/layouts/AdminLayout.astro';
+import { dashboard } from '~/utils/admin-dashboard';
+import { agentAccess } from '~/utils/agent-access';
+
+const account = await dashboard(Astro.request, '/admin/agent-access');
+if (account instanceof Response) return account;
+if (!account.dashboard) {
+  return new Response(
+    account.locale.startsWith('en')
+      ? 'Only administrators can manage agent API keys.'
+      : 'Hanya administrator yang dapat mengelola kunci API agen.',
+    { status: 403 },
+  );
+}
+const data = await agentAccess(Astro.request);
+if (data instanceof Response) return data;
+const { keys, max_active, env_token } = data;
+const csrf = account.dashboard.csrf;
+const english = account.locale.startsWith('en');
+const t = (en: string, id: string) => (english ? en : id);
+
+// The create redirect leaves the new token in this short-lived HttpOnly cookie; show it once and clear it at once.
+const newToken = Astro.cookies.get('pustaka_agent_key')?.value ?? '';
+if (newToken) {
+  Astro.response.headers.append(
+    'Set-Cookie',
+    'pustaka_agent_key=; Path=/admin/agent-access; Max-Age=0; HttpOnly; Secure; SameSite=Strict',
+  );
+}
+const query = Astro.url.searchParams;
+const createdId = query.get('created');
+const activeCount = keys.filter((key) => key.active).length;
+
+const completion = [
+  ['done', 'revoked', t('Key revoked. It can no longer authenticate.', 'Kunci dicabut. Kunci itu tidak dapat lagi digunakan untuk masuk.')],
+  ['error', 'csrf', t('The form expired. Reload the page and try again.', 'Formulir kedaluwarsa. Muat ulang halaman dan coba lagi.')],
+  ['error', 'name', t('Give the key a name (1–64 characters, no control characters).', 'Beri nama kunci (1–64 karakter, tanpa karakter kontrol).')],
+  ['error', 'limit', t(`At most ${max_active} active keys are allowed. Revoke one first.`, `Paling banyak ${max_active} kunci aktif. Cabut salah satu dulu.`)],
+  ['error', 'notfound', t('That key no longer exists.', 'Kunci itu sudah tidak ada.')],
+  ['error', 'db', t('The key could not be saved. Nothing was written.', 'Kunci tidak dapat disimpan. Tidak ada yang ditulis.')],
+].find(([name, value]) => query.get(name) === value);
+---
+
+<AdminLayout account={account}>
+  {completion && (
+    <p class={`flash flash-${completion[0] === 'done' ? 'success' : 'error'}`} role={completion[0] === 'done' ? 'status' : 'alert'}>
+      {completion[2]}
+    </p>
+  )}
+  <h1 class="plain-title">{t('Agent API keys', 'Kunci API agen')}</h1>
+  <p class="plain-subtitle">
+    {t(
+      'Bearer keys for the operator/agent API at /api/admin/v1/. Agents can read the library, submit metadata change proposals and follow them; nothing changes until an administrator approves it at Agent changes. Keys never allow deleting books, and revoking a key takes effect immediately.',
+      'Kunci bearer untuk API operator/agen di /api/admin/v1/. Agen dapat membaca katalog, mengusulkan perubahan metadata, dan memantau usulannya; tidak ada yang berubah sampai administrator menyetujuinya di Perubahan agen. Kunci tidak pernah mengizinkan penghapusan buku, dan pencabutan berlaku seketika.',
+    )}
+  </p>
+
+  {createdId && (
+    <section class="plain-section" aria-labelledby="new-key-title">
+      <h2 id="new-key-title">{t('New key', 'Kunci baru')}</h2>
+      {newToken ? (
+        <>
+          <p class="flash flash-warning">
+            {t(
+              'Copy the key now: it is shown only once and cannot be recovered.',
+              'Salin kunci ini sekarang: hanya ditampilkan sekali dan tidak dapat dipulihkan lagi.',
+            )}
+          </p>
+          <pre style="white-space: pre-wrap; word-break: break-all"><code>{newToken}</code></pre>
+          <p class="plain-muted">
+            {t('Use it as', 'Gunakan sebagai')} <code>Authorization: Bearer &lt;key&gt;</code>{t(' against', ' ke')}
+            <code>{`${Astro.url.origin}/api/admin/v1/`}</code>.
+          </p>
+        </>
+      ) : (
+        <p class="plain-muted">
+          {t(
+            'The key was created, but its token is only displayed on the first redirect. If you missed it, revoke the key and create a new one.',
+            'Kunci sudah dibuat, tetapi tokennya hanya ditampilkan pada pengalihan pertama. Jika terlewat, cabut kunci itu dan buat yang baru.',
+          )}
+        </p>
+      )}
+    </section>
+  )}
+
+  <section class="plain-section" aria-labelledby="create-key-title">
+    <h2 id="create-key-title">{t('Create a key', 'Buat kunci')}</h2>
+    <form method="post" action="/admin/agent-access/create" class="plain-inline">
+      <input type="hidden" name="csrf_token" value={csrf} />
+      <label>
+        {t('Name', 'Nama')}
+        <input type="text" name="name" required maxlength="64" autocomplete="off"
+          placeholder={t('e.g. omp agent', 'mis. agen omp')} />
+      </label>
+      <button type="submit" disabled={activeCount >= max_active}>{t('Create key', 'Buat kunci')}</button>
+    </form>
+    <p class="plain-muted">
+      {t(
+        `Used names identify the issuing agent in the audit log. ${activeCount} of ${max_active} active keys in use.`,
+        `Nama dipakai untuk mengenali agen pemilik di log audit. ${activeCount} dari ${max_active} kunci aktif terpakai.`,
+      )}
+      {env_token && t(' A static ADMIN_API_TOKEN from the .env file is also accepted.', ' Token statis ADMIN_API_TOKEN dari berkas .env juga diterima.')}
+    </p>
+  </section>
+
+  <section class="plain-section" aria-labelledby="keys-title">
+    <h2 id="keys-title">{t('Keys', 'Kunci')}</h2>
+    {keys.length === 0 ? (
+      <p class="plain-muted">{t('No keys yet.', 'Belum ada kunci.')}</p>
+    ) : (
+      <div class="plain-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>{t('Name', 'Nama')}</th>
+              <th>{t('Created', 'Dibuat')}</th>
+              <th>{t('Last used', 'Terakhir dipakai')}</th>
+              <th>{t('Status', 'Status')}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {keys.map((key) => (
+              <tr>
+                <td><strong>{key.name}</strong></td>
+                <td>
+                  {key.created_at}
+                  {key.created_by_name && <span class="plain-muted"> · {key.created_by_name}</span>}
+                </td>
+                <td>{key.last_used_at ?? t('Never', 'Belum pernah')}</td>
+                <td>
+                  <span class="plain-badge">{key.active ? t('Active', 'Aktif') : t('Revoked', 'Dicabut')}</span>
+                </td>
+                <td>
+                  {key.active && (
+                    <form method="post" action={`/admin/agent-access/${key.id}/revoke`} class="plain-inline">
+                      <input type="hidden" name="csrf_token" value={csrf} />
+                      <button type="submit" class="plain-danger">{t('Revoke', 'Cabut')}</button>
+                    </form>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </section>
+</AdminLayout>

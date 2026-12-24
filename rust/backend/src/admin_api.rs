@@ -1,19 +1,22 @@
-//! `/api/admin/v1/*`: an operator/agent API authenticated by one bearer token.
+//! `/api/admin/v1/*`: an operator/agent API authenticated by bearer tokens.
 //!
 //! It exists so a person or an agent can inspect the running system (queue, task messages, OCR and entity speed, audit
 //! trail, fixity, gallery, the user list without secrets) and propose book metadata edits without a browser session,
 //! which Cloudflare's challenge and Turnstile make impossible for scripts. Properties that keep it safe to leave on:
-//! - Off unless `ADMIN_API_TOKEN` holds at least 32 characters; then every route answers 404 (not 401), so the API's
+//! - Keys are created by a signed-in administrator at `/admin/agent-access` (`agent_keys.rs`; stored only as SHA-256
+//!   hashes, revocable). The static `ADMIN_API_TOKEN` environment variable (32+ characters) still works as an ops
+//!   fallback. With neither a key nor the variable the API is off: every route answers 404 (not 401), so its
 //!   existence is not advertised.
 //! - Status reads are GET only and read-only. The only write is `POST /api/admin/v1/books/<id>/changes`, which stores a
 //!   PENDING metadata proposal in `app.db`; nothing in `metadata.db` changes until a signed-in administrator approves it
 //!   at `/admin/agent-changes` (see `agent_changes.rs`). There is no delete endpoint, and a proposal cannot clear a field.
-//! - The token is compared in constant time; wrong or missing credentials are limited to 10 a minute per client address,
-//!   after which the answer is 429 even for the right token, so a guessing run cannot be confirmed.
-//! - No secret is ever returned: no password hash, 2FA secret, recovery code, session, `.key`, SMTP password or OAuth
-//!   field. User rows carry id, name, e-mail, role and counts only.
-//! - Caddy does not route this prefix: it is reachable only on the Docker network (`calibre-web-automated:8084`) or
-//!   through `docker exec`. Every response is `private, no-store`.
+//! - The token is compared in constant time for the environment token and by hash lookup for stored keys; wrong or
+//!   missing credentials are limited to 60 a minute per client address (the API is meant for internal tooling), after
+//!   which the answer is 429 even for the right token, so a guessing run cannot be confirmed.
+//! - No secret is ever returned: no password hash, 2FA secret, recovery code, session, `.key`, SMTP password, API key
+//!   token or hash, or OAuth field. User rows carry id, name, e-mail, role and counts only.
+//! - The host Caddy routes `/api/admin/v1/*` to this backend (`@rust_admin_api`); otherwise it is reachable on the
+//!   Docker network (`calibre-web-automated:8084`) or through `docker exec`. Every response is `private, no-store`.
 
 use crate::jobs::{Stat, TaskView};
 use crate::{AppState, entity_stats, ocr_stats};
@@ -33,7 +36,10 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 const MIN_TOKEN_CHARS: usize = 32;
-const FAILURES_PER_MINUTE: usize = 10;
+/// The API is for internal tooling: failed credentials get 60 tries a minute per client address, proposals 1,200 an
+/// hour, so a script with a valid key is never throttled in practice.
+const FAILURES_PER_MINUTE: usize = 60;
+const PROPOSALS_PER_HOUR: usize = 1_200;
 /// The most rows a list endpoint returns, whatever `limit` asks for.
 const MAX_ROWS: usize = 500;
 
@@ -72,8 +78,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/admin/v1/{*rest}", any(not_found))
 }
 
-/// The configured token, or `None` when the API is off. Read per request so it can be enabled without a code change.
-fn token() -> Option<String> {
+/// The static `ADMIN_API_TOKEN` environment variable, or `None`. Read per request so it can be rotated without a
+/// code change. Dashboard keys (`agent_keys.rs`) work in addition to it.
+pub fn env_token() -> Option<String> {
     let value = std::env::var("ADMIN_API_TOKEN").ok()?;
     let value = value.trim();
     (value.chars().count() >= MIN_TOKEN_CHARS).then(|| value.to_owned())
@@ -92,13 +99,37 @@ fn error(status: StatusCode, message: &str) -> Response {
     reply(status, json!({ "error": message }))
 }
 
-/// Past this gate the caller holds the token. Every failure is counted against the client address first.
-fn authorize(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
-    // Keyed on the socket peer, never a header a caller can invent: Caddy does not route this prefix.
-    let Some(expected) = token() else {
-        return Err(error(StatusCode::NOT_FOUND, "Not found"));
-    };
-    let key = format!("admin-api:{}", peer.ip());
+/// The rate-limit bucket: the real client address when the proxy tells us (`Cf-Connecting-Ip`/`X-Forwarded-For`,
+/// overwritten by Caddy for direct peers), else the socket peer.
+fn client_key(peer: SocketAddr, headers: &HeaderMap) -> String {
+    let ip = crate::twofa::client_ip(headers);
+    if ip.is_empty() {
+        peer.ip().to_string()
+    } else {
+        ip
+    }
+}
+
+/// Past this gate the caller holds a valid bearer token: a stored dashboard key (`agent_keys.rs`) or the static
+/// `ADMIN_API_TOKEN`. With neither configured the API is off and every request is 404.
+async fn authorize(
+    state: &Arc<AppState>,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    let env = env_token();
+    if env.is_none() {
+        let app_db = state.app_db.clone();
+        let active = tokio::task::spawn_blocking(move || crate::agent_keys::active_count(&app_db))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(0);
+        if active == 0 {
+            return Err(error(StatusCode::NOT_FOUND, "Not found"));
+        }
+    }
+    let key = format!("admin-api:{}", client_key(peer, headers));
     let window = Duration::from_secs(60);
     if state.limits.blocked(&key, FAILURES_PER_MINUTE, window) {
         let mut response = error(StatusCode::TOO_MANY_REQUESTS, "Too many failed attempts");
@@ -117,10 +148,28 @@ fn authorize(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
         .unwrap_or("");
-    let matches: bool = expected.as_bytes().ct_eq(given.as_bytes()).into();
-    if matches {
+    let env_matches = !given.is_empty()
+        && env
+            .as_deref()
+            .is_some_and(|expected| expected.as_bytes().ct_eq(given.as_bytes()).into());
+    if env_matches {
         return Ok(());
+    }
+    if !given.is_empty() {
+        let token = given.to_owned();
+        let app_db = state.app_db.clone();
+        let key_matches =
+            tokio::task::spawn_blocking(move || crate::agent_keys::verify(&app_db, &token))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .is_some();
+        if key_matches {
+            return Ok(());
+        }
     }
     state.limits.allow(&key, FAILURES_PER_MINUTE, window);
     let mut response = error(StatusCode::UNAUTHORIZED, "A valid bearer token is required");
@@ -132,7 +181,7 @@ fn authorize(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<
 
 macro_rules! gate {
     ($state:expr, $peer:expr, $headers:expr) => {
-        if let Err(response) = authorize(&$state, $peer, &$headers) {
+        if let Err(response) = authorize(&$state, $peer, &$headers).await {
             return response;
         }
     };
@@ -168,6 +217,7 @@ async fn index(
     reply(
         StatusCode::OK,
         json!({
+            "auth": "Authorization: Bearer <key from /admin/agent-access, or ADMIN_API_TOKEN>",
             "writes": "metadata change proposals only; a superadmin must approve them at /admin/agent-changes",
             "endpoints": {
                 "health": "uptime and workers",
@@ -609,9 +659,9 @@ async fn propose(
     body: Bytes,
 ) -> Response {
     gate!(state, peer, headers);
-    let rate_key = format!("admin-api-proposals:{}", peer.ip());
+    let rate_key = format!("admin-api-proposals:{}", client_key(peer, &headers));
     let window = Duration::from_secs(3600);
-    if state.limits.blocked(&rate_key, 120, window) {
+    if state.limits.blocked(&rate_key, PROPOSALS_PER_HOUR, window) {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many change proposals; try again later",
@@ -690,7 +740,7 @@ async fn propose(
         .await;
     match outcome {
         Ok(Ok(ProposeOutcome::Created(value))) => {
-            state.limits.allow(&rate_key, 120, window);
+            state.limits.allow(&rate_key, PROPOSALS_PER_HOUR, window);
             reply(StatusCode::CREATED, value)
         }
         Ok(Ok(ProposeOutcome::NotFound)) => error(StatusCode::NOT_FOUND, "Book not found"),
@@ -775,11 +825,11 @@ mod tests {
         // The token is process-wide, so one test owns every assertion about it.
         // SAFETY: no other test in this binary reads or writes ADMIN_API_TOKEN.
         unsafe { std::env::remove_var("ADMIN_API_TOKEN") };
-        assert!(token().is_none());
+        assert!(env_token().is_none());
         unsafe { std::env::set_var("ADMIN_API_TOKEN", "too-short") };
-        assert!(token().is_none());
+        assert!(env_token().is_none());
         unsafe { std::env::set_var("ADMIN_API_TOKEN", format!("  {}  ", "x".repeat(32))) };
-        assert_eq!(token().as_deref(), Some("x".repeat(32).as_str()));
+        assert_eq!(env_token().as_deref(), Some("x".repeat(32).as_str()));
         unsafe { std::env::remove_var("ADMIN_API_TOKEN") };
     }
 

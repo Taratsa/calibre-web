@@ -20,6 +20,7 @@ const management = [
   ['/admin/books', 'Manage Books'], ['/duplicates', 'Duplicates'], ['/admin/authors', 'Authors'],
   ['/admin/clippings', 'Clippings'], ['/admin/audit_log', 'Audit Log'], ['/admin/logfile', 'Logs'],
   ['/admin/agent-changes', pending_changes ? `Agent changes (${pending_changes} pending)` : 'Agent changes'],
+  ['/admin/agent-access', 'Agent access'],
 ];
 const query = Astro.url.searchParams;
 const notice = new Map([

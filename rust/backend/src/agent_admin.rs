@@ -6,13 +6,17 @@
 //!   read by Astro server-side with the browser's session cookie (mirrors `/api/admin/dashboard`).
 //! - `POST /admin/agent-changes/<id>/approve|reject`: the form actions, gated on a real signed-in `ROLE_ADMIN` account
 //!   and Flask-WTF CSRF, redirecting back to `/admin/agent-changes?done=…` or `?error=…`.
+//! - `/api/admin/agent-access` (session JSON), `POST /admin/agent-access/create` and
+//!   `POST /admin/agent-access/<id>/revoke`: the API key dashboard (`frontend/src/pages/admin/agent-access.astro`).
+//!   The new token is shown once through the HttpOnly `pustaka_agent_key` cookie set on the create redirect; the
+//!   Astro page reads and immediately clears it. Tokens are never stored or written to the audit log.
 //!
 //! The bearer-token agent API in `admin_api.rs`/`agent_changes.rs` can only create proposals; only these
-//! session-authenticated actions apply them.
+//! session-authenticated actions apply them or hand out keys.
 
 use crate::admin::{ROLE_ADMIN, require_admin};
-use crate::twofa::{client_ip, csrf_ok, now, parse_form, redirect};
-use crate::{AppState, agent_changes, session, settings};
+use crate::twofa::{client_ip, csrf_ok, field, now, parse_form, redirect};
+use crate::{AppState, agent_changes, agent_keys, authdb, session, settings};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -29,12 +33,22 @@ const FORBIDDEN: (&str, &str) = (
     "Only administrators can review agent changes.",
     "Hanya administrator yang dapat meninjau perubahan agen.",
 );
+const ACCESS_PAGE: &str = "/admin/agent-access";
+const ACCESS_FORBIDDEN: (&str, &str) = (
+    "Only administrators can manage agent API keys.",
+    "Hanya administrator yang dapat mengelola kunci API agen.",
+);
+/// Short-lived cookie carrying a freshly created token from the POST redirect to the GET page (shown once).
+pub const FLASH_COOKIE: &str = "pustaka_agent_key";
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/admin/agent-changes", get(list))
         .route("/admin/agent-changes/{id}/approve", post(approve))
         .route("/admin/agent-changes/{id}/reject", post(reject))
+        .route("/api/admin/agent-access", get(access_list))
+        .route("/admin/agent-access/create", post(access_create))
+        .route("/admin/agent-access/{id}/revoke", post(access_revoke))
 }
 
 fn json_response(status: StatusCode, value: Value) -> Response {
@@ -167,6 +181,177 @@ async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({"error": "Internal error"}),
         ),
+    }
+}
+
+/// Session JSON for the `/admin/agent-access` page: every key (never the token or its hash), the active limit, and
+/// whether the static `ADMIN_API_TOKEN` is configured. Admin only: 401 anonymous, 403 for other roles.
+async fn access_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let settings = match state.settings().await {
+        Ok(settings) => (*settings).clone(),
+        Err(_) => {
+            return json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": "Settings could not be read"}),
+            );
+        }
+    };
+    let Ok(session::Who::User(access)) = session::identify(&state, &settings, &headers).await
+    else {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({"error": "Authentication required"}),
+        );
+    };
+    if access.role & ROLE_ADMIN == 0 {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({"error": "Only administrators can manage agent API keys"}),
+        );
+    }
+    let app_db = state.app_db.clone();
+    let env_token = crate::admin_api::env_token().is_some();
+    let result = tokio::task::spawn_blocking(move || -> Result<Value, rusqlite::Error> {
+        let names = settings::open_read_only(&app_db)
+            .map(|conn| user_names(&conn))
+            .unwrap_or_default();
+        let keys: Vec<Value> = agent_keys::list(&app_db)?
+            .into_iter()
+            .map(|key| {
+                json!({
+                    "id": key.id,
+                    "name": key.name,
+                    "created_by": key.created_by,
+                    "created_by_name": key.created_by.and_then(|id| names.get(&id).cloned()),
+                    "created_at": key.created_at,
+                    "last_used_at": key.last_used_at,
+                    "revoked_at": key.revoked_at,
+                    "active": key.revoked_at.is_none(),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "keys": keys,
+            "max_active": agent_keys::MAX_ACTIVE_KEYS,
+            "env_token": env_token,
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => json_response(StatusCode::OK, value),
+        Ok(Err(failure)) => {
+            tracing::warn!(%failure, "agent access listing failed");
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": "The database could not be read"}),
+            )
+        }
+        Err(_) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "Internal error"}),
+        ),
+    }
+}
+
+/// `POST /admin/agent-access/create`: creates a named key (admin + CSRF). The plaintext token travels only in the
+/// HttpOnly flash cookie to `/admin/agent-access`, where the page shows it once and clears the cookie.
+async fn access_create(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let admin = match require_admin(&state, &headers, ACCESS_PAGE, ACCESS_FORBIDDEN).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return redirect_303(&format!("{ACCESS_PAGE}?error=csrf"));
+    }
+    let name = field(&form, "name").unwrap_or("").to_owned();
+    let app_db = state.app_db.clone();
+    let ip = client_ip(&headers);
+    let admin_id = admin.id;
+    let outcome = tokio::task::spawn_blocking(
+        move || -> Result<(agent_keys::ApiKey, String), agent_keys::CreateError> {
+            let (key, token) = agent_keys::create(&app_db, &name, admin_id)?;
+            authdb::audit_resource(
+                &app_db,
+                admin_id,
+                "agent_api_key",
+                "agent_api_key",
+                Some(&key.id.to_string()),
+                &format!("Created API key '{}'", key.name),
+                &ip,
+            );
+            Ok((key, token))
+        },
+    )
+    .await;
+    match outcome {
+        Ok(Ok((key, token))) => {
+            let cookie = format!(
+                "{FLASH_COOKIE}={token}; Path={ACCESS_PAGE}; Max-Age=120; HttpOnly; Secure; SameSite=Strict"
+            );
+            redirect(&format!("{ACCESS_PAGE}?created={}", key.id), Some(cookie))
+        }
+        Ok(Err(agent_keys::CreateError::InvalidName(_))) => {
+            redirect_303(&format!("{ACCESS_PAGE}?error=name"))
+        }
+        Ok(Err(agent_keys::CreateError::Limit)) => {
+            redirect_303(&format!("{ACCESS_PAGE}?error=limit"))
+        }
+        Ok(Err(agent_keys::CreateError::Db(failure))) => {
+            tracing::warn!(%failure, "creating an agent API key failed");
+            redirect_303(&format!("{ACCESS_PAGE}?error=db"))
+        }
+        Err(_) => redirect_303(&format!("{ACCESS_PAGE}?error=db")),
+    }
+}
+
+/// `POST /admin/agent-access/<id>/revoke`: revokes a key (admin + CSRF); its row stays for the record.
+async fn access_revoke(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let admin = match require_admin(&state, &headers, ACCESS_PAGE, ACCESS_FORBIDDEN).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return redirect_303(&format!("{ACCESS_PAGE}?error=csrf"));
+    }
+    let app_db = state.app_db.clone();
+    let ip = client_ip(&headers);
+    let admin_id = admin.id;
+    let outcome =
+        tokio::task::spawn_blocking(move || -> Result<Option<String>, rusqlite::Error> {
+            let name = agent_keys::revoke(&app_db, id)?;
+            if let Some(name) = &name {
+                authdb::audit_resource(
+                    &app_db,
+                    admin_id,
+                    "agent_api_key",
+                    "agent_api_key",
+                    Some(&id.to_string()),
+                    &format!("Revoked API key '{name}'"),
+                    &ip,
+                );
+            }
+            Ok(name)
+        })
+        .await;
+    match outcome {
+        Ok(Ok(Some(_))) => redirect_303(&format!("{ACCESS_PAGE}?done=revoked&id={id}")),
+        Ok(Ok(None)) => redirect_303(&format!("{ACCESS_PAGE}?error=notfound")),
+        Ok(Err(failure)) => {
+            tracing::warn!(%failure, "revoking agent API key {id} failed");
+            redirect_303(&format!("{ACCESS_PAGE}?error=db"))
+        }
+        Err(_) => redirect_303(&format!("{ACCESS_PAGE}?error=db")),
     }
 }
 

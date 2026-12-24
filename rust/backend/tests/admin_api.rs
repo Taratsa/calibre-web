@@ -199,8 +199,9 @@ async fn the_api_is_off_without_a_token_and_read_only_and_secret_free_with_one()
         2
     );
 
-    // Ten wrong tokens from one address lock that address out, even for the right token; another address is unaffected.
-    for _ in 0..10 {
+    // Sixty wrong tokens from one address lock that address out (internal use: 60/min), even for the right token; another
+    // address is unaffected.
+    for _ in 0..60 {
         call(&app, "GET", "/api/admin/v1/health", Some("guess"), 4).await;
     }
     let (status, headers, _) = call(&app, "GET", "/api/admin/v1/health", Some(TOKEN), 4).await;
