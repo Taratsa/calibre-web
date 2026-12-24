@@ -43,7 +43,9 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   checks the archive SHA-256, `forge setup` verifies the backend's OpenSSH signature), and runs
   `forge build --release --locked`. `.cargo/config.toml` sets `-C target-cpu=x86-64-v3` for
   `x86_64-unknown-linux-gnu`; both cargo and Forge read it, and the Dockerfile copies it into the builder
-  (v3 needs AVX2/BMI2/FMA; older CPUs get SIGILL). Prebuilt plugins exist only for stable **1.100.1**, **1.99.1** and
+  (v3 needs AVX2/BMI2/FMA; older CPUs get SIGILL); `[env]` also sets target-named
+  `CFLAGS_x86_64_unknown_linux_gnu`/`CXXFLAGS_x86_64_unknown_linux_gnu = -march=x86-64-v3` for cc-rs C/C++ deps
+  (bundled SQLite, zstd). Prebuilt plugins exist only for stable **1.100.1**, **1.99.1** and
   **nightly-2026-11-13**, and a plugin matches an exact rustc build: bump `rust-toolchain.toml` and `FORGE_VERSION`
   together. A toolchain without a plugin silently builds with LLVM; `--no-llvm-fallback`/`FORGE_NO_LLVM_FALLBACK=1`
   makes that an error; `forge doctor` reports the toolchain/plugin match. `forge --version` prints forge's version then
