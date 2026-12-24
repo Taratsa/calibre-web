@@ -568,9 +568,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   (`app.db`); `GET /api/admin/v1/changes[/<id>]` follows it. NO delete endpoint; proposals cannot clear metadata (empty
   string/list, rating 0, pubdate `0101-01-01` refused). Only a signed-in `ROLE_ADMIN` at `/admin/agent-changes` (Astro
   page; `@astro_dashboard` includes it; JSON `GET /api/admin/agent-changes` + CSRF
-  `/admin/agent-changes/<id>/approve|reject`) can apply/reject; approval uses `bookedit::save_full` (one tx, folder
-  move, duplicates pending) + audit `agent_change`; agent token/non-admin gets 401/403, 409 `?error=conflict`, failure
-  `?error=failed` + status/error. Tests `tests/agent_changes.rs`, `tests/agent_keys.rs`.
+  `/admin/agent-changes/<id>/approve|reject`, bulk `POST /admin/agent-changes/apply` with `scope=selected` + ticked
+  `ids` or `scope=all`, redirecting `?done=applied&count=N[&skipped=M]`) can apply/reject; approval uses
+  `bookedit::save_full` (one tx, folder move, duplicates pending) + audit `agent_change`; agent token/non-admin gets
+  401/403, 409 `?error=conflict`, failure `?error=failed` + status/error. Tests `tests/agent_changes.rs`,
+  `tests/agent_keys.rs`.
 
 ### Authentication (login, 2FA, Turnstile)
 - Rust owns `/login`, `/login/2fa`, 2FA pages (`login.rs`, `twofa.rs`, `auth_page.rs`); password alone cannot mint

@@ -678,4 +678,175 @@ async fn agent_proposals_need_a_real_admin_to_change_metadata() {
             .unwrap()
             .contains("Book not found")
     );
+
+    // Bulk apply: two pending proposals for the same book; only the ticked one is applied first.
+    let r = call(
+        &f,
+        "POST",
+        "/api/admin/v1/books/10/changes",
+        Some(TOKEN),
+        None,
+        Some(r#"{"changes":{"comments":"Bulk selected comment"}}"#.to_owned()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let selected_id = agent_json(&r.body)["id"].as_i64().unwrap();
+    let r = call(
+        &f,
+        "POST",
+        "/api/admin/v1/books/10/changes",
+        Some(TOKEN),
+        None,
+        Some(r#"{"changes":{"title":"Bulk Title All"}}"#.to_owned()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let other_id = agent_json(&r.body)["id"].as_i64().unwrap();
+    let status = |id: i64| -> String {
+        Connection::open(&f.app_db)
+            .unwrap()
+            .query_row(
+                "SELECT status FROM agent_change WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    // Same gate as the single decision: login for anonymous, 403 for an editor, CSRF for the admin.
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        None,
+        Some(format!(
+            "csrf_token={csrf}&scope=selected&ids={selected_id}"
+        )),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(r.location().starts_with("/login"));
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        Some(&editor),
+        Some(format!(
+            "csrf_token={editor_csrf}&scope=selected&ids={selected_id}"
+        )),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        Some(&admin),
+        Some(format!("scope=selected&ids={selected_id}")),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/admin/agent-changes?error=csrf");
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        Some(&admin),
+        Some(format!("csrf_token={csrf}&scope=selected")),
+    )
+    .await;
+    assert_eq!(r.location(), "/admin/agent-changes?error=select");
+    assert_eq!(status(selected_id), "pending");
+    assert_eq!(status(other_id), "pending");
+
+    // Apply only the ticked proposal; the unticked one stays pending and metadata reflects just the ticked edit.
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        Some(&admin),
+        Some(format!(
+            "csrf_token={csrf}&scope=selected&ids={selected_id}"
+        )),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), "/admin/agent-changes?done=applied&count=1");
+    let comment: String = Connection::open(&f.metadata)
+        .unwrap()
+        .query_row("SELECT text FROM comments WHERE book = 10", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(comment, "Bulk selected comment");
+    assert_eq!(status(selected_id), "applied");
+    assert_eq!(status(other_id), "pending");
+
+    // Apply all: a pending proposal whose book no longer exists is attempted and recorded failed (skipped in the
+    // redirect), while the remaining valid proposal is applied. Nothing is left pending afterwards.
+    Connection::open(&f.app_db)
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_change (book_id, changes, note, status, created_at)
+             VALUES (99, '{\"title\":\"Nowhere\"}', '', 'pending', '2026-01-01 00:00:00.000000')",
+            [],
+        )
+        .unwrap();
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        Some(&admin),
+        Some(format!("csrf_token={csrf}&scope=all")),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(
+        r.location(),
+        "/admin/agent-changes?done=applied&count=1&skipped=1"
+    );
+    let title: String = Connection::open(&f.metadata)
+        .unwrap()
+        .query_row("SELECT title FROM books WHERE id = 10", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(title, "Bulk Title All");
+    assert_eq!(status(other_id), "applied");
+    let gone_status: String = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT status FROM agent_change WHERE book_id = 99",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone_status, "failed");
+    let pending: i64 = Connection::open(&f.app_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM agent_change WHERE status = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 0);
+    // Apply all with nothing pending is a harmless redirect back to the page.
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        Some(&admin),
+        Some(format!("csrf_token={csrf}&scope=all")),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/admin/agent-changes");
 }

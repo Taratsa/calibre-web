@@ -402,6 +402,15 @@ pub fn get(app_db: &Path, id: i64) -> rusqlite::Result<Option<Proposal>> {
         .optional()
 }
 
+/// Ids of every proposal still waiting for a decision, oldest first (bulk apply order).
+pub fn pending_ids(app_db: &Path) -> rusqlite::Result<Vec<i64>> {
+    let conn = authdb::open(app_db)?;
+    let mut statement =
+        conn.prepare("SELECT id FROM agent_change WHERE status = 'pending' ORDER BY id")?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
+
 /// Decided proposals (anything no longer pending), most recently decided first.
 pub fn recent_decided(app_db: &Path, limit: usize) -> rusqlite::Result<Vec<Proposal>> {
     let conn = authdb::open(app_db)?;

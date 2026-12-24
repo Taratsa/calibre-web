@@ -57,12 +57,23 @@ const notices: [string, string, string][] = [
   ['error', 'conflict', t('That proposal was already decided.', 'Usulan itu sudah diputuskan.')],
   ['error', 'notfound', t('That proposal no longer exists.', 'Usulan itu sudah tidak ada.')],
   ['error', 'failed', t('The change could not be applied; see the error in Recent decisions.', 'Perubahan tidak dapat diterapkan; lihat galat di Keputusan terbaru.')],
+  ['error', 'select', t('Tick at least one proposal, or use Apply all.', 'Centang minimal satu usulan, atau gunakan Terapkan semua.')],
   ['error', 'db', t('The proposal could not be saved. Nothing was written.', 'Usulan tidak dapat disimpan. Tidak ada yang ditulis.')],
 ];
 const notice = notices.find(([name, value]) => query.get(name) === value);
+const appliedCount = query.get('done') === 'applied' ? Number.parseInt(query.get('count') ?? '', 10) : NaN;
+const skippedCount = Number.parseInt(query.get('skipped') ?? '', 10);
+const bulkApplied = Number.isFinite(appliedCount) && appliedCount > 0 ? appliedCount : 0;
+const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedCount : 0;
 ---
 
 <AdminLayout account={account}>
+  {bulkApplied > 0 && (
+    <p class="flash flash-success" role="status">
+      {t(`${bulkApplied} proposal${bulkApplied === 1 ? '' : 's'} approved and applied.`, `${bulkApplied} usulan disetujui dan diterapkan.`)}
+      {bulkSkipped > 0 && ` ${t(`${bulkSkipped} skipped; see Recent decisions.`, `${bulkSkipped} dilewati; lihat Keputusan terbaru.`)}`}
+    </p>
+  )}
   {notice && (
     <p class={`flash flash-${notice[0] === 'done' ? 'success' : 'error'}`} role={notice[0] === 'done' ? 'status' : 'alert'}>
       {notice[2]}
@@ -79,8 +90,26 @@ const notice = notices.find(([name, value]) => query.get(name) === value);
   <section class="plain-section">
     <h2>{t('Pending', 'Menunggu')} ({pending.length})</h2>
     {pending.length === 0 && <p class="plain-muted">{t('No pending proposals.', 'Tidak ada usulan yang menunggu.')}</p>}
+    {pending.length > 0 && (
+      <form id="bulk-apply" method="post" action="/admin/agent-changes/apply" class="plain-actions">
+        <input type="hidden" name="csrf_token" value={csrf} />
+        <label>
+          <input type="checkbox" id="select-all-proposals" />
+          {t('Select all', 'Pilih semua')}
+        </label>
+        <button type="submit" name="scope" value="selected">{t('Apply selected', 'Terapkan yang dipilih')}</button>
+        <button type="submit" name="scope" value="all" formnovalidate>
+          {t('Apply all', 'Terapkan semua')} ({pending.length})
+        </button>
+      </form>
+    )}
     {pending.map((proposal) => (
       <article class="plain-section">
+        <label class="plain-muted" style="display: inline-flex; align-items: center; gap: .4rem">
+          <input type="checkbox" name="ids" value={proposal.id} form="bulk-apply" required
+            aria-label={t(`Apply proposal #${proposal.id}`, `Terapkan usulan #${proposal.id}`)} />
+          {t('Select', 'Pilih')} #{proposal.id}
+        </label>
         <h3>
           #{proposal.id} · <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
         </h3>
@@ -116,6 +145,23 @@ const notice = notices.find(([name, value]) => query.get(name) === value);
         </div>
       </article>
     ))}
+    {pending.length > 0 && (
+      <script is:inline>
+        (() => {
+          const master = document.getElementById('select-all-proposals');
+          if (!master) return;
+          const boxes = () => Array.from(document.querySelectorAll('input[name="ids"][form="bulk-apply"]'));
+          master.addEventListener('change', () => {
+            for (const box of boxes()) box.checked = master.checked;
+          });
+          for (const box of boxes()) {
+            box.addEventListener('change', () => {
+              master.checked = boxes().every((b) => b.checked);
+            });
+          }
+        })();
+      </script>
+    )}
   </section>
 
   <section class="plain-section">

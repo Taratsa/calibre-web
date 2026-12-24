@@ -158,7 +158,10 @@ takes `{"changes": {"field": value, ...}, "note": "optional"}` and stores a PEND
 a proposal cannot clear a field (empty string/list, empty authors/tags/languages, rating 0, pubdate 0101-01-01 are
 refused); the allowed fields and bounds are in `agent_changes::canonicalize`. Nothing touches `metadata.db` until a
 signed-in superadmin approves it at `/admin/agent-changes` (`src/agent_admin.rs` serves the session JSON
-`GET /api/admin/agent-changes` and the CSRF-protected form posts `POST /admin/agent-changes/<id>/approve|reject`).
+`GET /api/admin/agent-changes` and the CSRF-protected form posts `POST /admin/agent-changes/<id>/approve|reject`;
+`POST /admin/agent-changes/apply` approves the ticked `ids` (`scope=selected`) or every pending proposal (`scope=all`) in
+one request, applying each through the same `agent_changes::approve` path and redirecting with
+`?done=applied&count=N[&skipped=M]` or the single-decision error codes).
 Approval applies the edit through `bookedit::save_full` (one transaction, folder move for title/author edits, duplicate
 scan pending) and writes an `agent_change` audit row; the agent token cannot approve, and a non-admin session gets 403.
 The table is created by `authdb::ensure_schema`; a row caught in `applying` by a restart becomes `failed`.

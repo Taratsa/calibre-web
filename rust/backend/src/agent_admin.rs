@@ -6,6 +6,8 @@
 //!   read by Astro server-side with the browser's session cookie (mirrors `/api/admin/dashboard`).
 //! - `POST /admin/agent-changes/<id>/approve|reject`: the form actions, gated on a real signed-in `ROLE_ADMIN` account
 //!   and Flask-WTF CSRF, redirecting back to `/admin/agent-changes?done=…` or `?error=…`.
+//! - `POST /admin/agent-changes/apply`: bulk approval of ticked `ids` (`scope=selected`) or every pending proposal
+//!   (`scope=all`); redirects with `?done=applied&count=N[&skipped=M]` or the single-decision error codes.
 //! - `/api/admin/agent-access` (session JSON), `POST /admin/agent-access/create` and
 //!   `POST /admin/agent-access/<id>/revoke`: the API key dashboard (`frontend/src/pages/admin/agent-access.astro`).
 //!   The new token is shown once through the HttpOnly `pustaka_agent_key` cookie set on the create redirect; the
@@ -46,6 +48,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/admin/agent-changes", get(list))
         .route("/admin/agent-changes/{id}/approve", post(approve))
         .route("/admin/agent-changes/{id}/reject", post(reject))
+        .route("/admin/agent-changes/apply", post(apply_many))
         .route("/api/admin/agent-access", get(access_list))
         .route("/admin/agent-access/create", post(access_create))
         .route("/admin/agent-access/{id}/revoke", post(access_revoke))
@@ -371,6 +374,95 @@ async fn reject(
     body: Bytes,
 ) -> Response {
     decide(state, headers, id, body, false).await
+}
+
+#[derive(Default)]
+struct BulkOutcome {
+    applied: usize,
+    failed: usize,
+    skipped: usize,
+}
+
+/// `POST /admin/agent-changes/apply`: approves several pending proposals in one request (admin + CSRF). `scope=all`
+/// applies every pending proposal; otherwise only the ticked `ids`. Each proposal goes through the same
+/// `agent_changes::approve` claim/apply path as a single decision, so a proposal already decided elsewhere is skipped,
+/// not re-applied. A failure on one book does not stop the rest; the redirect reports applied and skipped counts.
+async fn apply_many(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let admin = match require_admin(&state, &headers, PAGE, FORBIDDEN).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return redirect_303(&format!("{PAGE}?error=csrf"));
+    }
+    let apply_all = field(&form, "scope") == Some("all");
+    let ids: Vec<i64> = if apply_all {
+        let app_db = state.app_db.clone();
+        match tokio::task::spawn_blocking(move || agent_changes::pending_ids(&app_db)).await {
+            Ok(Ok(ids)) => ids,
+            Ok(Err(failure)) => {
+                tracing::warn!(%failure, "listing pending agent changes failed");
+                return redirect_303(&format!("{PAGE}?error=db"));
+            }
+            Err(_) => return redirect_303(&format!("{PAGE}?error=db")),
+        }
+    } else {
+        let mut ids: Vec<i64> = form
+            .iter()
+            .filter(|(key, _)| key == "ids")
+            .filter_map(|(_, value)| value.parse::<i64>().ok())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    if ids.is_empty() {
+        if apply_all {
+            return redirect_303(PAGE);
+        }
+        return redirect_303(&format!("{PAGE}?error=select"));
+    }
+    let (app_db, settings) = (state.app_db.clone(), admin.settings.clone());
+    let (admin_id, ip) = (admin.id, client_ip(&headers));
+    let outcome = tokio::task::spawn_blocking(move || {
+        let mut outcome = BulkOutcome::default();
+        for id in ids {
+            match agent_changes::approve(&app_db, &settings, id, admin_id, &ip) {
+                Ok(agent_changes::ApproveOutcome::Applied { .. }) => outcome.applied += 1,
+                Ok(agent_changes::ApproveOutcome::Failed(_)) => outcome.failed += 1,
+                Ok(
+                    agent_changes::ApproveOutcome::Conflict
+                    | agent_changes::ApproveOutcome::NotFound,
+                ) => outcome.skipped += 1,
+                Err(failure) => {
+                    tracing::warn!(%failure, id, "bulk agent change approval failed");
+                    outcome.failed += 1;
+                }
+            }
+        }
+        outcome
+    })
+    .await;
+    let Ok(outcome) = outcome else {
+        return redirect_303(&format!("{PAGE}?error=db"));
+    };
+    let skipped = outcome.failed + outcome.skipped;
+    if outcome.applied > 0 {
+        let mut location = format!("{PAGE}?done=applied&count={}", outcome.applied);
+        if skipped > 0 {
+            location.push_str(&format!("&skipped={skipped}"));
+        }
+        redirect_303(&location)
+    } else if outcome.failed > 0 {
+        redirect_303(&format!("{PAGE}?error=failed"))
+    } else {
+        redirect_303(&format!("{PAGE}?error=conflict"))
+    }
 }
 
 async fn decide(
