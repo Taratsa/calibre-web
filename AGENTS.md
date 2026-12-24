@@ -61,8 +61,9 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Never mix plain `cargo` and `forge` in one target dir** (forge#1202: `RUSTC_WRAPPER` is not part of Cargo's
   metadata hash, so each overwrites the other's units): separate `CARGO_TARGET_DIR`, or separate jobs. Host dev loop:
   `scripts/fast-rust.sh check|test ...` runs forge in a trixie container (host glibc 2.36), state under
-  `~/.cache/pustaka-forge`; `setup` once, `doctor`/`shell`/any forge arg pass through. Local `cargo fmt --check`,
-  `cargo clippy --release --all-targets`, `cargo test --release` remain plain cargo.
+  `~/.cache/pustaka-forge`; `setup` once, `doctor`/`shell`/any forge arg pass through. `scripts/fast-rust.sh test`
+  adds `--fast` by default (one process per test, parallel); pass `--no-fast` or set `FAST_RUST_NO_FAST=1` for Forge's
+  plain harness. Local `cargo fmt --check`, `cargo clippy --release --all-targets`, `cargo test --release` remain plain cargo.
 - **LLVM fallback:** build scripts always stay on LLVM; proc-macros/host libs are compiled by Forge by default on Linux
   glibc (one that fails to load or crashes rustc twice reverts); any other crate Forge cannot compile falls back one
   crate at a time, logged once per build as `forge: warning: <crate>: <reason>` and remembered. `--llvm` compiles all
@@ -531,8 +532,8 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Errors:** 404/500: `no-store, no-cache, must-revalidate` + `Cloudflare-CDN-Cache-Control: no-store`.
 - **Checks:** `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
 - **Fast dev loop**: while editing, do NOT use `--release` for tests that do not need it: run the one test target in the
-  dev profile (`cargo test --test gallery_seo`, `cargo check --lib`; Forge path `scripts/fast-rust.sh check` /
-  `test --test gallery_seo` = `forge check` / `forge test`, `forge test --fast` runs each test in its own process). Use
+  dev profile (`scripts/fast-rust.sh test --test gallery_seo`, `scripts/fast-rust.sh check`; `scripts/fast-rust.sh test`
+  runs `forge test --fast` by default, each test in its own process; `--no-fast` uses the plain harness). Use
   `--release` and the full pre-deploy check only for pre-deploy and timing; `--release` runs, clippy and image checks
   stay on cargo. After a `frontend/` change run `bun test` (~7 s); run `bun run check` (`astro check`, ~51 s) ONLY when an
   `.astro` file or a shared type changed, and once before committing those. Photo scans, OCR and other host jobs share

@@ -4,10 +4,12 @@
 # the Dockerfile with plain rustc + LLVM, and `--release`, clippy and the image checks stay on cargo.
 #
 #   scripts/fast-rust.sh check                       # cargo check, Forge backend
-#   scripts/fast-rust.sh test --test gallery_seo     # build + run (each test in its own process with `test --fast`)
+#   scripts/fast-rust.sh test --test gallery_seo     # build + run (`forge test --fast`: one process per test, parallel)
 #   scripts/fast-rust.sh test --no-run               # only build the tests
+#   scripts/fast-rust.sh test --no-fast --test ...   # plain Forge/Cargo test harness (without --fast)
 #   scripts/fast-rust.sh setup                       # first time: build the image and install Forge
 #   scripts/fast-rust.sh doctor | shell | <any forge args>
+# `FAST_RUST_NO_FAST=1` also turns `--fast` off for every test invocation.
 #
 # State lives in ~/.cache/pustaka-forge (Forge, its store, the target dir): nothing is written to the repo
 # except through the bind-mounted working tree itself. Measured 2026-12-20 on this host (loaded, 8 cores): a one-file
@@ -48,6 +50,27 @@ run() {
 case "${1:-}" in
   setup) setup ;;
   shell) run bash ;;
+  test)
+    shift
+    args=()
+    fast=1
+    [ "${FAST_RUST_NO_FAST:-0}" = 1 ] && fast=0
+    past_separator=0
+    for arg in "$@"; do
+      if [ "$past_separator" = 1 ]; then
+        args+=("$arg")
+        continue
+      fi
+      case "$arg" in
+        --) past_separator=1; args+=("$arg") ;;
+        --fast) fast=1 ;;
+        --no-fast) fast=0 ;;
+        *) args+=("$arg") ;;
+      esac
+    done
+    [ "$fast" = 1 ] && args=(--fast "${args[@]}")
+    [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }
+    run forge test "${args[@]}" ;;
   "") sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
   *) [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }
      run forge "$@" ;;

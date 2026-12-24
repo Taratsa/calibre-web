@@ -507,3 +507,7 @@ APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend
 ```bash
 cargo fmt --check && cargo clippy --release --all-targets && cargo test --release
 ```
+
+For a targeted edit/test loop without `--release`, use `scripts/fast-rust.sh test --test <name>` (or `check`); it runs
+Forge in a Debian 13 container and adds `forge test --fast` by default (each test in its own process, parallel). Pass
+`--no-fast` or set `FAST_RUST_NO_FAST=1` to use the plain test harness.
