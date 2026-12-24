@@ -194,7 +194,7 @@ pub fn hash_file(
 }
 
 /// One finished torrent, as the dashboard lists it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct Entry {
     pub name: String,
     pub created: String,

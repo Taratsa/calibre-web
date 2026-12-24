@@ -176,6 +176,39 @@ pub fn table(list: &[Entry], seeder: &Seeder) -> String {
     )
 }
 
+/// The whole-collection torrents and the stable pointer that names the newest of them.
+fn full_section(full: &[Entry], pointer: Option<&torrent::Mutable>, seeder: &Seeder) -> String {
+    let pointer = pointer.map_or_else(
+        || "<p>The mutable magnet has not been published yet.</p>".to_owned(),
+        |m| {
+            let target = full
+                .iter()
+                .find(|t| t.infohash == m.infohash)
+                .map_or("not a torrent listed below", |t| t.name.as_str());
+            let stale = if m.fresh {
+                ""
+            } else {
+                " - <strong>stale, check the mutable service</strong>"
+            };
+            format!(
+                "<p><a href=\"{magnet}\">Stable mutable magnet</a> names <strong>{target}</strong> (<code>{hash}</code>). Last published {at}{stale}.</p>",
+                magnet = e(&m.magnet),
+                target = e(target),
+                hash = e(&m.infohash),
+                at = e(&m.published_at),
+            )
+        },
+    );
+    let list = if full.is_empty() {
+        "<p>No whole-collection torrent has been built yet.</p>".to_owned()
+    } else {
+        table(full, seeder)
+    };
+    format!(
+        "<section class=\"plain-section\"><h2>Whole collection and mutable magnet</h2>{pointer}{list}</section>"
+    )
+}
+
 async fn page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -187,6 +220,10 @@ async fn page(
     };
     let csrf = csrf_value(&admin, &headers);
     let list = entries(&state.app_db);
+    let dir = torrent::torrent_dir(&state.app_db);
+    let mut full = torrent::load_full(&dir);
+    full.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.name.cmp(&a.name)));
+    let pointer = torrent::mutable_feed(&dir, chrono::Utc::now());
     let seeder = seeder::fetch().await;
     let notice = if query.contains_key("queued") {
         "<p role=\"status\">Queued; progress is on <a href=\"/tasks\">Tasks</a>.</p>"
@@ -202,15 +239,16 @@ async fn page(
         )
     };
     let body = format!(
-        "{notice}<h1 class=\"plain-title\">Torrents</h1><p class=\"plain-subtitle\">Each build is an append-only batch: the first carries every book, later ones only the files no earlier batch holds, plus a fresh metadata.db snapshot and batches.json. Batches are never retired. The stable mutable magnet (BEP 46) is published by the <code>mutable</code> service and always names the newest batch. Book paths are a staging tree of links (<code>&lt;book id&gt;/&lt;file&gt;</code>), not library paths, so folder renames do not break it. It carries the stored files, not the metadata-embedded copies that downloads serve. Seed it with the staging directory (<code>{}</code>) and the library mounted read-only.</p>{}<section class=\"plain-section\"><h2>Build</h2>{}{}<p>The first batch reads every file once (about as long as a checksum pass); later batches read only new or changed files.</p></section>",
+        "{notice}<h1 class=\"plain-title\">Torrents</h1><p class=\"plain-subtitle\">Each build is an append-only batch: the first carries every book, later ones only the files no earlier batch holds, plus a fresh metadata.db snapshot and batches.json. Batches are never retired. Every build also makes a whole-collection torrent; the stable mutable magnet (BEP 46), published by the <code>mutable</code> service, names the newest of those. Book paths are a staging tree of links (<code>&lt;book id&gt;/&lt;file&gt;</code>), not library paths, so folder renames do not break it. It carries the stored files, not the metadata-embedded copies that downloads serve. Seed it with the staging directory (<code>{}</code>) and the library mounted read-only.</p>{}{}<section class=\"plain-section\"><h2>Build</h2>{}{}<p>The first batch reads every file once (about as long as a checksum pass); later batches read only new or changed files.</p></section>",
         e(&torrent::torrent_dir(&state.app_db)
             .join("stage")
             .to_string_lossy()),
         table(&list, &seeder),
+        full_section(&full, pointer.as_ref(), &seeder),
         button(
             "build",
-            "Build next batch (new files + metadata.db)",
-            "Snapshot metadata.db and hash the files no earlier batch holds?"
+            "Build next batch and whole collection",
+            "Snapshot metadata.db, hash the new files, then hash the whole collection?"
         ),
         button(
             "relink",
@@ -313,5 +351,36 @@ async fn download(
             response
         }
         Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_names_what_the_mutable_magnet_points_to() {
+        let full = [Entry {
+            name: "pustaka-lengkap-20261222".to_owned(),
+            infohash: "a".repeat(40),
+            ..Entry::default()
+        }];
+        let mut pointer = torrent::Mutable {
+            public_key: "b".repeat(64),
+            infohash: "a".repeat(40),
+            seq: 1,
+            published_at: "2026-12-24T00:00:00Z".to_owned(),
+            fresh: true,
+            magnet: "magnet:?xs=urn:btpk:b&dn=x".to_owned(),
+        };
+        let shown = full_section(&full, Some(&pointer), &Seeder::NotConfigured);
+        assert!(shown.contains("names <strong>pustaka-lengkap-20261222</strong>"));
+        assert!(shown.contains("magnet:?xs=urn:btpk:b&amp;dn=x") && !shown.contains("stale"));
+        pointer.infohash = "c".repeat(40);
+        pointer.fresh = false;
+        let shown = full_section(&full, Some(&pointer), &Seeder::NotConfigured);
+        assert!(shown.contains("not a torrent listed below") && shown.contains("stale"));
+        let none = full_section(&[], None, &Seeder::NotConfigured);
+        assert!(none.contains("not been published") && none.contains("No whole-collection"));
     }
 }
