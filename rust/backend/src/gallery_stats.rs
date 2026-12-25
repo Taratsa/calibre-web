@@ -10,7 +10,7 @@
 //! What is measured, and what is not:
 //! - `busy_ms` of an engine is the time it spent on its pages as seen from here (a remote one includes the network and
 //!   the server's own queue); the GPU or CPU load on a remote host is not visible from this process and is not estimated.
-//! - `bytes` is request body put on the wire to remote engines, every attempt counted.
+//! - `bytes` is request body put on the wire to remote engines and to TurboOCR's layout pass, every attempt counted.
 //! - `cpu_ms` is this process's CPU time (user + system, children it waited for included, so poppler and ImageMagick
 //!   are in it) over the file. It is the local compute cost: the in-process model, rendering and WebP encoding. It is
 //!   read from `/proc/self/stat`; where that does not exist it is left out, never guessed.

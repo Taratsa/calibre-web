@@ -8,7 +8,9 @@ ARG MODELS_PYTHON_VERSION=3.12
 FROM ghcr.io/linuxserver/unrar:latest AS unrar
 # Trixie, not bookworm: the forge binary needs glibc 2.38 (bookworm has 2.36) and the runtime stage is trixie anyway, so the
 # backend now links the same libc and ImageMagick it runs against.
-FROM rust:1.101.0-trixie AS builder
+# Docker Hub has no `rust:1.101.0` image yet, so the newest published one only supplies rustup and 1.101.0 is installed
+# below. Go back to `rust:1.101.0-trixie` (and drop that RUN) once it is published.
+FROM rust:1.100.1-trixie AS builder
 
 ARG BUILD_DATE
 ARG VERSION
@@ -25,6 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     cmake \
     && rm -rf /var/lib/apt/lists/*
+
+RUN rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
 
 WORKDIR /app/calibre-web
 # Cargo config (`-C target-cpu=x86-64-v3` for x86_64 Linux) is read by both `forge build` and plain cargo builds.

@@ -8,7 +8,7 @@
 ## Deployment Pipeline
 
 ### Docker stack (`docker-compose.yml`)
-- `calibre-web-automated` — Rust backend on `:8084` (`Dockerfile`: `rust:1.101.0-trixie` builder compiled with Forge →
+- `calibre-web-automated` — Rust backend on `:8084` (`Dockerfile`: Rust 1.101.0 builder (rustup inside `rust:1.100.1-trixie`; no 1.101.0 image published yet) compiled with Forge →
   `debian:trixie-slim`; Python only in the model-export stage baking ONNX tone/emotion/NER models); host toolchain
   pinned **1.101.0** by `rust-toolchain.toml` (upgraded from 1.100.1, which fixed the 1.100.0 `Iterator` regression).
 - `astro-frontend` — Astro SSR (`frontend/`), public site; Caddy proxies to it.
@@ -38,7 +38,7 @@ docker compose logs -f
 ### Forge (Rust build backend)
 Forge (https://github.com/0xtlt/forge; docs: README, `docs/{cli,docker,ci,architecture,benchmarks}.md`; MIT/Apache-2.0) is
 a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and a shared content-addressed store.
-- **Image build (since 2026-12-21):** `Dockerfile` builder is `rust:1.101.0-trixie` (the forge binary needs glibc 2.38;
+- **Image build (since 2026-12-21):** `Dockerfile` builder is `rust:1.100.1-trixie` + `rustup toolchain install 1.101.0` (the forge binary needs glibc 2.38;
   bookworm has 2.36), installs the pinned release with upstream `install.sh` (`ARG FORGE_VERSION=v0.2.3`; the script
   checks the archive SHA-256, `forge setup` verifies the backend's OpenSSH signature), and runs
   `forge +1.101.0 build --release --locked`. `.cargo/config.toml` sets `-C target-cpu=native` for
@@ -828,6 +828,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 ### Galeri (`/galeri/`, 2026-12-19)
 - Photos of PDF pages + EPUB illustrations. `gallery_scan.rs`: `pdftoppm` (`poppler-utils`, 1800 px long edge) → RF-DETR-Medium (`rust/rfdetr_photo`, threshold 0.45; older crops 0.65), `taratsa_text::onnx_environment()`, CPU (half cores ≤4); crops WebP (`convert`, `gallery::WEBP_QUALITY` 75; covers 80) in `gallery.db` beside `app.db`. Derived data: nothing in `library/`; deleting `gallery.db` costs rescan. Page-by-page commit (resumes first unscanned page; PDF size/mtime change restarts); failed book doesn't stop others; deleted book/format dropped (`gallery::forget`; job prunes gone PDFs).
 - **In-flight window**: `Pool::window()` = `4 x engines + 2` must outlast slowest engine's page (commit is page-ordered). `gallery_scan::advance` claims with `UPDATE scans SET done = ?unit WHERE done = ?unit - 1` in the INSERT tx: two scanners on one page → one stores it, other stops that file (logged); tests `two_scans_cannot_store_the_same_page_twice`, `scans_running_on_different_threads_store_every_page_exactly_once`. Manual second `gallery-scan` halves speed.
+- **TurboOCR first** (`gallery_engines::Backend::Layout`, 2026-12-25): with `TURBOOCR_URL` set every engine asks
+  `/ocr/raw?layout=1&text=0` for `image` regions (≥ 0.45, short side ≥ 96 px) and runs RF-DETR only when there are none
+  or TurboOCR fails (no retry; connection/5xx failure skips it for 60 s). Already-scanned pages are not redone.
+  Benchmark (943 pages): TurboOCR found nothing on 17 of 327 photo pages (fallback covers them), found fewer boxes than
+  RF-DETR on 12 (15 photos, NOT recovered), and flagged 194 extra pages (unreviewed: may include figures or text).
 - **Shared inference**: `gallery_engines.rs` pools in-process model + remote `PHOTO_URL` servers (comma separated) on one queue (`PHOTO_LOCAL=1` adds local). Dead engine's page handed to another, probed back; stops only when all down. `gallery_stats.rs` logs `analysis/gallery_attempts.jsonl`, adds `gallery` to `corpus.json`.
 - **Queue task so `/tasks` shows it**: `docker exec ... gallery-scan` is invisible and killed on restart without history. Loopback `POST http://127.0.0.1:8084/internal/gallery/scan` (`gallery::internal_scan_handler`; 403 other addresses, 404 outside Caddy) queues "Photo Gallery Scan", returns `{"task_id"}`, refuses if queued/running. Restart marks "Interrupted by backend restart"; resumes first unscanned page when queued.
 - Run: dashboard "Scan PDFs for photographs (Galeri)" (`POST /admin/gallery/scan`, job "Photo Gallery Scan") or `taratsa_backend gallery-scan [book id] [page limit]`. Model `rfdetr-medium.onnx` (134 MB, SHA-256 pinned in Dockerfile `models` stage) in `assets/sentiment_model/`; `PHOTO_MODEL_PATH` overrides. ~2.5 s/page CPU (~12,600 PDFs = weeks): slice scans. Quality/GPU/full library unverified.

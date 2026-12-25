@@ -119,7 +119,8 @@ at most four by default). An explicit setting can use all cores in the scanner's
 
 Engines (`gallery_engines.rs`): the in-process RF-DETR model and any number of remote `rfdetr_server`s
 (`rust/rfdetr_photo/src/bin/rfdetr_server.rs`) share ONE queue of pages, each on its own thread, so faster hardware
-simply takes more pages and nothing is split in advance. `PHOTO_URL` lists the servers (comma separated, e.g.
+simply takes more pages and nothing is split in advance. With `TURBOOCR_URL` set, each engine first asks TurboOCR's
+layout model for the page's pictures and runs RF-DETR only when it finds none or does not answer. `PHOTO_URL` lists the servers (comma separated, e.g.
 `http://100.73.167.16:8091`); `PHOTO_LOCAL=1|0` adds or removes the in-process model (unset: used only when `PHOTO_URL`
 is empty, so a one-engine install behaves as before; `PHOTO_THREADS` sizes it). poppler renders ahead while pages are in
 flight (one per engine, plus one), and results are committed in page order, so `scans.done` still means "pages 1..=done
