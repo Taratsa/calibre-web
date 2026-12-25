@@ -1,0 +1,57 @@
+---
+import { emptyReport, type ReportValues } from '~/utils/report';
+
+interface Props {
+  bookId: string;
+  values?: ReportValues;
+}
+
+const { bookId, values = emptyReport(bookId) } = Astro.props;
+// Public key; the secret stays in the backend, which verifies the token. Unset (local runs): no widget, no check.
+const siteKey = process.env.TURNSTILE_SITE_KEY;
+---
+<form method="post" action="/lapor/" class="report-form" data-report-form>
+  <input type="hidden" name="book" value={bookId} />
+  <fieldset>
+    <legend>Jenis laporan</legend>
+    <label><input type="radio" name="kind" value="metadata" checked={values.kind !== 'license'} required /> Metadata keliru (judul, penulis, tahun, kategori, deskripsi, berkas)</label>
+    <label><input type="radio" name="kind" value="license" checked={values.kind === 'license'} /> Lisensi atau hak cipta</label>
+  </fieldset>
+  <label for="report-message">Apa yang keliru? Bila bisa, sertakan yang seharusnya beserta sumbernya.</label>
+  <textarea id="report-message" name="message" rows="6" required minlength="10" maxlength="4000">{values.message}</textarea>
+  <label for="report-name">Nama (opsional)</label>
+  <input id="report-name" name="name" type="text" maxlength="100" autocomplete="name" value={values.name} />
+  <label for="report-email">Surel (wajib untuk laporan lisensi, agar kami dapat membalas)</label>
+  <input id="report-email" name="email" type="email" maxlength="254" autocomplete="email" value={values.email} />
+  {/* Honeypot: hidden from people and assistive technology; only bots fill it. */}
+  <div class="report-trap" aria-hidden="true">
+    <label>Situs web <input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
+  </div>
+  <p class="report-note">
+    Isian ini disimpan untuk menindaklanjuti laporan. Lihat <a href="/kebijakan-privasi/">kebijakan privasi</a>.
+  </p>
+  {siteKey && (
+    <>
+      <div class="cf-turnstile" data-sitekey={siteKey} data-action="report" data-theme="auto" data-size="flexible"></div>
+      <noscript>Verifikasi anti-bot memerlukan JavaScript. Tanpa itu, kirim laporan ke redaksi@taratsa.id.</noscript>
+    </>
+  )}
+  <button type="submit">Kirim laporan</button>
+</form>
+
+<script>
+  // Cloudflare's widget is fetched only once a form is on screen: not for every visitor of a book page, whose form sits
+  // in a closed <details>.
+  const form = document.querySelector('[data-report-form]');
+  if (form?.querySelector('.cf-turnstile')) {
+    const load = () => {
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+      script.async = true;
+      document.head.append(script);
+    };
+    const details = form.closest('details');
+    if (details && !details.open) details.addEventListener('toggle', load, { once: true });
+    else load();
+  }
+</script>

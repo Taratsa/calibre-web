@@ -410,3 +410,18 @@ main.container {
   main.container { padding: 1.25rem 1rem 2.5rem; }
   .site-footer { padding: 1.25rem 1rem; }
 }
+
+/* Report form (/lapor/ and the book page). */
+.book-report { margin-top: 1.5rem; border-top: 1px solid var(--border-subtle); }
+.book-report summary { cursor: pointer; padding: 0.7rem 0; }
+.report-form { display: grid; gap: 0.5rem; max-width: 40rem; margin: 0.5rem 0 1rem; }
+.report-form fieldset { display: grid; gap: 0.25rem; margin: 0; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 4px; }
+.report-form fieldset label { display: flex; align-items: center; gap: 0.5rem; }
+.report-form input[type="text"], .report-form input[type="email"], .report-form textarea {
+  width: 100%; padding: 0.5rem; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+}
+.report-form button { justify-self: start; padding: 0.5rem 1rem; font: inherit; color: var(--bg); background: var(--fg); border: 0; border-radius: 4px; cursor: pointer; }
+.report-form :focus-visible, .book-report summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.report-note { margin: 0; color: var(--muted); font-size: 0.875rem; }
+.report-trap { position: absolute; left: -10000px; }
+.report-flash { padding: 0.75rem; border: 1px solid var(--border); border-radius: 4px; }

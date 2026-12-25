@@ -98,6 +98,7 @@ pub mod reader;
 pub mod readium;
 pub mod rebuild_admin;
 pub mod recovery;
+pub mod reports;
 pub mod restrictions;
 pub mod retired;
 pub mod retired_legacy;
@@ -281,6 +282,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::admin_api::routes())
         .merge(crate::admin_dashboard::routes())
         .merge(crate::agent_admin::routes())
+        .merge(crate::reports::routes())
         .merge(crate::users_admin::routes())
         .merge(crate::audit_admin::routes())
         .merge(crate::logs_admin::routes())

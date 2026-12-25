@@ -61,6 +61,9 @@ pub fn ensure_schema(app_db: &Path) {
     if let Err(error) = crate::agent_changes::ensure_schema(&conn) {
         tracing::error!("cannot prepare agent_change: {error}");
     }
+    if let Err(error) = crate::reports::ensure_schema(&conn) {
+        tracing::error!("cannot prepare book_report: {error}");
+    }
     if let Err(error) = crate::agent_keys::ensure_schema(&conn) {
         tracing::error!("cannot prepare agent_api_key: {error}");
     }

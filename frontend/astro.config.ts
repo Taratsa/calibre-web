@@ -32,6 +32,11 @@ export default defineConfig({
   build: {
     format: 'directory',
   },
+  // The proxy terminates TLS. Without this list Astro ignores Host and X-Forwarded-Proto, sees `http://localhost`, and
+  // its cross-site check refuses the report form's POST.
+  security: {
+    allowedDomains: [{ hostname: 'pustaka.taratsa.id' }, { hostname: '**.onion' }],
+  },
   vite: {
     plugins: [
       noInlineScriptCsp,

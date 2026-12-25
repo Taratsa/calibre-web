@@ -84,7 +84,7 @@ impl Turnstile {
         };
         let success = body.get("success").and_then(serde_json::Value::as_bool) == Some(true);
         if !success {
-            tracing::warn!("Turnstile rejected a login: {body}");
+            tracing::warn!("Turnstile rejected a token: {body}");
         }
         success
     }

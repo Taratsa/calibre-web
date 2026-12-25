@@ -62,6 +62,7 @@ In \`/search/?q=\` a quoted phrase matches whole words in order inside one field
 - [About](${SITE}/about/): Purpose, sources and how to report a copyright or licence error.
 - [Accessibility statement](${SITE}/aksesibilitas/)
 - [Preservation policy](${SITE}/kebijakan-preservasi/): what is kept, how file integrity is checked, and what is not yet done.
+- [Report a metadata or licence problem](${SITE}/lapor/): public form for wrong book metadata and copyright or licence claims.
 - [Privacy policy](${SITE}/kebijakan-privasi/): what is logged on taratsa.id and pustaka.taratsa.id, who processes it, and the visitor's choices.
 - [robots.txt](${SITE}/robots.txt)
 `;

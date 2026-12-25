@@ -54,10 +54,12 @@ async fn data(state: &Arc<AppState>, headers: &HeaderMap) -> Result<serde_json::
                 unavailable
             })?;
             let pending_changes = crate::agent_changes::pending_count(&app_db).unwrap_or(0);
+            let open_reports = crate::reports::open_count(&app_db).unwrap_or(0);
             Some((
                 users,
                 torrent_admin::entries(&app_db).into_iter().next(),
                 pending_changes,
+                open_reports,
             ))
         } else {
             None
@@ -70,7 +72,7 @@ async fn data(state: &Arc<AppState>, headers: &HeaderMap) -> Result<serde_json::
         "name": name, "instance": settings.title, "locale": twofa::locale(headers),
         "admin": admin, "edit": crate::whoami::can_edit(access.role),
     });
-    if let Some((users, newest, pending_changes)) = details {
+    if let Some((users, newest, pending_changes, open_reports)) = details {
         let secret = state.secret(&settings);
         let now = twofa::now();
         let token = session::session_csrf(headers, &secret, now)
@@ -90,6 +92,7 @@ async fn data(state: &Arc<AppState>, headers: &HeaderMap) -> Result<serde_json::
             "users": users, "torrent": torrent, "csrf": session::csrf_token(&secret, &token, now),
             "upload_formats": settings.upload_formats, "workers": state.queue().workers(),
             "max_workers": crate::jobs::MAX_WORKERS, "pending_changes": pending_changes,
+            "open_reports": open_reports,
         });
     }
     Ok(value)

@@ -1,0 +1,65 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import ReportForm from '~/components/ReportForm.astro';
+import { getAllBooks } from '~/data';
+import { bookPath } from '~/utils/book-url';
+import { emptyReport, submitReport } from '~/utils/report';
+
+const request = Astro.request;
+const byId = (value: string) => getAllBooks().find((book) => String(book.id) === value);
+
+let values = emptyReport(Astro.url.searchParams.get('buku') ?? '');
+let error = '';
+if (request.method === 'POST') {
+  const result = await submitReport(request);
+  values = result.values;
+  if (result.ok) {
+    return new Response(null, {
+      status: 303,
+      headers: { Location: `/lapor/?buku=${encodeURIComponent(values.book)}&terkirim=1`, 'Cache-Control': 'no-store' },
+    });
+  }
+  error = result.error;
+  Astro.response.status = result.status;
+}
+const sent = request.method === 'GET' && Astro.url.searchParams.get('terkirim') === '1';
+const book = byId(values.book);
+// A POST answer carries what the visitor typed: never cache it. (GET pages hold nothing personal.)
+if (request.method === 'POST') Astro.response.headers.set('Cache-Control', 'no-store');
+---
+
+<BaseLayout
+  title="Laporkan Metadata atau Lisensi"
+  description="Laporkan metadata yang keliru atau masalah lisensi dan hak cipta pada buku di Pustaka Taratsa."
+  canonical="https://pustaka.taratsa.id/lapor/"
+  noindex={Astro.url.search !== ''}
+>
+  <article class="mx-auto max-w-3xl">
+    <header class="mb-8 border-b pb-6 border-[var(--border-subtle)]">
+      <h1 class="mb-3">Laporkan Metadata atau Lisensi</h1>
+      <p class="m-0 text-[var(--muted)]">
+        Judul, penulis, atau keterangan lain keliru? Sebuah berkas tidak seharusnya tersedia? Beri tahu kami. Laporan
+        hanya dibaca pengelola.
+      </p>
+    </header>
+
+    {sent ? (
+      <p class="report-flash" role="status">
+        Terima kasih, laporan Anda sudah kami terima.
+        {book && <> <a href={`${bookPath(book)}/`}>Kembali ke buku</a></>}
+      </p>
+    ) : book ? (
+      <>
+        <p>Buku yang dilaporkan: <a href={`${bookPath(book)}/`}>{book.title}</a></p>
+        {error && <p class="report-flash" role="alert">{error}</p>}
+        <ReportForm bookId={String(book.id)} values={values} />
+      </>
+    ) : (
+      <p>
+        Buka halaman buku yang ingin dilaporkan, lalu pilih <em>Laporkan kekeliruan</em>. Cari bukunya lewat
+        <a href="/search/">pencarian</a>. Untuk hal lain, kirim surel ke
+        <a href="mailto:redaksi@taratsa.id">redaksi@taratsa.id</a>.
+      </p>
+    )}
+  </article>
+</BaseLayout>

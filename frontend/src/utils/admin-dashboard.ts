@@ -24,6 +24,7 @@ export interface Account {
     users: { id: number; name: string; email: string; downloads: number; role: number }[];
     torrent: { entry: Torrent; state: string } | null;
     pending_changes?: number;
+    open_reports?: number;
   };
 }
 

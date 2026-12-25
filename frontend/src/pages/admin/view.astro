@@ -4,7 +4,7 @@ import { dashboard } from '~/utils/admin-dashboard';
 const account = await dashboard(Astro.request);
 if (account instanceof Response) return account;
 if (!account.dashboard) return new Response(account.locale.startsWith('en') ? 'Only administrators can view the dashboard.' : 'Hanya administrator yang dapat melihat dasbor.', { status: 403 });
-const { users, workers, max_workers, csrf, torrent, pending_changes } = account.dashboard;
+const { users, workers, max_workers, csrf, torrent, pending_changes, open_reports } = account.dashboard;
 const jobs = [
   ['/ocr/scan', 'Precompute OCR cache'], ['/analysis/run', 'Compute text analysis'],
   ['/sentiment/run', 'Compute sentence tone'], ['/admin/entities/run', 'Extract entity mentions'],
@@ -21,6 +21,7 @@ const management = [
   ['/admin/clippings', 'Clippings'], ['/admin/audit_log', 'Audit Log'], ['/admin/logfile', 'Logs'],
   ['/admin/agent-changes', pending_changes ? `Agent changes (${pending_changes} pending)` : 'Agent changes'],
   ['/admin/agent-access', 'Agent access'],
+  ['/admin/reports', open_reports ? `Book reports (${open_reports} open)` : 'Book reports'],
 ];
 const query = Astro.url.searchParams;
 const notice = new Map([

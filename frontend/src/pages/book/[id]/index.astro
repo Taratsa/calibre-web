@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import BookLayout from '~/layouts/BookLayout.astro';
 import Cover from '~/components/Cover.astro';
 import BookGrid from '~/components/BookGrid.astro';
+import ReportForm from '~/components/ReportForm.astro';
 import { entityPath, getAllBooks, getAllCategories, formatBytes, getShelves } from '~/data';
 import type { BookDetail } from '~/data/types';
 import { authorPath } from '~/utils/author-url';
@@ -378,6 +379,10 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
         </section>
       </section>
       </div>
+      <details class="book-report" id="lapor">
+        <summary>Laporkan kekeliruan metadata atau lisensi</summary>
+        <ReportForm bookId={String(book.id)} />
+      </details>
     </div>
   </article>
 

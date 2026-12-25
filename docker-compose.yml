@@ -79,6 +79,8 @@ services:
       - NODE_ENV=production
       - BACKEND_URL=http://calibre-web-automated:8084
       - LUXIR_URL=http://luxir:9400
+      # Public key of the report form's bot check (the backend holds the secret and verifies).
+      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
     volumes:
       # All seed output (index snapshots, books/<id>.json, clippings/, video-transcripts/) is read at request time from
       # here. Baking it into the image made every reseed copy ~120 MB of it through three build layers and re-run the
