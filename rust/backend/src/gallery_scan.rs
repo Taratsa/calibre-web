@@ -79,9 +79,6 @@ struct Run<'a, P: Fn(f64, String), C: Fn() -> bool> {
     pool: Option<Pool>,
     pages: usize,
     photos: usize,
-    /// Detected boxes by source: TurboOCR's, and those only RF-DETR found.
-    layout_boxes: usize,
-    added_boxes: usize,
     skipped: usize,
     /// Files that still need work when the scan began; progress is over these, not every file in the library.
     pending_total: usize,
@@ -156,8 +153,6 @@ pub fn scan(
         pool: None,
         pages: 0,
         photos: 0,
-        layout_boxes: 0,
-        added_boxes: 0,
         skipped: 0,
         busy: std::time::Duration::ZERO,
         loop_started: None,
@@ -194,12 +189,6 @@ pub fn scan(
         "{} page(s) or image(s) scanned, {} photo(s) found, {} file(s) already complete",
         run.pages, run.photos, run.skipped
     );
-    if run.layout_boxes > 0 {
-        summary.push_str(&format!(
-            " ({} from TurboOCR, {} only from RF-DETR)",
-            run.layout_boxes, run.added_boxes
-        ));
-    }
     if let Some(rate) = speed(run.pages, run.busy) {
         summary.push_str(&format!(
             ", detection speed {rate} over {}",
@@ -531,8 +520,6 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         engine.units += 1;
         engine.busy_ms += reply.elapsed.as_millis() as u64;
         if let Ok(done) = &reply.result {
-            self.layout_boxes += done.from_layout;
-            self.added_boxes += done.boxes.len() - done.from_layout;
             engine.bytes += done.bytes_sent;
             engine.retries += u64::from(done.retries);
         }

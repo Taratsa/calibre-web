@@ -6,9 +6,6 @@
 //! worker thread and takes the next page from one shared queue, so a faster engine simply takes more pages: nothing is
 //! split in advance and nothing has to be tuned when the hardware changes.
 //!
-//! When `TURBOOCR_URL` is set, every engine takes TurboOCR's layout `image` regions as the page's pictures and adds only
-//! the RF-DETR boxes that show none of them ([`Backend::Layout`]).
-//!
 //! An engine that stops answering (after its own retries) hands the page it held back to the queue, so another engine
 //! takes it, and then probes its health endpoint until it is back. Only when no engine is left alive does a request fail
 //! with [`DetectorDown`], which ends the scan with what was committed kept.
@@ -47,11 +44,6 @@ pub(crate) type Detection = (f32, f32, f32, f32, f32);
 pub(crate) enum Backend {
     Local(rfdetr_photo::Detector),
     Remote(RemoteDetector),
-    /// TurboOCR's layout model is primary; `fallback` adds only the pictures it did not find.
-    Layout {
-        layout: Arc<LayoutDetector>,
-        fallback: Box<Backend>,
-    },
 }
 
 /// What one detection returned and what it cost the transport.
@@ -62,116 +54,6 @@ pub(crate) struct Detected {
     pub bytes_sent: u64,
     /// Requests made beyond the first (the retries a flaky server needed).
     pub retries: u32,
-    /// How many of `boxes` are TurboOCR's (they come first).
-    pub from_layout: usize,
-}
-
-/// Two boxes show the same picture when their overlap covers more than half of the smaller one. Measured against the
-/// smaller box, not the union, so one detector's single box around two photos still matches the other's two boxes.
-fn same_picture(a: &Detection, b: &Detection) -> bool {
-    let overlap = (a.2.min(b.2) - a.0.max(b.0)).max(0.0) * (a.3.min(b.3) - a.1.max(b.1)).max(0.0);
-    let area = |d: &Detection| (d.2 - d.0).max(0.0) * (d.3 - d.1).max(0.0);
-    overlap > 0.5 * area(a).min(area(b))
-}
-
-/// How long TurboOCR is left alone after it failed to answer, so a dead server does not cost a timeout per page.
-const LAYOUT_COOLDOWN: Duration = Duration::from_secs(60);
-/// A layout box with a shorter side than this (pixels of an 1800 px page) is an icon or ornament.
-const LAYOUT_MIN_EDGE: f32 = 96.0;
-
-/// TurboOCR's layout-only pass (`POST /ocr/raw?layout=1&text=0`), shared by every worker.
-pub(crate) struct LayoutDetector {
-    url: String,
-    client: reqwest::blocking::Client,
-    down_until: Mutex<Option<Instant>>,
-}
-
-#[derive(serde::Deserialize)]
-struct LayoutReply {
-    /// Absent when the model found no region at all.
-    #[serde(default)]
-    layout: Vec<LayoutRegion>,
-}
-
-#[derive(serde::Deserialize)]
-struct LayoutRegion {
-    class: String,
-    confidence: f32,
-    /// Four corners as `[x, y]`.
-    bounding_box: [[f32; 2]; 4],
-}
-
-impl LayoutDetector {
-    pub(crate) fn new(base: &str) -> Result<Self> {
-        Ok(Self {
-            url: format!(
-                "{}/ocr/raw?layout=1&text=0",
-                base.trim().trim_end_matches('/')
-            ),
-            client: reqwest::blocking::Client::builder()
-                .connect_timeout(Duration::from_secs(3))
-                .timeout(Duration::from_secs(30))
-                .build()?,
-            down_until: Mutex::new(None),
-        })
-    }
-
-    /// The `image` regions of `page` and the bytes sent. `None` when TurboOCR could not answer; no retry, the
-    /// fallback model takes the page instead.
-    fn detect(&self, page: &RgbImage, threshold: f32) -> (Option<Vec<Detection>>, u64) {
-        let lock = || {
-            self.down_until
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
-        if lock().is_some_and(|until| Instant::now() < until) {
-            return (None, 0);
-        }
-        let mut jpeg = Vec::new();
-        if let Err(error) =
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(page)
-        {
-            tracing::warn!("[galeri] encoding a page for TurboOCR failed: {error}");
-            return (None, 0);
-        }
-        let sent = jpeg.len() as u64;
-        let reply = self
-            .client
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, "image/jpeg")
-            .body(jpeg)
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::json::<LayoutReply>);
-        match reply {
-            Ok(reply) => (
-                Some(
-                    reply
-                        .layout
-                        .into_iter()
-                        .filter(|r| r.class == "image" && r.confidence >= threshold)
-                        .map(|r| {
-                            let [[x1, y1], _, [x2, y2], _] = r.bounding_box;
-                            (x1, y1, x2, y2, r.confidence)
-                        })
-                        .filter(|&(x1, y1, x2, y2, _)| (x2 - x1).min(y2 - y1) >= LAYOUT_MIN_EDGE)
-                        .collect(),
-                ),
-                sent,
-            ),
-            Err(error) => {
-                tracing::warn!("[galeri] TurboOCR layout failed, using RF-DETR: {error}");
-                // A rejected page (4xx) says nothing about the server.
-                if !error
-                    .status()
-                    .is_some_and(|status| status.is_client_error())
-                {
-                    *lock() = Some(Instant::now() + LAYOUT_COOLDOWN);
-                }
-                (None, sent)
-            }
-        }
-    }
 }
 
 impl Backend {
@@ -181,24 +63,8 @@ impl Backend {
                 boxes: detector.detect(page, threshold)?,
                 bytes_sent: 0,
                 retries: 0,
-                from_layout: 0,
             }),
             Self::Remote(remote) => remote.detect(page, threshold),
-            Self::Layout { layout, fallback } => {
-                let (boxes, sent) = layout.detect(page, threshold);
-                let mut detected = fallback.detect(page, threshold)?;
-                detected.bytes_sent += sent;
-                if let Some(mut boxes) = boxes {
-                    let primary = boxes.len();
-                    detected.boxes.retain(|found| {
-                        !boxes[..primary].iter().any(|own| same_picture(own, found))
-                    });
-                    boxes.append(&mut detected.boxes);
-                    detected.boxes = boxes;
-                    detected.from_layout = primary;
-                }
-                Ok(detected)
-            }
         }
     }
 
@@ -207,8 +73,6 @@ impl Backend {
         match self {
             Self::Local(_) => Ok(()),
             Self::Remote(remote) => remote.ping(),
-            // TurboOCR is optional: an engine is up when its own model is.
-            Self::Layout { fallback, .. } => fallback.ping(),
         }
     }
 }
@@ -326,7 +190,6 @@ impl RemoteDetector {
                             .collect(),
                         bytes_sent: sent,
                         retries: attempt as u32,
-                        from_layout: 0,
                     });
                 }
                 Ok(response) => {
@@ -644,20 +507,6 @@ pub(crate) fn engines_from_env() -> Result<Vec<(EngineKind, Backend)>> {
     if engines.is_empty() {
         return Err(anyhow!("PHOTO_LOCAL is off and PHOTO_URL names no server").context(ModelError));
     }
-    let turboocr = std::env::var("TURBOOCR_URL").unwrap_or_default();
-    if !turboocr.trim().is_empty() {
-        let layout = Arc::new(LayoutDetector::new(&turboocr)?);
-        engines = engines
-            .into_iter()
-            .map(|(kind, backend)| {
-                let backend = Backend::Layout {
-                    layout: Arc::clone(&layout),
-                    fallback: Box::new(backend),
-                };
-                (kind, backend)
-            })
-            .collect();
-    }
     Ok(engines)
 }
 
@@ -769,71 +618,6 @@ mod tests {
             }
         });
         (base, up, served)
-    }
-
-    fn cascade(turboocr: &str, fallback: &str) -> Backend {
-        Backend::Layout {
-            layout: Arc::new(LayoutDetector::new(turboocr).unwrap()),
-            fallback: Box::new(Backend::Remote(RemoteDetector::new(fallback).unwrap())),
-        }
-    }
-
-    #[test]
-    fn overlapping_boxes_are_one_picture_and_separate_ones_are_not() {
-        let big = (0.0, 0.0, 100.0, 200.0, 0.9);
-        assert!(same_picture(&big, &(2.0, 3.0, 99.0, 205.0, 0.5)));
-        // One of two photos that the other detector joined into `big`.
-        assert!(same_picture(&big, &(0.0, 0.0, 100.0, 90.0, 0.5)));
-        assert!(!same_picture(&big, &(90.0, 0.0, 190.0, 200.0, 0.5)));
-        assert!(!same_picture(&big, &(300.0, 0.0, 400.0, 100.0, 0.5)));
-    }
-
-    #[test]
-    fn rfdetr_only_adds_pictures_turboocr_did_not_find() {
-        let found = r#"{"results":[],"layout":[
-            {"class":"image","confidence":0.9,"bounding_box":[[10,20],[210,20],[210,320],[10,320]]},
-            {"class":"header_image","confidence":0.9,"bounding_box":[[0,0],[300,0],[300,300],[0,300]]},
-            {"class":"image","confidence":0.2,"bounding_box":[[0,0],[300,0],[300,300],[0,300]]},
-            {"class":"image","confidence":0.9,"bounding_box":[[0,0],[40,0],[40,40],[0,40]]}]}"#;
-        // Then a picture far from RF-DETR's box, one covering it, and no picture at all.
-        let elsewhere = r#"{"layout":[{"class":"image","confidence":0.9,"bounding_box":[[100,100],[300,100],[300,300],[100,300]]}]}"#;
-        let covering = r#"{"layout":[{"class":"image","confidence":0.9,"bounding_box":[[0,0],[200,0],[200,200],[0,200]]}]}"#;
-        let (turboocr, asked) = canned_server(vec![
-            ("200 OK", found),
-            ("200 OK", elsewhere),
-            ("200 OK", covering),
-            ("200 OK", r#"{"results":[]}"#),
-        ]);
-        let (rfdetr, _up, served) = fake_detector(Duration::ZERO);
-        let mut backend = cascade(&turboocr, &rfdetr);
-        // RF-DETR's fixed box is (1,1,5,5). The first reply's kept region is away from it: both are stored.
-        let first = backend.detect(&page(), 0.45).unwrap();
-        assert_eq!(first.from_layout, 1);
-        assert_eq!(first.boxes[0], (10.0, 20.0, 210.0, 320.0, 0.9));
-        assert_eq!(first.boxes.len(), 2);
-        let second = backend.detect(&page(), 0.45).unwrap();
-        assert_eq!((second.from_layout, second.boxes.len()), (1, 2));
-        let third = backend.detect(&page(), 0.45).unwrap();
-        assert_eq!(third.boxes, vec![(0.0, 0.0, 200.0, 200.0, 0.9)]);
-        let fourth = backend.detect(&page(), 0.45).unwrap();
-        assert_eq!((fourth.from_layout, fourth.boxes.len()), (0, 1));
-        assert_eq!(served.load(Ordering::SeqCst), 4);
-        assert_eq!(asked.join().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn a_failing_turboocr_hands_pages_to_rfdetr_and_is_left_alone_for_a_while() {
-        // One canned answer only: a second request to TurboOCR would be refused, and is not made.
-        let (turboocr, asked) = canned_server(vec![("503 Service Unavailable", "{}")]);
-        let (rfdetr, _up, served) = fake_detector(Duration::ZERO);
-        let mut backend = cascade(&turboocr, &rfdetr);
-        let first = backend.detect(&page(), 0.45).unwrap();
-        let second = backend.detect(&page(), 0.45).unwrap();
-        assert_eq!((first.from_layout, second.from_layout), (0, 0));
-        // Only the first page was sent to TurboOCR; the second went straight to the fallback.
-        assert!(first.bytes_sent > second.bytes_sent);
-        assert_eq!(served.load(Ordering::SeqCst), 2);
-        assert_eq!(asked.join().unwrap().len(), 1);
     }
 
     fn remote(base: &str) -> (EngineKind, Backend) {
