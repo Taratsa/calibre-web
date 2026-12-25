@@ -20,10 +20,14 @@ export interface AgentChangeList {
   pending: AgentProposal[];
   recent: AgentProposal[];
   pending_count: number;
+  page?: number;
+  per_page?: number;
+  pages?: number;
 }
 
-export function agentChanges(request: Request): Promise<AgentChangeList | Response> {
-  return adminJson(request, '/api/admin/agent-changes', (data): data is AgentChangeList => {
+export function agentChanges(request: Request, page = 1): Promise<AgentChangeList | Response> {
+  const query = page > 1 ? `?page=${page}` : '';
+  return adminJson(request, `/api/admin/agent-changes${query}`, (data): data is AgentChangeList => {
     const value = data as AgentChangeList | null;
     return !!value && Array.isArray(value.pending) && Array.isArray(value.recent);
   });

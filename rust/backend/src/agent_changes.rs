@@ -387,12 +387,26 @@ pub fn list(
     book_id: Option<i64>,
     limit: usize,
 ) -> rusqlite::Result<Vec<Proposal>> {
+    list_page(app_db, status, book_id, limit, 0)
+}
+
+/// One page of [`list`], skipping `offset` rows from the newest.
+pub fn list_page(
+    app_db: &Path,
+    status: Option<&str>,
+    book_id: Option<i64>,
+    limit: usize,
+    offset: usize,
+) -> rusqlite::Result<Vec<Proposal>> {
     let conn = authdb::open(app_db)?;
     let mut statement = conn.prepare(&format!(
         "{SELECT} WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR book_id = ?2) \
-         ORDER BY id DESC LIMIT ?3"
+         ORDER BY id DESC LIMIT ?3 OFFSET ?4"
     ))?;
-    let rows = statement.query_map(params![status, book_id, limit as i64], read_proposal)?;
+    let rows = statement.query_map(
+        params![status, book_id, limit as i64, offset as i64],
+        read_proposal,
+    )?;
     rows.collect()
 }
 

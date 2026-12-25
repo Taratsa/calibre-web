@@ -159,7 +159,8 @@ takes `{"changes": {"field": value, ...}, "note": "optional"}` and stores a PEND
 a proposal cannot clear a field (empty string/list, empty authors/tags/languages, rating 0, pubdate 0101-01-01 are
 refused); the allowed fields and bounds are in `agent_changes::canonicalize`. Nothing touches `metadata.db` until a
 signed-in superadmin approves it at `/admin/agent-changes` (`src/agent_admin.rs` serves the session JSON
-`GET /api/admin/agent-changes` and the CSRF-protected form posts `POST /admin/agent-changes/<id>/approve|reject`;
+`GET /api/admin/agent-changes?page=N` and the CSRF-protected form posts `POST /admin/agent-changes/<id>/approve|reject`;
+review 50 pending proposals per page, newest first. Select all on this page affects only those rows; Apply all pages includes every pending proposal.
 `POST /admin/agent-changes/apply` approves the ticked `ids` (`scope=selected`) or every pending proposal (`scope=all`) in
 one request, applying each through the same `agent_changes::approve` path and redirecting with
 `?done=applied&count=N[&skipped=M]` or the single-decision error codes).

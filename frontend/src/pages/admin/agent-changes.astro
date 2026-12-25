@@ -2,6 +2,7 @@
 import AdminLayout from '~/layouts/AdminLayout.astro';
 import { dashboard } from '~/utils/admin-dashboard';
 import { agentChanges } from '~/utils/agent-changes';
+import { pageWindow } from '~/utils/pagination';
 
 const account = await dashboard(Astro.request, '/admin/agent-changes');
 if (account instanceof Response) return account;
@@ -13,7 +14,10 @@ if (!account.dashboard) {
     { status: 403 },
   );
 }
-const data = await agentChanges(Astro.request);
+const query = Astro.url.searchParams;
+const requestedPage = Number.parseInt(query.get('page') ?? '1', 10);
+const pageParam = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+const data = await agentChanges(Astro.request, pageParam);
 if (data instanceof Response) return data;
 const { pending, recent } = data;
 const csrf = account.dashboard.csrf;
@@ -49,7 +53,21 @@ function show(value: unknown): string {
   return text.length ? text : '—';
 }
 
-const query = Astro.url.searchParams;
+function preview(value: unknown, max = 110): string {
+  const text = show(value).replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+const totalPending = Number.isFinite(data.pending_count) ? data.pending_count : pending.length;
+const pageNumber = typeof data.page === 'number' && data.page > 0 ? data.page : 1;
+const perPage = typeof data.per_page === 'number' && data.per_page > 0 ? data.per_page : Math.max(pending.length, 1);
+const pageCount = typeof data.pages === 'number' ? data.pages : Math.ceil(totalPending / perPage);
+const firstShown = pending.length ? (pageNumber - 1) * perPage + 1 : 0;
+const lastShown = pending.length ? firstShown + pending.length - 1 : 0;
+const pageHref = (target: number) => (target > 1 ? `/admin/agent-changes?page=${target}` : '/admin/agent-changes');
+
+const pager = pageWindow(pageNumber, pageCount);
+
 const notices: [string, string, string][] = [
   ['done', 'approved', t('Change approved and applied.', 'Perubahan disetujui dan diterapkan.')],
   ['done', 'rejected', t('Change rejected. Nothing was written.', 'Perubahan ditolak. Tidak ada yang ditulis.')],
@@ -88,64 +106,129 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
   </p>
 
   <section class="plain-section">
-    <h2>{t('Pending', 'Menunggu')} ({pending.length})</h2>
+    <div class="agent-section-head">
+      <h2>{t('Pending', 'Menunggu')} ({totalPending})</h2>
+      {pending.length > 0 && pageCount > 1 && (
+        <p class="plain-muted">
+          {t(`Showing ${firstShown}–${lastShown} of ${totalPending} · page ${pageNumber} of ${pageCount}`,
+             `Menampilkan ${firstShown}–${lastShown} dari ${totalPending} · halaman ${pageNumber} dari ${pageCount}`)}
+        </p>
+      )}
+    </div>
     {pending.length === 0 && <p class="plain-muted">{t('No pending proposals.', 'Tidak ada usulan yang menunggu.')}</p>}
     {pending.length > 0 && (
-      <form id="bulk-apply" method="post" action="/admin/agent-changes/apply" class="plain-actions">
-        <input type="hidden" name="csrf_token" value={csrf} />
-        <label>
-          <input type="checkbox" id="select-all-proposals" />
-          {t('Select all', 'Pilih semua')}
-        </label>
-        <button type="submit" name="scope" value="selected">{t('Apply selected', 'Terapkan yang dipilih')}</button>
-        <button type="submit" name="scope" value="all" formnovalidate>
-          {t('Apply all', 'Terapkan semua')} ({pending.length})
-        </button>
-      </form>
+      <>
+        {pageCount > 1 && (
+          <nav class="agent-pager" aria-label={t('Pages', 'Halaman')}>
+            {pageNumber > 1 && <a href={pageHref(pageNumber - 1)} rel="prev">{t('Previous', 'Sebelumnya')}</a>}
+            {pager.map((item) =>
+              item === '…' ? (
+                <span class="agent-page-gap" aria-hidden="true">…</span>
+              ) : item === pageNumber ? (
+                <span class="agent-page-current" aria-current="page">{item}</span>
+              ) : (
+                <a href={pageHref(item)}>{item}</a>
+              ),
+            )}
+            {pageNumber < pageCount && <a href={pageHref(pageNumber + 1)} rel="next">{t('Next', 'Berikutnya')}</a>}
+          </nav>
+        )}
+        <form id="bulk-apply" method="post" action="/admin/agent-changes/apply" class="agent-bulk">
+          <input type="hidden" name="csrf_token" value={csrf} />
+          <input type="hidden" name="page" value={pageNumber} />
+          <label class="agent-inline-check">
+            <input type="checkbox" id="select-all-proposals" />
+            {t('Select all on this page', 'Pilih semua di halaman ini')}
+          </label>
+          <span id="bulk-selected-count" class="plain-muted" data-message={t('{n} selected', '{n} dipilih')} role="status" aria-live="polite"></span>
+          <button type="submit" name="scope" value="selected">{t('Apply selected', 'Terapkan yang dipilih')}</button>
+          <button type="submit" name="scope" value="all" class="agent-button-quiet"
+            data-confirm={t('Apply every pending proposal across all pages, including any new arrivals?', 'Terapkan semua usulan di seluruh halaman, termasuk yang baru masuk?')}>
+            {t('Apply all pages', 'Terapkan semua halaman')} ({totalPending})
+          </button>
+        </form>
+        <ol class="agent-list">
+          {pending.map((proposal) => {
+            const fields = Object.entries(proposal.changes);
+            return (
+              <li class="agent-item" id={`proposal-${proposal.id}`}>
+                <div class="agent-item-head">
+                  <label class="agent-select">
+                    <input type="checkbox" name="ids" value={proposal.id} form="bulk-apply"
+                      aria-label={t(`Select proposal #${proposal.id}`, `Pilih usulan #${proposal.id}`)} />
+                  </label>
+                  <div class="agent-item-main">
+                    <p class="agent-title">
+                      <span class="plain-badge">#{proposal.id}</span>{' '}
+                      <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
+                    </p>
+                    <p class="agent-meta plain-muted">
+                      {t('Proposed', 'Diusulkan')} {proposal.created_at} UTC{proposal.note ? ` — ${proposal.note}` : ''}
+                    </p>
+                  </div>
+                  <div class="agent-item-actions">
+                    <form method="post" action={`/admin/agent-changes/${proposal.id}/approve`}>
+                      <input type="hidden" name="csrf_token" value={csrf} />
+                      <input type="hidden" name="page" value={pageNumber} />
+                      <button type="submit">{t('Approve and apply', 'Setujui dan terapkan')}</button>
+                    </form>
+                    <form method="post" action={`/admin/agent-changes/${proposal.id}/reject`}>
+                      <input type="hidden" name="csrf_token" value={csrf} />
+                      <input type="hidden" name="page" value={pageNumber} />
+                      <button type="submit" class="agent-button-quiet">{t('Reject', 'Tolak')}</button>
+                    </form>
+                  </div>
+                </div>
+                <details class="agent-diff">
+                  <summary>
+                    <span class="agent-preview">
+                      {fields.map(([field, proposed]) => (
+                        <span class="agent-preview-item">
+                          <span class="agent-preview-label">{LABELS[field] ?? field}:</span> {preview(proposed)}
+                        </span>
+                      ))}
+                    </span>
+                    <span class="agent-diff-hint">{t('Compare', 'Bandingkan')}</span>
+                  </summary>
+                  <div class="plain-table-wrap">
+                    <table>
+                      <thead>
+                        <tr><th>{t('Field', 'Kolom')}</th><th>{t('Current', 'Saat ini')}</th><th>{t('Proposed', 'Usulan')}</th></tr>
+                      </thead>
+                      <tbody>
+                        {fields.map(([field, proposed]) => (
+                          <tr>
+                            <th scope="row">{LABELS[field] ?? field}</th>
+                            <td class="plain-muted"><div class="agent-value">{show(proposal.current ? proposal.current[field] : null)}</div></td>
+                            <td><strong class="agent-value">{show(proposed)}</strong></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              </li>
+            );
+          })}
+        </ol>
+        {pageCount > 1 && (
+          <nav class="agent-pager" aria-label={t('Pages', 'Halaman')}>
+            {pageNumber > 1 && <a href={pageHref(pageNumber - 1)} rel="prev">{t('Previous', 'Sebelumnya')}</a>}
+            {pager.map((item) =>
+              item === '…' ? (
+                <span class="agent-page-gap" aria-hidden="true">…</span>
+              ) : item === pageNumber ? (
+                <span class="agent-page-current" aria-current="page">{item}</span>
+              ) : (
+                <a href={pageHref(item)}>{item}</a>
+              ),
+            )}
+            {pageNumber < pageCount && <a href={pageHref(pageNumber + 1)} rel="next">{t('Next', 'Berikutnya')}</a>}
+          </nav>
+        )}
+        <script is:inline src="/static/js/agent-changes.js" defer></script>
+      </>
     )}
-    {pending.map((proposal) => (
-      <article class="plain-section">
-        <label class="plain-muted" style="display: inline-flex; align-items: center; gap: .4rem">
-          <input type="checkbox" name="ids" value={proposal.id} form="bulk-apply" required
-            aria-label={t(`Apply proposal #${proposal.id}`, `Terapkan usulan #${proposal.id}`)} />
-          {t('Select', 'Pilih')} #{proposal.id}
-        </label>
-        <h3>
-          #{proposal.id} · <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
-        </h3>
-        <p class="plain-muted">
-          {t('Proposed', 'Diusulkan')} {proposal.created_at} UTC{proposal.note ? ` — ${proposal.note}` : ''}
-        </p>
-        <div class="plain-table-wrap">
-          <table>
-            <thead>
-              <tr><th>{t('Field', 'Kolom')}</th><th>{t('Current', 'Saat ini')}</th><th>{t('Proposed', 'Usulan')}</th></tr>
-            </thead>
-            <tbody>
-              {Object.entries(proposal.changes).map(([field, proposed]) => (
-                <tr>
-                  <td>{LABELS[field] ?? field}</td>
-                  <td class="plain-muted"><span style="white-space: pre-wrap">{show(proposal.current ? proposal.current[field] : null)}</span></td>
-                  <td><strong><span style="white-space: pre-wrap">{show(proposed)}</span></strong></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div class="plain-actions">
-          <form method="post" action={`/admin/agent-changes/${proposal.id}/approve`}>
-            <input type="hidden" name="csrf_token" value={csrf} />
-            <button type="submit">{t('Approve and apply', 'Setujui dan terapkan')}</button>
-          </form>
-          <form method="post" action={`/admin/agent-changes/${proposal.id}/reject`}>
-            <input type="hidden" name="csrf_token" value={csrf} />
-            <button type="submit">{t('Reject', 'Tolak')}</button>
-          </form>
-          <a class="button" href={`/admin/book/${proposal.book_id}`}>{t('Open in book editor', 'Buka di editor buku')}</a>
-        </div>
-      </article>
-    ))}
-    {pending.length > 0 && <script is:inline src="/static/js/agent-changes.js" defer></script>}
   </section>
 
   <section class="plain-section">

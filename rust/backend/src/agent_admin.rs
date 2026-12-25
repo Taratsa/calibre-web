@@ -2,8 +2,9 @@
 //!
 //! The review page itself is Astro (`frontend/src/pages/admin/agent-changes.astro`, like `/admin/view`); this module
 //! serves the session-authenticated pieces next to it:
-//! - `GET /api/admin/agent-changes`: pending proposals with their book's current field values and recent decisions,
-//!   read by Astro server-side with the browser's session cookie (mirrors `/api/admin/dashboard`).
+//! - `GET /api/admin/agent-changes?page=N[&per_page=M]` (default 50 per page, max 200): one page of pending proposals
+//!   with their book's current field values, the true pending total, and recent decisions, read by Astro server-side
+//!   with the browser's session cookie (mirrors `/api/admin/dashboard`).
 //! - `POST /admin/agent-changes/<id>/approve|reject`: the form actions, gated on a real signed-in `ROLE_ADMIN` account
 //!   and Flask-WTF CSRF, redirecting back to `/admin/agent-changes?done=…` or `?error=…`.
 //! - `POST /admin/agent-changes/apply`: bulk approval of ticked `ids` (`scope=selected`) or every pending proposal
@@ -21,7 +22,7 @@ use crate::twofa::{client_ip, csrf_ok, field, now, parse_form, redirect};
 use crate::{AppState, agent_changes, agent_keys, authdb, session, settings};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -31,6 +32,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const PAGE: &str = "/admin/agent-changes";
+/// Pending proposals shown per page of the review page unless `per_page` asks otherwise (capped at 200).
+const PENDING_PER_PAGE: usize = 50;
+const PENDING_MAX_PER_PAGE: usize = 200;
 const FORBIDDEN: (&str, &str) = (
     "Only administrators can review agent changes.",
     "Hanya administrator yang dapat meninjau perubahan agen.",
@@ -128,7 +132,11 @@ fn item(
     })
 }
 
-async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let settings = match state.settings().await {
         Ok(settings) => (*settings).clone(),
         Err(_) => {
@@ -151,13 +159,37 @@ async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
             json!({"error": "Only administrators can review agent changes"}),
         );
     }
+    let per_page = query
+        .get("per_page")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(PENDING_PER_PAGE)
+        .clamp(1, PENDING_MAX_PER_PAGE);
+    let requested_page = query
+        .get("page")
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|page| *page > 0)
+        .unwrap_or(1);
     let app_db = state.app_db.clone();
     let metadata_path = settings.metadata_db();
     let result = tokio::task::spawn_blocking(move || -> Result<Value, rusqlite::Error> {
         let names = settings::open_read_only(&app_db)
             .map(|conn| user_names(&conn))
             .unwrap_or_default();
-        let pending = agent_changes::list(&app_db, Some("pending"), None, 200)?;
+        // The total comes from the database: `list_page` only returns the current page.
+        let total = agent_changes::pending_count(&app_db)?;
+        let pages = (total.max(0) as usize).div_ceil(per_page);
+        let page = if pages == 0 {
+            1
+        } else {
+            requested_page.min(pages)
+        };
+        let pending = agent_changes::list_page(
+            &app_db,
+            Some("pending"),
+            None,
+            per_page,
+            (page - 1) * per_page,
+        )?;
         let recent = agent_changes::recent_decided(&app_db, 20)?;
         let metadata = settings::open_read_only(&metadata_path).ok();
         let pending: Vec<Value> = pending
@@ -168,7 +200,14 @@ async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
             .iter()
             .map(|proposal| item(proposal, metadata.as_ref(), &names))
             .collect();
-        Ok(json!({ "pending": pending, "recent": recent, "pending_count": pending.len() }))
+        Ok(json!({
+            "pending": pending,
+            "recent": recent,
+            "pending_count": total,
+            "page": page,
+            "per_page": per_page,
+            "pages": pages,
+        }))
     })
     .await;
     match result {
@@ -383,6 +422,15 @@ struct BulkOutcome {
     skipped: usize,
 }
 
+/// `&page=N` from the hidden `page` field of the review forms (only past page 1), so a decision or bulk apply returns
+/// to the page the admin was looking at.
+fn page_suffix(form: &[(String, String)]) -> String {
+    match field(form, "page").and_then(|value| value.parse::<usize>().ok()) {
+        Some(page) if page > 1 => format!("&page={page}"),
+        _ => String::new(),
+    }
+}
+
 /// `POST /admin/agent-changes/apply`: approves several pending proposals in one request (admin + CSRF). `scope=all`
 /// applies every pending proposal; otherwise only the ticked `ids`. Each proposal goes through the same
 /// `agent_changes::approve` claim/apply path as a single decision, so a proposal already decided elsewhere is skipped,
@@ -397,8 +445,9 @@ async fn apply_many(
         Err(response) => return *response,
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
+    let page = page_suffix(&form);
     if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
-        return redirect_303(&format!("{PAGE}?error=csrf"));
+        return redirect_303(&format!("{PAGE}?error=csrf{page}"));
     }
     let apply_all = field(&form, "scope") == Some("all");
     let ids: Vec<i64> = if apply_all {
@@ -407,9 +456,9 @@ async fn apply_many(
             Ok(Ok(ids)) => ids,
             Ok(Err(failure)) => {
                 tracing::warn!(%failure, "listing pending agent changes failed");
-                return redirect_303(&format!("{PAGE}?error=db"));
+                return redirect_303(&format!("{PAGE}?error=db{page}"));
             }
-            Err(_) => return redirect_303(&format!("{PAGE}?error=db")),
+            Err(_) => return redirect_303(&format!("{PAGE}?error=db{page}")),
         }
     } else {
         let mut ids: Vec<i64> = form
@@ -425,7 +474,7 @@ async fn apply_many(
         if apply_all {
             return redirect_303(PAGE);
         }
-        return redirect_303(&format!("{PAGE}?error=select"));
+        return redirect_303(&format!("{PAGE}?error=select{page}"));
     }
     let (app_db, settings) = (state.app_db.clone(), admin.settings.clone());
     let (admin_id, ip) = (admin.id, client_ip(&headers));
@@ -449,7 +498,7 @@ async fn apply_many(
     })
     .await;
     let Ok(outcome) = outcome else {
-        return redirect_303(&format!("{PAGE}?error=db"));
+        return redirect_303(&format!("{PAGE}?error=db{page}"));
     };
     let skipped = outcome.failed + outcome.skipped;
     if outcome.applied > 0 {
@@ -457,11 +506,12 @@ async fn apply_many(
         if skipped > 0 {
             location.push_str(&format!("&skipped={skipped}"));
         }
+        location.push_str(&page);
         redirect_303(&location)
     } else if outcome.failed > 0 {
-        redirect_303(&format!("{PAGE}?error=failed"))
+        redirect_303(&format!("{PAGE}?error=failed{page}"))
     } else {
-        redirect_303(&format!("{PAGE}?error=conflict"))
+        redirect_303(&format!("{PAGE}?error=conflict{page}"))
     }
 }
 
@@ -477,8 +527,9 @@ async fn decide(
         Err(response) => return *response,
     };
     let form = parse_form(&String::from_utf8_lossy(&body));
+    let page = page_suffix(&form);
     if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
-        return redirect_303(&format!("{PAGE}?error=csrf"));
+        return redirect_303(&format!("{PAGE}?error=csrf{page}"));
     }
     let (app_db, settings) = (state.app_db.clone(), admin.settings.clone());
     let (admin_id, ip) = (admin.id, client_ip(&headers));
@@ -502,16 +553,16 @@ async fn decide(
     })
     .await;
     let location = match outcome {
-        Ok(Ok(Outcome::Applied)) => format!("{PAGE}?done=approved&id={id}"),
-        Ok(Ok(Outcome::Rejected)) => format!("{PAGE}?done=rejected&id={id}"),
-        Ok(Ok(Outcome::Failed)) => format!("{PAGE}?error=failed&id={id}"),
-        Ok(Ok(Outcome::NotFound)) => format!("{PAGE}?error=notfound"),
-        Ok(Ok(Outcome::Conflict)) => format!("{PAGE}?error=conflict"),
+        Ok(Ok(Outcome::Applied)) => format!("{PAGE}?done=approved&id={id}{page}"),
+        Ok(Ok(Outcome::Rejected)) => format!("{PAGE}?done=rejected&id={id}{page}"),
+        Ok(Ok(Outcome::Failed)) => format!("{PAGE}?error=failed&id={id}{page}"),
+        Ok(Ok(Outcome::NotFound)) => format!("{PAGE}?error=notfound{page}"),
+        Ok(Ok(Outcome::Conflict)) => format!("{PAGE}?error=conflict{page}"),
         Ok(Err(failure)) => {
             tracing::warn!(?failure, "agent change decision failed");
-            format!("{PAGE}?error=db")
+            format!("{PAGE}?error=db{page}")
         }
-        Err(_) => format!("{PAGE}?error=db"),
+        Err(_) => format!("{PAGE}?error=db{page}"),
     };
     redirect_303(&location)
 }

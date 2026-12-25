@@ -702,6 +702,49 @@ async fn agent_proposals_need_a_real_admin_to_change_metadata() {
     .await;
     assert_eq!(r.status, StatusCode::CREATED);
     let other_id = agent_json(&r.body)["id"].as_i64().unwrap();
+    // The pending list is paged and reports the real total (not just the rows returned): page 2 of 2 holds the
+    // older proposal, an out-of-range page clamps to the last, and a form with a page keeps it on the redirect.
+    let r = call(
+        &f,
+        "GET",
+        "/api/admin/agent-changes?per_page=1&page=2",
+        None,
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let paged = agent_json(&r.body);
+    assert_eq!(paged["pending_count"], 2);
+    assert_eq!(paged["page"], 2);
+    assert_eq!(paged["per_page"], 1);
+    assert_eq!(paged["pages"], 2);
+    assert_eq!(paged["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(paged["pending"][0]["id"], selected_id);
+    let r = call(
+        &f,
+        "GET",
+        "/api/admin/agent-changes?per_page=1&page=99",
+        None,
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(agent_json(&r.body)["page"], 2);
+    let r = call(
+        &f,
+        "POST",
+        "/admin/agent-changes/apply",
+        None,
+        Some(&admin),
+        Some("scope=selected&page=2".to_owned()),
+    )
+    .await;
+    assert_eq!(
+        r.location(),
+        "/admin/agent-changes?error=csrf&page=2",
+        "the hidden page field is kept on the error redirect; no id was applied"
+    );
     let status = |id: i64| -> String {
         Connection::open(&f.app_db)
             .unwrap()
