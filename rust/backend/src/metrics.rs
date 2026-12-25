@@ -16,6 +16,7 @@
 
 use crate::AppState;
 use crate::pyjson::{Py, dumps};
+use crate::scan_metrics::ScanMetrics;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
@@ -240,6 +241,7 @@ impl Registry {
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry::new());
+static SCANS: LazyLock<Mutex<ScanMetrics>> = LazyLock::new(Mutex::default);
 static MCP_CALLS: LazyLock<Mutex<BTreeMap<(String, String), f64>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
@@ -575,7 +577,38 @@ fn render(registry: &Registry, uptime_seconds: f64, now_seconds: f64) -> String 
 
 async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     let uptime = state.started.elapsed().as_secs_f64();
-    let body = render(&registry(), uptime, unix_now());
+    let mut body = render(&registry(), uptime, unix_now());
+    let running = state.queue().running();
+    if !running.is_empty() {
+        body.push_str("# TYPE taratsa_task_progress gauge\n");
+        for (name, progress) in running {
+            sample(
+                &mut body,
+                "taratsa_task_progress",
+                &[("task", name)],
+                progress,
+            );
+        }
+    }
+    // The first scrape after a start reads both attempt logs whole.
+    match tokio::task::spawn_blocking(move || {
+        SCANS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .render(&crate::gallery_stats::default_cache_dir(), &mut body);
+        body
+    })
+    .await
+    {
+        Ok(body) => text_response(body),
+        Err(error) => {
+            tracing::error!("[metrics] rendering failed: {error}");
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+fn text_response(body: String) -> Response {
     let mut response = Body::from(body).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,

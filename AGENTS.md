@@ -551,6 +551,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   external commits incl. WAL. Other `open_read_only` (~54, incl. `load_access`) per call; move only with freshness test.
   Tests: `settings::reader_tests`.
 
+### Scan metrics (`/metrics`)
+- `scan_metrics.rs` sums `taratsa_ocr_*` / `taratsa_gallery_*` counters from `analysis/{ocr,gallery}_attempts.jsonl`
+  (server and CLI scans alike; new lines only, reread after restart). `taratsa_task_progress{task}` covers queue tasks
+  only, not the `ocr-scan` CLI. Alloy (`~/workspaces/openobserve/config.alloy`) scrapes it into OpenObserve.
+
 ### Admin UI
 - Askama (`rust/backend/templates`) + `frontend/public/static/plain.css`; Flask UI/`cps/static` gone. htmx vendored,
   signed-in only; CSRF once `<body hx-headers='{"X-CSRFToken": ...}'>`.

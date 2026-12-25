@@ -102,6 +102,7 @@ pub mod reports;
 pub mod restrictions;
 pub mod retired;
 pub mod retired_legacy;
+pub mod scan_metrics;
 pub mod schedule_admin;
 pub mod secretbox;
 pub mod security;

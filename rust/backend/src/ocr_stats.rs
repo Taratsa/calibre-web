@@ -235,7 +235,7 @@ fn read_log(cache_dir: &Path) -> Vec<Logged> {
 
 /// Groups a failure message into a few readable causes, so the public page can say "TurboOCR unreachable" instead of
 /// listing 200 different URLs.
-fn reason_group(reason: &str) -> &'static str {
+pub(crate) fn reason_group(reason: &str) -> &'static str {
     let lower = reason.to_lowercase();
     if lower.contains("request failed")
         || lower.contains("connect")

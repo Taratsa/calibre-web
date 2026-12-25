@@ -552,6 +552,16 @@ impl Queue {
         }
     }
 
+    /// Name and progress (`0..=1`) of the tasks running now.
+    pub fn running(&self) -> Vec<(String, f64)> {
+        let records = self.shared.records.lock().expect("task list lock");
+        records
+            .iter()
+            .filter(|record| record.view.stat == Stat::Started)
+            .map(|record| (record.view.name.clone(), record.view.progress))
+            .collect()
+    }
+
     /// Every listed task, oldest first (`WorkerThread.tasks`).
     pub fn tasks(&self) -> Vec<TaskView> {
         let records = self.shared.records.lock().expect("task list lock");
