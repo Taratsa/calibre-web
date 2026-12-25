@@ -26,13 +26,14 @@ function videoUrl(video: FilmVideo): string {
 
 export function renderVideoSitemap(videos: FilmVideo[]): string {
   const entries = videos.flatMap((video) => {
-    if (!video.thumbnail) return []
+    // Google needs a thumbnail and a player it can embed. A video whose owner refuses embedding cannot be played in
+    // Search results: leave it out (the page stays in the main sitemap), the deprecated allow_embed="no" attribute
+    // does not prevent the reported sitemap error.
+    if (!video.thumbnail || video.embeddable === false) return []
 
     const uploadDate = videoUploadDate(video)
     const publicationDate = uploadDate ? `<video:publication_date>${escapeXml(uploadDate)}</video:publication_date>` : ''
-    const player = video.embedUrl
-      ? `<video:player_loc${video.embeddable === undefined ? '' : ` allow_embed="${video.embeddable ? 'yes' : 'no'}"`}>${escapeXml(video.embedUrl)}</video:player_loc>`
-      : ''
+    const player = video.embedUrl ? `<video:player_loc>${escapeXml(video.embedUrl)}</video:player_loc>` : ''
     const description = trimText(videoDescription(video), 2048)
     const title = trimText(video.providerTitle, 100)
     return [`<url><loc>${escapeXml(videoUrl(video))}</loc><video:video><video:thumbnail_loc>${escapeXml(video.thumbnail)}</video:thumbnail_loc><video:title>${escapeXml(title)}</video:title><video:description>${escapeXml(description)}</video:description>${player}${publicationDate}</video:video></url>`]

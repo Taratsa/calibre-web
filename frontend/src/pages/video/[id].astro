@@ -42,7 +42,8 @@ const videoJsonLd = {
   description: videoMetaDescription(video),
   thumbnailUrl: video.thumbnail ? [video.thumbnail] : undefined,
   uploadDate,
-    embedUrl: video.embedUrl || undefined,
+  // A player that refuses embedding is not a useful VideoObject.embedUrl; the page links to YouTube instead.
+  embedUrl: video.embeddable === false ? undefined : video.embedUrl || undefined,
   publisher: video.channel && video.channel !== 'Kanal tidak tersedia'
     ? { '@type': 'Organization', name: video.channel, url: video.channelUrl }
     : undefined,

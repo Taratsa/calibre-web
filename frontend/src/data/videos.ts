@@ -45,6 +45,8 @@ export interface FilmVideo extends CrawledVideo {
 
 const summaries = readDataJson<Record<string, string>>('video-summaries', false)
 const unavailableIds = new Set(readDataJson<string[]>('video-unavailable', false))
+// Owner disallows embedding (oEmbed refuses it, or the record already says so): link to YouTube instead of an iframe.
+const nonEmbeddableIds = new Set(readDataJson<string[]>('video-nonembed', false))
 
 const entities: Record<string, string> = {
   '&amp;': '&',
@@ -145,6 +147,7 @@ export const videos: FilmVideo[] = dedupeById(
       thumbnail: unavailableIds.has(video.id) ? null : httpUrl(video.thumbnailUrl) ?? thumbnailFor(video),
       summary: summaries[video.id],
       unavailable: unavailableIds.has(video.id),
+      embeddable: video.embeddable === false || nonEmbeddableIds.has(video.id) ? false : video.embeddable,
       sourceLabel: labelFor(video.type),
       sourceDomain: domainFor(httpUrl(video.sourceUrl) ?? ''),
       channel: video.channel || 'Kanal tidak tersedia',

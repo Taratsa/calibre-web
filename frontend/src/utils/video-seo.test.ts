@@ -82,8 +82,16 @@ describe('renderVideoSitemap', () => {
     expect(xml).not.toContain('</url>,');
     expect(xml.match(/<url>/g)?.length).toBe(2);
   });
-  test('a video the owner does not let sites embed says so', () => {
-    expect(renderVideoSitemap([video({ embeddable: false })])).toContain('<video:player_loc allow_embed="no">');
+  test('a video the owner does not let sites embed is left out of the video sitemap', () => {
+    const xml = renderVideoSitemap([video({ embeddable: false }), video({ id: 'second' })]);
+    expect(xml).not.toContain('/video/abc_DEF-123/</loc>');
+    expect(xml).toContain('/video/second/</loc>');
+    expect(xml).not.toContain('allow_embed');
+  });
+  test('an embeddable video has a player_loc without the deprecated allow_embed attribute', () => {
+    const xml = renderVideoSitemap([video()]);
+    expect(xml).toContain('<video:player_loc>https://www.youtube.com/embed/abc_DEF-123</video:player_loc>');
+    expect(xml).not.toContain('allow_embed');
   });
   test('a video without a thumbnail is left out: Google needs one', () => {
     const xml = renderVideoSitemap([video({ thumbnail: null }), video({ id: 'second' })]);
