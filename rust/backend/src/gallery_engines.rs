@@ -6,8 +6,8 @@
 //! worker thread and takes the next page from one shared queue, so a faster engine simply takes more pages: nothing is
 //! split in advance and nothing has to be tuned when the hardware changes.
 //!
-//! When `TURBOOCR_URL` is set, every engine asks TurboOCR's layout model for the page's `image` regions first and runs
-//! RF-DETR only when there are none or TurboOCR does not answer ([`Backend::Layout`]).
+//! When `TURBOOCR_URL` is set, every engine takes TurboOCR's layout `image` regions as the page's pictures and adds only
+//! the RF-DETR boxes that show none of them ([`Backend::Layout`]).
 //!
 //! An engine that stops answering (after its own retries) hands the page it held back to the queue, so another engine
 //! takes it, and then probes its health endpoint until it is back. Only when no engine is left alive does a request fail
@@ -47,7 +47,7 @@ pub(crate) type Detection = (f32, f32, f32, f32, f32);
 pub(crate) enum Backend {
     Local(rfdetr_photo::Detector),
     Remote(RemoteDetector),
-    /// TurboOCR's layout model first; `fallback` only for a page it finds no picture on, or cannot answer.
+    /// TurboOCR's layout model is primary; `fallback` adds only the pictures it did not find.
     Layout {
         layout: Arc<LayoutDetector>,
         fallback: Box<Backend>,
@@ -62,8 +62,16 @@ pub(crate) struct Detected {
     pub bytes_sent: u64,
     /// Requests made beyond the first (the retries a flaky server needed).
     pub retries: u32,
-    /// The boxes are TurboOCR's, so no RF-DETR model ran.
-    pub layout: bool,
+    /// How many of `boxes` are TurboOCR's (they come first).
+    pub from_layout: usize,
+}
+
+/// Two boxes show the same picture when their overlap covers more than half of the smaller one. Measured against the
+/// smaller box, not the union, so one detector's single box around two photos still matches the other's two boxes.
+fn same_picture(a: &Detection, b: &Detection) -> bool {
+    let overlap = (a.2.min(b.2) - a.0.max(b.0)).max(0.0) * (a.3.min(b.3) - a.1.max(b.1)).max(0.0);
+    let area = |d: &Detection| (d.2 - d.0).max(0.0) * (d.3 - d.1).max(0.0);
+    overlap > 0.5 * area(a).min(area(b))
 }
 
 /// How long TurboOCR is left alone after it failed to answer, so a dead server does not cost a timeout per page.
@@ -173,24 +181,23 @@ impl Backend {
                 boxes: detector.detect(page, threshold)?,
                 bytes_sent: 0,
                 retries: 0,
-                layout: false,
+                from_layout: 0,
             }),
             Self::Remote(remote) => remote.detect(page, threshold),
             Self::Layout { layout, fallback } => {
                 let (boxes, sent) = layout.detect(page, threshold);
-                match boxes {
-                    Some(boxes) if !boxes.is_empty() => Ok(Detected {
-                        boxes,
-                        bytes_sent: sent,
-                        retries: 0,
-                        layout: true,
-                    }),
-                    _ => {
-                        let mut detected = fallback.detect(page, threshold)?;
-                        detected.bytes_sent += sent;
-                        Ok(detected)
-                    }
+                let mut detected = fallback.detect(page, threshold)?;
+                detected.bytes_sent += sent;
+                if let Some(mut boxes) = boxes {
+                    let primary = boxes.len();
+                    detected.boxes.retain(|found| {
+                        !boxes[..primary].iter().any(|own| same_picture(own, found))
+                    });
+                    boxes.append(&mut detected.boxes);
+                    detected.boxes = boxes;
+                    detected.from_layout = primary;
                 }
+                Ok(detected)
             }
         }
     }
@@ -319,7 +326,7 @@ impl RemoteDetector {
                             .collect(),
                         bytes_sent: sent,
                         retries: attempt as u32,
-                        layout: false,
+                        from_layout: 0,
                     });
                 }
                 Ok(response) => {
@@ -772,25 +779,46 @@ mod tests {
     }
 
     #[test]
-    fn turboocr_pictures_win_and_rfdetr_only_takes_pages_without_one() {
+    fn overlapping_boxes_are_one_picture_and_separate_ones_are_not() {
+        let big = (0.0, 0.0, 100.0, 200.0, 0.9);
+        assert!(same_picture(&big, &(2.0, 3.0, 99.0, 205.0, 0.5)));
+        // One of two photos that the other detector joined into `big`.
+        assert!(same_picture(&big, &(0.0, 0.0, 100.0, 90.0, 0.5)));
+        assert!(!same_picture(&big, &(90.0, 0.0, 190.0, 200.0, 0.5)));
+        assert!(!same_picture(&big, &(300.0, 0.0, 400.0, 100.0, 0.5)));
+    }
+
+    #[test]
+    fn rfdetr_only_adds_pictures_turboocr_did_not_find() {
         let found = r#"{"results":[],"layout":[
             {"class":"image","confidence":0.9,"bounding_box":[[10,20],[210,20],[210,320],[10,320]]},
             {"class":"header_image","confidence":0.9,"bounding_box":[[0,0],[300,0],[300,300],[0,300]]},
             {"class":"image","confidence":0.2,"bounding_box":[[0,0],[300,0],[300,300],[0,300]]},
             {"class":"image","confidence":0.9,"bounding_box":[[0,0],[40,0],[40,40],[0,40]]}]}"#;
-        let (turboocr, asked) =
-            canned_server(vec![("200 OK", found), ("200 OK", r#"{"results":[]}"#)]);
+        // Then a picture far from RF-DETR's box, one covering it, and no picture at all.
+        let elsewhere = r#"{"layout":[{"class":"image","confidence":0.9,"bounding_box":[[100,100],[300,100],[300,300],[100,300]]}]}"#;
+        let covering = r#"{"layout":[{"class":"image","confidence":0.9,"bounding_box":[[0,0],[200,0],[200,200],[0,200]]}]}"#;
+        let (turboocr, asked) = canned_server(vec![
+            ("200 OK", found),
+            ("200 OK", elsewhere),
+            ("200 OK", covering),
+            ("200 OK", r#"{"results":[]}"#),
+        ]);
         let (rfdetr, _up, served) = fake_detector(Duration::ZERO);
         let mut backend = cascade(&turboocr, &rfdetr);
+        // RF-DETR's fixed box is (1,1,5,5). The first reply's kept region is away from it: both are stored.
         let first = backend.detect(&page(), 0.45).unwrap();
-        assert!(first.layout);
-        assert_eq!(first.boxes, vec![(10.0, 20.0, 210.0, 320.0, 0.9)]);
-        assert_eq!(served.load(Ordering::SeqCst), 0);
+        assert_eq!(first.from_layout, 1);
+        assert_eq!(first.boxes[0], (10.0, 20.0, 210.0, 320.0, 0.9));
+        assert_eq!(first.boxes.len(), 2);
         let second = backend.detect(&page(), 0.45).unwrap();
-        assert!(!second.layout);
-        assert_eq!(second.boxes.len(), 1);
-        assert_eq!(served.load(Ordering::SeqCst), 1);
-        assert_eq!(asked.join().unwrap().len(), 2);
+        assert_eq!((second.from_layout, second.boxes.len()), (1, 2));
+        let third = backend.detect(&page(), 0.45).unwrap();
+        assert_eq!(third.boxes, vec![(0.0, 0.0, 200.0, 200.0, 0.9)]);
+        let fourth = backend.detect(&page(), 0.45).unwrap();
+        assert_eq!((fourth.from_layout, fourth.boxes.len()), (0, 1));
+        assert_eq!(served.load(Ordering::SeqCst), 4);
+        assert_eq!(asked.join().unwrap().len(), 4);
     }
 
     #[test]
@@ -801,7 +829,7 @@ mod tests {
         let mut backend = cascade(&turboocr, &rfdetr);
         let first = backend.detect(&page(), 0.45).unwrap();
         let second = backend.detect(&page(), 0.45).unwrap();
-        assert!(!first.layout && !second.layout);
+        assert_eq!((first.from_layout, second.from_layout), (0, 0));
         // Only the first page was sent to TurboOCR; the second went straight to the fallback.
         assert!(first.bytes_sent > second.bytes_sent);
         assert_eq!(served.load(Ordering::SeqCst), 2);
