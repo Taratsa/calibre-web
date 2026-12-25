@@ -24,7 +24,7 @@
 
 import { zstdDecompressSync } from "node:zlib";
 import { Database } from "bun:sqlite";
-import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import {
   accessSync,
   constants as fsConstants,
@@ -174,7 +174,8 @@ async function writeJson(relPath: string, data: unknown): Promise<void> {
   // The running site now reads this directory through a bind mount, so a reader must never see a half-written file:
   // write beside it and rename (atomic on one filesystem).
   const temporary = `${full}.${process.pid}.tmp`;
-  await writeFile(temporary, text, "utf8");
+  await writeFile(temporary, text, { encoding: "utf8", mode: 0o644 });
+  await chmod(temporary, 0o644);
   await rename(temporary, full);
 }
 

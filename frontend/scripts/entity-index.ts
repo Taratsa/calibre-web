@@ -22,7 +22,7 @@
  * store:  bun scripts/entity-index.ts [path/to/entities.json]
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { slugBase } from "./slug";
@@ -290,7 +290,8 @@ async function main(): Promise<void> {
   for (const [name, data] of outputs) {
     const out = join(root, "src", "data", name);
     await mkdir(dirname(out), { recursive: true });
-    await writeFile(out, JSON.stringify(data), "utf8");
+    await writeFile(out, JSON.stringify(data), { encoding: "utf8", mode: 0o644 });
+    await chmod(out, 0o644);
     console.log(`[entity-index] ${source} -> ${out}`);
   }
 }

@@ -13,6 +13,9 @@
 #   @reboot /home/devuser/workspaces/calibre-web/scripts/rebuildd.sh start
 
 set -u
+# Reseeded data is bind-mounted read-only into the backend container (uid 1000), so rewritten files must stay
+# readable to other users. A supervisor umask of 077 made them 0600 and broke legacy /book/<id> slug redirects.
+umask 022
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="$REPO/rust/rebuildd/target/release/pustaka-rebuildd"

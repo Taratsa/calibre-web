@@ -12,7 +12,7 @@
  * Keeps the previous snapshot when the source directory does not exist.
  */
 
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
@@ -156,7 +156,8 @@ export async function seedClippings(dir: string): Promise<ClippingIndexEntry[] |
   await mkdir(detailDir, { recursive: true });
   const replace = async (path: string, text: string): Promise<void> => {
     const temporary = `${path}.${process.pid}.tmp`;
-    await writeFile(temporary, text, "utf8");
+    await writeFile(temporary, text, { encoding: "utf8", mode: 0o644 });
+    await chmod(temporary, 0o644);
     await rename(temporary, path);
   };
   for (const { meta, body } of published) {
