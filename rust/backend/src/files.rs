@@ -4,14 +4,13 @@
 //! The signature is the authorization, so the response is the same for everyone and never counts a download.
 
 use crate::plain;
-use crate::{AppState, export, export_cache, filename, library, mime, signing};
+use crate::{AppState, export, filename, library, mime, signing};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -25,10 +24,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/files/{book_id}/{book_format}", get(serve_stable))
 }
-/// Search-engine crawlers get the stored bytes without the per-request `calibredb export`. That export is serialized
-/// (one library lock) and takes seconds per file; crawler bursts were timing out in the export queue, so Googlebot
-/// received 499s and could not index the files. Their responses are `no-store`, so the stored bytes never replace an
-/// embedded-metadata copy in the CDN cache.
+/// Crawlers get the stored bytes without embedding, never cached as the signed export.
 fn is_crawler(user_agent: &str) -> bool {
     let ua = user_agent.to_ascii_lowercase();
     [
@@ -273,75 +269,18 @@ async fn serve_inner(
         return plain::not_found();
     }
 
-    // Embedded metadata: one immutable export per (book, version, format), cached so only the first request pays
-    // for Calibre.
-    let mut staged = None;
-    let mut path: PathBuf = disk.clone();
-    // Set when the stored bytes stand in for a failed export: they must not be cached under the signed URL.
+    let mut prepared = None;
     let mut export_failed = false;
     if !stable && book_format != "kepub" && settings.embed_metadata && !crawler {
-        let cache_root = state.cache_directory.join("exports");
-        if let Some(cached) = export_cache::lookup(&cache_root, book_id, &book_format, &version) {
-            path = cached;
-        } else if let Some(dir) = settings.binaries_dir.as_deref() {
-            let calibredb = std::path::Path::new(dir).join("calibredb");
-            let permit = state
-                .exports
-                .acquire()
-                .await
-                .expect("the export semaphore is never closed");
-            // Another request may have filled the cache while this one waited for the single export slot.
-            if let Some(cached) = export_cache::lookup(&cache_root, book_id, &book_format, &version)
-            {
-                path = cached;
-            } else {
-                let metadata_db = settings.calibre_split.then(|| settings.metadata_db());
-                match export::export(export::Request {
-                    calibredb: &calibredb,
-                    library: settings.book_path(),
-                    metadata_db: metadata_db.as_deref(),
-                    book_id,
-                    book_format: &book_format,
-                })
-                .await
-                {
-                    export::Outcome::Staged(file) => {
-                        match export_cache::store(
-                            &cache_root,
-                            book_id,
-                            &book_format,
-                            &version,
-                            &file.path,
-                        )
-                        .await
-                        {
-                            Some(cached) => {
-                                path = cached;
-                                file.remove();
-                            }
-                            // Cache disabled or a write failure: serve the staged copy once.
-                            None => {
-                                path = file.path.clone();
-                                staged = Some(file);
-                            }
-                        }
-                    }
-                    // Another calibre process holds the library for every retry: never serve the stored file under a
-                    // signed URL.
-                    export::Outcome::Busy => {
-                        drop(permit);
-                        return export_busy();
-                    }
-                    // The stored file is served when the export fails for any other reason.
-                    export::Outcome::Failed => export_failed = true,
-                }
-            }
-            drop(permit);
+        match export::prepare(&state, &settings, book_id, &book_format, Some(&version)).await {
+            export::Outcome::Ready(file) => prepared = Some(file),
+            export::Outcome::Busy => return export_busy(),
+            export::Outcome::Failed => export_failed = true,
         }
     } else if book_format == "kepub" && settings.embed_metadata && settings.kepubify_configured {
         return plain::not_supported("kepub with embedded metadata is not supported\n");
     }
-
+    let path = prepared.as_ref().map_or(&disk, |file| &file.path);
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -362,15 +301,13 @@ async fn serve_inner(
         )
     });
 
-    let size = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
-    let mut response = match ServeFile::new(&path).oneshot(request).await {
+    let size = tokio::fs::metadata(path).await.map_or(0, |m| m.len());
+    let mut response = match ServeFile::new(path).oneshot(request).await {
         Ok(response) => response.map(Body::new),
         Err(error) => match error {},
     };
     // The open file handle outlives the unlink, so the staged copy can go as soon as the response exists.
-    if let Some(staged) = staged {
-        staged.remove();
-    }
+    drop(prepared);
     if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
         return range_not_satisfiable(size);
     }

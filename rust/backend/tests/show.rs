@@ -117,7 +117,7 @@ async fn serves_a_local_file_inline_with_the_flask_header_policy() {
         headers["link"]
             .to_str()
             .unwrap()
-            .starts_with("<https://pustaka.example/files/7/pdf/1698393413-48/")
+            .starts_with("<https://pustaka.example/files/7/pdf/1698393413-48-r1/")
     );
 }
 

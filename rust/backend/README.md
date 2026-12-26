@@ -28,7 +28,7 @@ response (404/405/501) unless the route is listed as supported.
 | `/cover/<id>[/<resolution>]`, `/cover_thumb/<id>[/<resolution>]` | `src/cover.rs` | Rust serves cached files, generates missing thumbnails/placeholders and converts WebP; inactive ACL/Drive branches are explicit 501 responses |
 | `/series_cover/<id>[/<resolution>]` | `src/cover.rs` | Rust serves the first cover with a cached/generated thumbnail; a configured series-thumbnail task is an explicit 501 |
 | `/download/<id>/<fmt>[/<name>]` | `src/download.rs` | anonymous only: counts the download in `app.db` and 302s to the signed `/files` URL; identity and failure cases return explicit Rust status responses |
-| `/opds/download/<id>/<fmt>/` | `src/opds_download.rs` | anonymous guest only: streams the file (a fresh `calibredb export` when metadata embedding is on, through `src/export.rs`, so it is Calibre's own export), counts the download for user 0; cookies and invalid Basic credentials are handled locally; Kobo/kepub/404/range/locked-library cases return explicit Rust responses. Live (Caddy `@rust_download`, `@rust_paths`) |
+| `/opds/download/<id>/<fmt>/` | `src/opds_download.rs` | Streams a private download, sharing native PDF/EPUB metadata exports with signed downloads when enabled. Counts successful acquisitions. |
 | `/login`, `/login/2fa` | `src/login.rs`, `src/auth_page.rs` | the password step (Flask-WTF CSRF, Turnstile, werkzeug scrypt) and the second step (TOTP or a recovery code); mints Flask's `session`/`remember_token` cookies and the `user_session` row; LDAP/OAuth and `forgot` return explicit Rust unsupported/not-found responses |
 | `/me/2fa[/start|/confirm|/disable]` | `src/twofa.rs` | enrolment (QR + secret), the one-time recovery codes, and disabling with a current code; `src/secretbox.rs` seals the secret with the app's `.key` |
 | `/opds`, `/opds/…` | `src/opds.rs`, `src/opds_guard.rs` | public anonymous OPDS; optional Basic identity, 2FA Basic refusal (403), explicit Rust 404/400/500/501 responses for unsupported shapes/settings, and one Umami `opds-feed` event per rendered feed |
@@ -404,39 +404,20 @@ state before `/files`, `Caddyfile.pre-rust-covers.2026-11-27` the `/download`-on
 `RUST_BACKEND_ENABLED=false` and `docker compose up -d calibre-web-automated`. Previous images: `calibre-web:pre-rust-files3`, `calibre-web:pre-rust-covers`,
 `calibre-web:pre-rust-download`. Rust logs to `/config/rust-backend.log` (errors only unless `RUST_LOG=info`).
 
-### Concurrent exports
+### Native exports
 
-`calibredb export` takes an exclusive lock on the library, so two exports can never overlap. With `MAX_EXPORTS=4`, four
-simultaneous `/files` requests to Rust gave ONE embedded file and THREE stored files ("Another calibre program ...
-is running"), and the stored bytes (7,533,766 for book 7) differ from an export (7,584,735) under a URL the CDN keeps
-for a year. Flask alone never shows this (it serves requests one by one). Rust now exports one at a time, retries a
-"library locked" answer 12 times (500 ms apart), and hands the request to Flask instead of serving the stored file when
-the library is still locked; any other export failure serves the stored file, like Flask.
+`taratsa_backend export <library-dir> <book-id> <pdf|epub> <new-output-file>` embeds catalogue metadata in one copy outside the library. The directory contains `metadata.db` and the book folders. The destination must not exist. No OPF sidecar, cover sidecar, template engine or Calibre plugins are involved.
 
-That made Rust correct on its own (18 of 18 simultaneous Rust requests embedded, in three rounds), but not safe
-TOGETHER with Flask: with 6 requests to Rust and 3 to Flask at the same instant, the Rust ones all embedded and Flask
-returned the stored file for 2 of its 3, because Flask did not retry when Rust held the lock. Two exporters on one
-library is the real defect, so `do_calibre_export()` (`cps/embed_helper.py`, also used by mail and convert) now waits
-for the lock the same way (12 tries, 500 ms apart) instead of falling through to the stored file. Flask's loop is not
-monkey-patched, so that sleep blocks it for as long as it waits; the export itself already blocked it the same way.
+With `config_embed_metadata` enabled, signed downloads and OPDS share these exports. `src/export.rs` reads a checked metadata/format snapshot through [`Taratsa/calibre`](https://github.com/Taratsa/calibre/tree/main), pinned at `781ae7743402c1676c8283013dc7ccf05461dcaa`; our writers (`src/export/epub.rs`, `src/export/pdf.rs`) produce the embedded copy. The crate has no metadata-embedding API, so the format writers stay in this backend. The backend and the crate share one `rusqlite`/`sqlite3` version (`0.41.1`).
 
-### Rust Calibre crates (evaluated 2026-12-10, not adopted)
+The snapshot is read before rendering and compared after it (metadata, stored size, source/cover file identity). The `-r1` version suffix separates the new representation from Calibre exports already cached at the edge. The stable `/files/<id>/<format>` route and crawler policy are unchanged. A busy database during export returns 503; other embedding failures serve stored bytes privately without caching.
 
-Two crates read/write a Calibre library without Calibre or Python. Our library is schema 28
-(`application_id` 0x63616c69), so both can open it.
+EPUB output requires a readable ZIP with matching CRCs, the `application/epub+zip` mimetype, a namespace-valid OPF and resolvable spine resources; encrypted resources are refused. PDF output requires a terminal `%%EOF`, an intact cross-reference table and present page-content references; encrypted or damaged files are refused.
 
-- **`taratsa/calibre`** (fork of `kteal/calibre`, 0.1.0, `MIT OR Apache-2.0`): schema 27 and 28, compatible with Calibre
-  9.11/9.19 in both write directions; typed queries, format/cover I/O, recovery journals, trash, read-only audit.
-  Missing: custom-column writes, FTS, locale-aware sorts, exact filename parity and **metadata embedding**, so it cannot
-  replace `calibredb export`. It also carries a "do not publish until licensing/provenance review" note.
-- **`libcalibre`** (from `everydaythingssoftware/citadel`, 0.1.0, MIT): schemas 25-28 (writable open upgrades to 28),
-  Diesel-based typed API, custom-column reads, recovery, trash, EPUB/MOBI metadata. Missing: custom-column writes, FTS
-  maintenance, metadata embedding. Read-only handles are safe beside Calibre; writable handles warn against concurrent
-  Calibre writes and switch the database to WAL.
+### Rust Calibre crates
 
-Neither is a drop-in replacement for the export path, and both are pre-1.0. Our SQL is parity-tested against Calibre
-triggers/sorts and does not need a second query layer. Revisit `libcalibre` only if we port library writes (it is the
-more complete of the two) behind a branch with the existing parity tests.
+- **`Taratsa/calibre`** (fork of `kteal/calibre`, `MIT OR Apache-2.0`, commit `781ae774`): adopted read-only for schema-27/28 validation, catalogue metadata and checked format paths. The crate itself does not embed metadata and exposes SQLite errors as text. Its README asks for provenance/licensing review before publishing the crate.
+- **`libcalibre`** (`everydaythingssoftware/citadel`, MIT): not adopted; it also lacks metadata embedding.
 
 ### `/files/*` checks
 
@@ -449,10 +430,6 @@ Books whose export equals their stored file (228, 213: nothing to embed) legitim
 
 ### Behaviour that is deliberately the same as Flask
 
-- **Metadata embedding.** With `config_embed_metadata` and a Calibre binaries directory (production has both), a
-  `/files` response is a fresh `calibredb export` of the book, not the stored file; `src/export.rs` runs the same
-  command, bounded by `MAX_EXPORTS` (default 1) and a 5 minute timeout, and serves the stored file if the export
-  fails; a still-busy library answers 503 instead, never stored bytes under a signed URL. A staged copy is deleted as soon as the response has the file open.
 - **Stale links.** A version that no longer matches 302s to `/download/<id>/<fmt>` with `private, no-store`.
 - **First author** in the file name is the lowest author id (what SQLAlchemy's lazy load returns; checked against
   the 1,228 multi-author books of the live library, 0 differences).
@@ -495,7 +472,7 @@ APP_DB_PATH=/config/app.db LISTEN=127.0.0.1:8084 RUST_LOG=info ./taratsa_backend
 | `LUXIR_URL` | none | Luxir data listener (`http://luxir:9400`); unset disables full-text search and indexing |
 | `LUXIR_ADMIN_URL` | data port + 2 | Luxir admin listener (`http://luxir:9402`) for schema creation and the video-index swap |
 | `LISTEN` | `127.0.0.1:8084` | bind address |
-| `MAX_EXPORTS` | `1` | concurrent `calibredb export` processes (calibre locks the library, so more only fail on each other) |
+| `MAX_EXPORTS` | `1` | concurrent native exports; keep low to bound memory for large PDFs |
 | `EXPORT_CACHE_MB` | `2048` | size cap for metadata-embedded exports in `CACHE_DIRECTORY/exports`; `0` disables storing, oldest evicted first |
 | `SECRET_KEY` | none | overrides the stored signing key, like Flask |
 | `ONION_LOCATION` | none | adds the `Onion-Location` header |

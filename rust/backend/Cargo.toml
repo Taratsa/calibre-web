@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+calibre = { git = "https://github.com/Taratsa/calibre", rev = "781ae7743402c1676c8283013dc7ccf05461dcaa" }
 adler2 = "2.0.1"
 axum = { version = "0.8.9", features = ["multipart"] }
 deunicode = "1.6.2"
@@ -11,7 +12,7 @@ hex = "0.4.3"
 html-escape = "0.3.1"
 hmac = "0.13.0"
 httpdate = "1.0.3"
-rusqlite = { version = "0.44.0", features = ["bundled", "functions"] }
+rusqlite = { version = "0.41.1", features = ["bundled", "functions"] }
 serde_json = "1.0.157"
 md-5 = "0.11.0"
 sha2 = "0.11.3"
@@ -40,6 +41,7 @@ getrandom = "0.4.4"
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac", "sha2"] }
 serde = { version = "1.0.230", features = ["derive"] }
 regex = "1.13.2"
+roxmltree = "0.21.3"
 lopdf = { version = "0.48.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ab_glyph = "0.2.33"
@@ -56,6 +58,7 @@ zstd = "0.14.5"
 html5ever = "=0.40.1"
 markup5ever_rcdom = "=0.40.1"
 
+tempfile = "3.27.0"
+
 [dev-dependencies]
 http-body-util = "0.1.5"
-tempfile = "3.27.0"

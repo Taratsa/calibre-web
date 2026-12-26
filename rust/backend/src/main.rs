@@ -21,6 +21,27 @@ async fn main() {
     // recovery codes. It needs shell access to the host, which is the authority that already holds the database.
     let mut args = std::env::args().skip(1);
     let subcommand = args.next();
+    if subcommand.as_deref() == Some("export") {
+        let (Some(library), Some(id), Some(format), Some(output), None) = (
+            args.next(),
+            args.next().and_then(|s| s.parse::<i64>().ok()),
+            args.next(),
+            args.next(),
+            args.next(),
+        ) else {
+            eprintln!(
+                "usage: taratsa_backend export <library-dir> <book-id> <pdf|epub> <new-output-file>"
+            );
+            std::process::exit(2);
+        };
+        if let Err(error) =
+            taratsa_backend::export::to_file(library.as_ref(), id, &format, output.as_ref())
+        {
+            eprintln!("export failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if subcommand.as_deref() == Some("reset-2fa") {
         let app_db =
             PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
@@ -507,7 +528,7 @@ async fn main() {
         tracing::warn!("cannot enable WAL on {}: {error}", app_db.display());
     }
     let listen = std::env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8084".into());
-    // `calibredb` takes an exclusive lock on the library, so concurrent exports just fail on each other: one at a time.
+    // Bound peak memory when parsing large PDFs, not SQLite concurrency.
     let max_exports = std::env::var("MAX_EXPORTS")
         .ok()
         .and_then(|v| v.parse().ok())

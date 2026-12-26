@@ -151,7 +151,7 @@ pub struct AppState {
     pub started: Instant,
     pub onion_location: Option<String>,
     pub secret_key_override: Option<Vec<u8>>,
-    pub exports: Semaphore,
+    pub(crate) exports: Arc<Semaphore>,
     /// Shared outbound client for integrations owned by Rust (Umami and Turnstile). It never targets a backend fallback.
     pub http_client: reqwest::Client,
     /// The Luxir full-text index client (`LUXIR_URL`); `None` disables full-text search.
@@ -192,7 +192,7 @@ impl AppState {
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(String::into_bytes),
-            exports: Semaphore::new(max_exports.max(1)),
+            exports: Arc::new(Semaphore::new(max_exports.max(1))),
             http_client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(2))
                 .read_timeout(Duration::from_secs(120))

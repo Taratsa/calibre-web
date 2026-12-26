@@ -52,6 +52,36 @@ fn fixture(embed_metadata: bool) -> Fixture {
         [BODY.len() as i64],
     )
     .unwrap();
+    // The native exporter reads through the `calibre` crate, which validates Calibre schema 28.
+    meta.execute_batch(
+        "ALTER TABLE books ADD COLUMN sort TEXT;
+         ALTER TABLE books ADD COLUMN author_sort TEXT;
+         ALTER TABLE books ADD COLUMN uuid TEXT;
+         ALTER TABLE books ADD COLUMN timestamp TIMESTAMP;
+         ALTER TABLE books ADD COLUMN pubdate TIMESTAMP;
+         ALTER TABLE books ADD COLUMN series_index REAL DEFAULT 1.0;
+         ALTER TABLE authors ADD COLUMN sort TEXT;
+         ALTER TABLE authors ADD COLUMN link TEXT DEFAULT '';
+         ALTER TABLE tags ADD COLUMN link TEXT DEFAULT '';
+         CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT, sort TEXT, link TEXT DEFAULT '');
+         ALTER TABLE publishers ADD COLUMN sort TEXT;
+         ALTER TABLE publishers ADD COLUMN link TEXT DEFAULT '';
+         ALTER TABLE languages ADD COLUMN link TEXT DEFAULT '';
+         CREATE TABLE ratings (id INTEGER PRIMARY KEY, rating INTEGER, link TEXT DEFAULT '');
+         CREATE TABLE comments (book INTEGER, text TEXT);
+         CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book INTEGER, type TEXT, val TEXT);
+         CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);
+         ALTER TABLE books_languages_link ADD COLUMN item_order INTEGER DEFAULT 0;
+         CREATE TABLE books_ratings_link (id INTEGER PRIMARY KEY, book INTEGER, rating INTEGER);
+         CREATE TABLE metadata_dirtied (book INTEGER);
+         CREATE TABLE books_pages_link (book INTEGER, needs_scan INTEGER);
+         CREATE TABLE book_storage (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, user_type TEXT,
+             user TEXT, timestamp TIMESTAMP, data BLOB);
+         ALTER TABLE custom_columns ADD COLUMN mark_for_delete INTEGER DEFAULT 0;
+         PRAGMA user_version = 28;
+         PRAGMA application_id = 1667329129;",
+    )
+    .unwrap();
 
     let app_db = dir.path().join("app.db");
     let app = Connection::open(&app_db).unwrap();
@@ -111,7 +141,7 @@ fn fixture(embed_metadata: bool) -> Fixture {
     let slugs = dir.path().join("book-slugs.json");
     std::fs::write(&slugs, r#"{"7": "cafe-muller", "8": "Bad_Slug"}"#).unwrap();
     Arc::get_mut(&mut state).unwrap().book_slugs_path = Some(slugs);
-    let version = format!("{}-{}", 1_698_393_413, BODY.len());
+    let version = format!("{}-{}-r1", 1_698_393_413, BODY.len());
     Fixture {
         app: router(state),
         app_db,
@@ -163,10 +193,7 @@ async fn serves_the_file_with_the_flask_headers() {
     );
     assert_eq!(
         headers["link"].to_str().unwrap(),
-        format!(
-            "<https://pustaka.example/files/7/pdf/{}/{sig}>; rel=\"canonical\"",
-            f.version
-        )
+        "<https://pustaka.example/files/7/pdf>; rel=\"canonical\""
     );
     // first author = lowest author id, not link order
     assert_eq!(
@@ -283,7 +310,7 @@ async fn stale_version_redirects_to_download_uncached() {
 
 #[tokio::test]
 async fn failed_metadata_export_falls_back_to_the_file_on_disk() {
-    // embed_metadata on, but the binaries directory does not exist: Flask serves the stored file then too.
+    // An unparseable PDF must never enter the immutable export cache.
     let f = fixture(true);
     let sig = signing::signature(KEY, 7, "pdf", &f.version);
     let (status, headers, body) = get(&f, &url(&f, &sig), None).await;
@@ -527,13 +554,9 @@ async fn request_identity_and_generic_cases_are_preserved() {
 
 #[tokio::test]
 async fn unknown_cover_with_publisher_table_is_the_generic_cover() {
-    // A real Calibre library has `books_publishers_link`; the shortcut schema of `fixture()` hid that an unknown id
-    // then surfaced `QueryReturnedNoRows` as a 500.
+    // With `books_publishers_link` present (as in a real library) an unknown id once surfaced `QueryReturnedNoRows`
+    // as a 500.
     let f = fixture(false);
-    let meta = Connection::open(f._dir.path().join("library/metadata.db")).unwrap();
-    meta.execute_batch("CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER);")
-        .unwrap();
-    drop(meta);
     for path in ["/cover/99999", "/cover_thumb/99999", "/opds/cover/99999"] {
         let request = Request::builder()
             .uri(path)
@@ -1311,7 +1334,7 @@ async fn readium_serves_a_logged_in_user_with_that_users_filters() {
     Connection::open(f._dir.path().join("library/metadata.db"))
         .unwrap()
         .execute_batch(
-            "INSERT INTO tags VALUES (1, 'Fiction'); INSERT INTO books_tags_link (book, tag) VALUES (7, 1);",
+            "INSERT INTO tags (id, name) VALUES (1, 'Fiction'); INSERT INTO books_tags_link (book, tag) VALUES (7, 1);",
         )
         .unwrap();
     session_state(&f, 3, 34 | 256, "Fiction");
@@ -2015,80 +2038,73 @@ async fn opds_cover_returns_not_found_for_odd_ids_and_handles_identity() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-/// A stand-in `calibredb` that writes `EXPORTED` where the real one would put the book.
-fn fake_calibredb(dir: &std::path::Path, script_body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("calibredb");
-    std::fs::write(&path, format!("#!/bin/sh\n{script_body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-const EXPORT_ARGS: &str = r#"while [ $# -gt 0 ]; do case "$1" in --to-dir) d="$2"; shift;; --template) s="$2"; shift;; esac; shift; done"#;
-
 #[tokio::test]
-async fn opds_download_serves_a_fresh_export_when_metadata_embedding_is_on() {
+async fn native_export_is_shared_by_opds_and_signed_downloads() {
+    use lopdf::{Document, dictionary};
     let f = fixture(true);
-    let bin = TempDir::new().unwrap();
-    fake_calibredb(
-        bin.path(),
-        &format!("{EXPORT_ARGS}\nprintf EXPORTED > \"$d/$s.pdf\""),
+    let library = f._dir.path().join("library");
+    let source = library.join("Author/Cafe (7)/Cafe Muller.pdf");
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let page = doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),100.into(),100.into()]});
+    doc.set_object(
+        pages,
+        dictionary! {"Type"=>"Pages","Kids"=>vec![page.into()],"Count"=>1},
     );
-    Connection::open(&f.app_db)
-        .unwrap()
-        .execute(
-            "UPDATE settings SET config_binariesdir = ?1",
-            [bin.path().to_str().unwrap()],
-        )
-        .unwrap();
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    doc.trailer.set("Root", root);
+    doc.save(&source).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let db = Connection::open(library.join("metadata.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO tags (id, name) VALUES (1, 'Arts & Letters');
+        INSERT INTO books_tags_link (book, tag) VALUES (7, 1);
+        INSERT INTO languages (id, lang_code) VALUES (1, 'ind');
+        INSERT INTO books_languages_link (book, lang_code) VALUES (7, 1);
+        INSERT INTO series (id, name) VALUES (3, 'Test series');",
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE data SET uncompressed_size=?",
+        [original.len() as i64],
+    )
+    .unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
     let (status, headers, body) = opds(&f, "/opds/download/7/pdf/", &[]).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, b"EXPORTED");
-    assert_eq!(headers[header::CONTENT_LENGTH], "8");
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
     assert_eq!(hits(&f), vec![(7, 0, 1)]);
-}
-
-#[tokio::test]
-async fn opds_download_returns_service_unavailable_when_export_stays_locked() {
-    let f = fixture(true);
-    let bin = TempDir::new().unwrap();
-    fake_calibredb(
-        bin.path(),
-        "echo 'Another calibre program is running' >&2; exit 1",
-    );
-    Connection::open(&f.app_db)
+    let result = Document::load_mem(&body).unwrap();
+    assert_eq!(result.get_pages().len(), 1);
+    let xmp = result
+        .catalog()
         .unwrap()
-        .execute(
-            "UPDATE settings SET config_binariesdir = ?1",
-            [bin.path().to_str().unwrap()],
-        )
-        .unwrap();
-    let (status, headers, body) = opds(&f, "/opds/download/7/pdf/", &[]).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(headers[header::RETRY_AFTER], "5");
-    assert!(body.is_empty() || body == b"Service Unavailable\n");
-    assert!(hits(&f).is_empty());
-
-    // A SQLite lock traceback is busy too, not a failed export.
-    fake_calibredb(
-        bin.path(),
-        "echo 'apsw.BusyError: database is locked' >&2; exit 1",
-    );
-    let (status, _, _) = opds(&f, "/opds/download/7/pdf/", &[]).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-
-    // Any other export failure serves the stored file.
-    let f = fixture(true);
-    let bin = TempDir::new().unwrap();
-    fake_calibredb(bin.path(), "exit 3");
-    Connection::open(&f.app_db)
+        .get(b"Metadata")
         .unwrap()
-        .execute(
-            "UPDATE settings SET config_binariesdir = ?1",
-            [bin.path().to_str().unwrap()],
-        )
+        .as_reference()
         .unwrap();
-    let (status, _, body) = opds(&f, "/opds/download/7/pdf/", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, BODY);
-    assert_eq!(hits(&f), vec![(7, 0, 1)]);
+    let xml = result
+        .get_object(xmp)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .get_plain_content()
+        .unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    for value in ["Café Müller", "Arts &amp; Letters", "Test series", ">id<"] {
+        assert!(xml.contains(value), "{xml}");
+    }
+    assert!(xml.find("Second Author").unwrap() < xml.find("First Author").unwrap());
+    let version = format!("1698393413-{}-r1", original.len());
+    let sig = signing::signature(KEY, 7, "pdf", &version);
+    let uri = format!("/files/7/pdf/{version}/{sig}");
+    let (_, headers, download) = get(&f, &uri, None).await;
+    assert_eq!(download, body);
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(get(&f, &uri, Some("bytes=0-7")).await.2, &body[..8]);
+    assert_eq!(get(&f, "/files/7/pdf", None).await.2, original);
+    assert_eq!(std::fs::read(source).unwrap(), original);
 }

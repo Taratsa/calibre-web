@@ -14,7 +14,7 @@
 //! in the container, or `fs.protected_hardlinks`). A hard link keeps its bytes across a rename or an atomic replace;
 //! a symlink does not, so `relink` re-points symlinks after a rename and reports files whose size no longer matches
 //! the torrent. The torrent itself is v1 (SHA-1 pieces, multi-file). What it carries is the stored bytes, not the
-//! `calibredb export` copy with embedded metadata that `/files` serves.
+//! native export with embedded metadata that `/files` serves.
 //!
 //! Output in `<TORRENT_DIR>`: `<name>.torrent`, `<name>.files.tsv` (`book<TAB>FORMAT<TAB>size<TAB>path` per book file,
 //! what `relink` checks and what the next batch subtracts), `index.json` (what the dashboard lists) and

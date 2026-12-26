@@ -121,7 +121,10 @@ fn children_local(doc: &Doc, index: usize, local: &str) -> Vec<usize> {
 /// read into memory (the parser caps and depth limits live in `readium::parse_xml`).
 const MAX_METADATA_MEMBER_BYTES: u64 = 32 * 1024 * 1024;
 
-fn read_member(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_member(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    name: &str,
+) -> Option<Vec<u8>> {
     let mut file = archive.by_name(name).ok()?;
     let mut data = Vec::new();
     file.by_ref()
@@ -135,7 +138,7 @@ fn read_member(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Opti
 }
 
 /// The OPF path from `META-INF/container.xml`.
-fn opf_path(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<String> {
+pub(crate) fn opf_path(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<String> {
     let data = read_member(archive, "META-INF/container.xml")?;
     let doc = parse_xml(&data)?;
     let rootfile = doc

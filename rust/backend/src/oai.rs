@@ -855,7 +855,7 @@ fn error_response(
 }
 
 /// XML text: characters XML 1.0 forbids removed, then escaped (`&`, `<`, `>`, `"` and `'`).
-fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     escape_into(&mut out, value);
     out

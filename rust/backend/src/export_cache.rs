@@ -2,9 +2,7 @@
 //!
 //! A signed `/files` URL carries the book's `last_modified-size` version, and that version changes whenever metadata
 //! or the file changes. An export made for one version is therefore valid forever, while a newer version gets a new
-//! key. The first request for a version still runs `calibredb`; every later request (another visitor, another CDN
-//! edge, or an OPDS client) streams the cached copy. Without this, every origin hit paid a full Calibre export and
-//! queued behind the single library lock.
+//! key. Signed downloads and OPDS share the same native export, distinct from older Calibre cache entries.
 //!
 //! The cache lives on the persistent data volume (`CACHE_DIRECTORY/exports`), not the container layer, and is bounded
 //! by `EXPORT_CACHE_MB` (default 2048). Oldest files are evicted first; a version no longer requested simply ages out.
@@ -26,7 +24,7 @@ fn max_bytes() -> u64 {
     *MAX_BYTES
 }
 
-/// The key is URL-path safe: version is digits and `-`, the format is a Calibre format name.
+/// The version is server-generated and already includes the export generation.
 fn key(book_id: i64, format: &str, version: &str) -> String {
     let safe_format: String = format
         .chars()

@@ -1,12 +1,8 @@
 //! `GET /opds/download/<id>/<format>/`: the anonymous OPDS acquisition link. Port of `opds_download_link` +
 //! `get_download_link(count=True)` + `do_download_file` (`cps/opds.py`, `cps/helper.py`) for the guest.
 //!
-//! Unlike `/download` it does not redirect: it streams the book itself, as a fresh `calibredb export` when metadata
-//! embedding is on (the same Calibre command Flask runs, through `export.rs`), and counts the download for user 0.
-//! Everything that needs an identity (cookies, `Authorization`, reverse-proxy login, a library that is not open to the
-//! guest, a guest without the download role), Kobo clients, `kepub`, Google Drive, any 404 and any error is proxied to
-//! Flask unchanged. A request is counted only once Rust has a successful response, so a proxied one is never counted
-//! twice.
+//! Unlike `/download` it streams the book directly. It shares native metadata exports with signed downloads
+//! but always responds privately and counts successful acquisitions here.
 //!
 //! Known differences from Flask: no `Set-Cookie` (Flask opens an anonymous session for the guest; an OPDS client has no
 //! use for it) and an opaque `ETag` (werkzeug's includes the random staged file name of an export, so it never matched
@@ -14,9 +10,7 @@
 
 use crate::download::{increment, track};
 use crate::opds_guard::{self, BasicOutcome};
-use crate::{
-    AppState, export, export_cache, filename, library, mime, plain, session, settings, signing,
-};
+use crate::{AppState, export, filename, library, mime, plain, session, settings, signing};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, State};
@@ -24,7 +18,6 @@ use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use chrono::Utc;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -149,85 +142,22 @@ async fn handle(
         return plain::not_found();
     };
 
-    // With embedded metadata the file is a fresh export, cached per immutable (book, version, format).
-    let mut staged = None;
-    let mut path: PathBuf = disk;
-    let cache_root = state.cache_directory.join("exports");
-    let cache_version = signing::version(record.last_modified.as_deref(), record.size).ok();
-    let cached = cache_version
-        .as_deref()
-        .and_then(|version| export_cache::lookup(&cache_root, book_id, &book_format, version));
-    if let Some(cached) = cached {
-        path = cached;
-    } else if settings.embed_metadata
-        && let Some(dir) = settings.binaries_dir.as_deref()
-    {
-        let calibredb = std::path::Path::new(dir).join("calibredb");
-        let permit = state
-            .exports
-            .acquire()
-            .await
-            .expect("the export semaphore is never closed");
-        let cached = cache_version
-            .as_deref()
-            .and_then(|version| export_cache::lookup(&cache_root, book_id, &book_format, version));
-        if let Some(cached) = cached {
-            path = cached;
-        } else {
-            let metadata_db = settings.calibre_split.then(|| settings.metadata_db());
-            match export::export(export::Request {
-                calibredb: &calibredb,
-                library: settings.book_path(),
-                metadata_db: metadata_db.as_deref(),
-                book_id,
-                book_format: &book_format,
-            })
-            .await
-            {
-                export::Outcome::Staged(file) => {
-                    let stored = match cache_version.as_deref() {
-                        Some(version) => {
-                            export_cache::store(
-                                &cache_root,
-                                book_id,
-                                &book_format,
-                                version,
-                                &file.path,
-                            )
-                            .await
-                        }
-                        None => None,
-                    };
-                    match stored {
-                        Some(cached) => {
-                            path = cached;
-                            file.remove();
-                        }
-                        None => {
-                            path = file.path.clone();
-                            staged = Some(file);
-                        }
-                    }
-                }
-                export::Outcome::Busy => {
-                    drop(permit);
-                    return busy_response();
-                }
-                // Flask serves the stored file when an export fails for another reason.
-                export::Outcome::Failed => {}
-            }
+    let mut prepared = None;
+    if settings.embed_metadata {
+        let version = signing::version(record.last_modified.as_deref(), record.size).ok();
+        match export::prepare(&state, &settings, book_id, &book_format, version.as_deref()).await {
+            export::Outcome::Ready(file) => prepared = Some(file),
+            export::Outcome::Busy => return busy_response(),
+            export::Outcome::Failed => {}
         }
-        drop(permit);
     }
-
-    let mut response = match ServeFile::new(&path).oneshot(request).await {
+    let path = prepared.as_ref().map_or(&disk, |file| &file.path);
+    let mut response = match ServeFile::new(path).oneshot(request).await {
         Ok(response) => response.map(Body::new),
         Err(error) => match error {},
     };
     // The open handle outlives the unlink, so the staged copy can go as soon as the response exists.
-    if let Some(staged) = staged {
-        staged.remove();
-    }
+    drop(prepared);
     let status = response.status();
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
         response

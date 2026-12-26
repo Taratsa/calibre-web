@@ -524,12 +524,8 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Writes:** Rust owns app.db init/writes (downloads, auth/session/recovery, book-manager delete/merge/archive,
   settings, webhook uploads); never alters Calibre schema/password hashes; settings re-read ≤1/s; WAL
   (`appdb_init::ensure_wal`).
-- **Signed URLs:** `signing.rs` and `frontend/scripts/seed.ts` must agree byte-for-byte (`last_modified` UTC +
-  `uncompressed_size`); sitemap, `rel="canonical"`, served bytes depend on it.
-- **`/files` metadata embedding:** cached per `(book, version, format)` in `CACHE_DIRECTORY/exports`
-  (`EXPORT_CACHE_MB` 2048, oldest evicted); first request exports via `calibredb` (`MAX_EXPORTS`, 5 min timeout,
-  ~6 s lock retries), then cached copy. Busy library (incl. `database is locked`) -> 503 (never store bytes under signed
-  URL); other errors serve the stored file `private, no-store`. Crawlers skip export -> stored bytes `private, no-store`; `/files/<id>/<fmt>` also stored, canonical both.
+- **Signed URLs:** `signing.rs` uses UTC last_modified, size and renderer generation (`-r1` for native exports); bump the generation for incompatible representation changes. Sitemap URLs are stable.
+- **Metadata embedding:** `export.rs` reads a checked snapshot through the pinned `Taratsa/calibre` crate (`781ae774`, `rusqlite` 0.41.1 aligned), our `export/{epub,pdf}.rs` write the native copy, and signed files + OPDS share the versioned cache (`MAX_EXPORTS` 1, `EXPORT_CACHE_MB` 2048). EPUB validates ZIP CRC/mimetype/OPF/spine and refuses encryption; PDF requires intact xref/EOF/contents. Busy export → 503; other failures and crawlers use stored bytes `private, no-store`. CLI `taratsa_backend export <library-dir> <id> <pdf|epub> <new-output-file>`.
 - **Readers:** `/read/<id>/pdf` (pdf.js 6.5.438), Readium manifests/members, EPUB shell, `/api/read/<id>/ocr*` Rust;
   `read.html` compiled in (edit + rebuild). `locale_table.txt` (`tools/gen_locale_table.py`) maps `Accept-Language`;
   rerun on translation changes. Astro `BACKEND_URL=...:8084`.

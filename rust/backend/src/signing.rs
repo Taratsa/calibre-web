@@ -1,6 +1,4 @@
-//! Signed `/files` URLs. Must stay byte-identical to `_file_version` / `_file_signature` in
-//! `cps/helper.py` and to the Node copy in `frontend/scripts/seed.ts`: the sitemap lists these URLs and the
-//! `Link: rel="canonical"` header names them.
+//! Signed `/files` download URLs. Stable sitemap URLs do not carry a version.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -27,7 +25,7 @@ pub fn signature_matches(
     expected.as_bytes().ct_eq(given.as_bytes()).into()
 }
 
-/// `<last_modified epoch>-<uncompressed size>`; changes whenever the metadata or the file does.
+/// Include the renderer generation: old Calibre bytes may still be cached at the CDN for a year.
 /// A missing timestamp is 0 and a missing size prints as `None`, as the Python f-string does.
 pub fn version(last_modified: Option<&str>, size: Option<i64>) -> Result<String, BadTimestamp> {
     let modified = match last_modified {
@@ -35,8 +33,8 @@ pub fn version(last_modified: Option<&str>, size: Option<i64>) -> Result<String,
         None => 0,
     };
     Ok(match size {
-        Some(size) => format!("{modified}-{size}"),
-        None => format!("{modified}-None"),
+        Some(size) => format!("{modified}-{size}-r1"),
+        None => format!("{modified}-None-r1"),
     })
 }
 
@@ -150,12 +148,12 @@ mod tests {
     fn version_keeps_python_quirks() {
         assert_eq!(
             version(Some("2023-10-27 07:56:53"), Some(18)).unwrap(),
-            "1698393413-18"
+            "1698393413-18-r1"
         );
-        assert_eq!(version(None, Some(5)).unwrap(), "0-5");
+        assert_eq!(version(None, Some(5)).unwrap(), "0-5-r1");
         assert_eq!(
             version(Some("1970-01-01 00:00:00"), None).unwrap(),
-            "0-None"
+            "0-None-r1"
         );
     }
 }
