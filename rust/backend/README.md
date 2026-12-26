@@ -439,9 +439,8 @@ Books whose export equals their stored file (228, 213: nothing to embed) legitim
 ### Explicitly unsupported (501, never silently wrong)
 
 - Google Drive libraries (`config_use_google_drive`).
-- `kepub` with embedded metadata and kepubify configured.
 
-Production uses neither (`config_use_google_drive=0`; 0 kepub formats in the library).
+Production does not use it (`config_use_google_drive=0`). KEPUB files, if any, are served as stored: there is no converter or metadata embedding for them.
 
 ## Run
 

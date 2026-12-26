@@ -175,9 +175,7 @@ data-model and operational notes are in [AGENTS.md](AGENTS.md) and [rust/backend
 
 - **Python Version**: Ensure you have Python 3.7 or newer.
 - **Imagemagick**: Required for cover extraction from EPUBs. Windows users may also need to install [Ghostscript](https://ghostscript.com/releases/gsdnld.html) for PDF cover extraction.
-- **Optional Tools**:
-   - **Calibre desktop program**: Recommended for on-the-fly conversion and metadata editing. Set the path to Calibre’s converter tool on the setup page.
-   - **Kepubify tool**: Needed for Kobo device support. Download the tool and place the binary in `/opt/kepubify` on Linux or `C:\Program Files\kepubify` on Windows.
+- **No Calibre install**: the library format (`metadata.db` and its folders) is Calibre's, but no Calibre, Kepubify or UnRar program is used.
 
 ## Docker Images
 
@@ -186,17 +184,6 @@ Pre-built Docker images are available:
 ### **LinuxServer - x64, aarch64**
 - **Docker Hub**: [linuxserver/calibre-web](https://hub.docker.com/r/linuxserver/calibre-web)
 - **GitHub**: [linuxserver/docker-calibre-web](https://github.com/linuxserver/docker-calibre-web)
-- **Optional Calibre layer**: [linuxserver/docker-mods](https://github.com/linuxserver/docker-mods/tree/universal-calibre)
-
-To include the Calibre `ebook-convert` binary (x64 only), add the environment variable:
-``` 
-DOCKER_MODS=linuxserver/mods:universal-calibre
-```
-in your Docker run/compose file. Omit this variable for a lightweight image.
-
-- **Paths Configuration**:
-   - Set **Path to Calibre Binaries** to `/usr/bin`.
-   - Set **Path to Unrar** to `/usr/bin/unrar`.
 
 ## Troubleshooting
 

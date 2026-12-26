@@ -5,7 +5,7 @@ use rusqlite::{Connection, types::Value};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::path::Path;
-use taratsa_backend::appdb_init::{Options, ensure_app_db, needs_init};
+use taratsa_backend::appdb_init::{ensure_app_db, needs_init};
 
 fn golden() -> Json {
     serde_json::from_str(include_str!("data/flask_fresh_app_db.json")).unwrap()
@@ -67,7 +67,7 @@ fn text(conn: &Connection, sql: &str) -> String {
 fn a_fresh_database_has_flasks_schema() {
     let (_dir, path) = fresh();
     assert!(needs_init(&path));
-    let report = ensure_app_db(&path, &Options::default()).unwrap();
+    let report = ensure_app_db(&path).unwrap();
     assert!(report.fresh && report.key_created && report.session_key_created);
     assert!(!needs_init(&path));
 
@@ -101,7 +101,7 @@ fn a_fresh_database_has_flasks_schema() {
 #[test]
 fn a_fresh_database_has_flasks_default_rows() {
     let (dir, path) = fresh();
-    ensure_app_db(&path, &Options::default()).unwrap();
+    ensure_app_db(&path).unwrap();
     let conn = Connection::open(&path).unwrap();
 
     let users: Vec<(i64, String, String, i64, i64)> = conn
@@ -162,7 +162,6 @@ fn a_fresh_database_has_flasks_default_rows() {
     for (name, value) in names.iter().zip(row) {
         let expected = &want[name];
         match (name.as_str(), value) {
-            // `autodetect` finds nothing in the test environment; Flask's golden run had no kepubify either.
             ("config_upload_formats", Value::Text(got)) => {
                 let mut a: Vec<_> = got.split(',').collect();
                 let mut b: Vec<_> = expected.as_str().unwrap().split(',').collect();
@@ -202,30 +201,15 @@ fn a_fresh_database_has_flasks_default_rows() {
 }
 
 #[test]
-fn the_container_options_fill_the_entrypoints_two_columns() {
-    let (_dir, path) = fresh();
-    ensure_app_db(&path, &Options::container()).unwrap();
-    let conn = Connection::open(&path).unwrap();
-    assert_eq!(
-        text(&conn, "SELECT config_kepubifypath FROM settings"),
-        "/usr/bin/kepubify"
-    );
-    assert_eq!(
-        text(&conn, "SELECT config_calibre FROM settings"),
-        "/app/calibre"
-    );
-}
-
-#[test]
 fn running_twice_changes_nothing() {
     let (dir, path) = fresh();
-    ensure_app_db(&path, &Options::container()).unwrap();
+    ensure_app_db(&path).unwrap();
     let key_before = std::fs::read(dir.path().join(".key")).unwrap();
     let (schema, rows) = {
         let conn = Connection::open(&path).unwrap();
         (ddl(&conn), dump(&conn))
     };
-    let report = ensure_app_db(&path, &Options::container()).unwrap();
+    let report = ensure_app_db(&path).unwrap();
     assert!(!report.fresh && !report.key_created && !report.session_key_created);
     let conn = Connection::open(&path).unwrap();
     assert_eq!(ddl(&conn), schema);
@@ -260,7 +244,7 @@ fn an_older_database_is_upgraded_without_touching_its_rows() {
         .unwrap();
     }
     assert!(needs_init(&path));
-    let report = ensure_app_db(&path, &Options::container()).unwrap();
+    let report = ensure_app_db(&path).unwrap();
     assert!(!report.fresh && !report.session_key_created);
     let conn = Connection::open(&path).unwrap();
 
@@ -326,7 +310,7 @@ fn an_older_database_is_upgraded_without_touching_its_rows() {
     // A second run is then a no-op.
     let (schema, rows) = (ddl(&conn), dump(&conn));
     drop(conn);
-    ensure_app_db(&path, &Options::container()).unwrap();
+    ensure_app_db(&path).unwrap();
     let conn = Connection::open(&path).unwrap();
     assert_eq!((ddl(&conn), dump(&conn)), (schema, rows));
 }

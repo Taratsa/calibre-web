@@ -32,7 +32,7 @@ services:
       - LUXIR_URL=http://luxir:9400
       - LUXIR_ADMIN_URL=http://luxir:9402
       - BOOK_SLUGS_PATH=/app/calibre-web/seed-data/book-slugs.json
-      # Rust backend listens directly; Caddy reaches it on caddy_net. Never expose this port beyond localhost.
+      # Rust backend listens directly; nginx reaches it on caddy_net. Never expose this port beyond localhost.
       - LISTEN=${RUST_BACKEND_LISTEN:-0.0.0.0:8084}
       # Remote NER (required): the entity model runs on the TurboOCR host, not in this stack. Unset, the job would fall
       # back to the old int8 model still baked into this image and write a store (ENTITY_VERSION 4) with the wrong

@@ -5,10 +5,7 @@
 //! What changed on purpose:
 //! - a normal form that POSTs and redirects (`?done=1`, `?restart=1` when the server port or log settings moved,
 //!   `?error=…`) instead of the page's AJAX call and the automatic `web_server.stop()` restart: Rust does not restart the
-//!   Flask process under it, so the page says a restart is needed and the operator does it;
-//! - the Calibre binaries directory is checked the way `helper.check_calibre` does (a directory holding the supported
-//!   binaries, each executable) but the version probe is not run; the unrar path only must exist, like `check_unrar`'s
-//!   first check (running `/usr/bin/unrar` on every save is not worth it).
+//!   Flask process under it, so the page says a restart is needed and the operator does it.
 
 use crate::admin::{Admin, require_admin};
 use crate::download::escape_html as e;
@@ -28,9 +25,6 @@ const FORBIDDEN: (&str, &str) = (
     "Only administrators can change the configuration.",
     "Hanya administrator yang dapat mengubah konfigurasi.",
 );
-
-/// `SUPPORTED_CALIBRE_BINARIES`: the two programs `helper.check_calibre` requires (`ebook-meta` is not in that list).
-const CALIBRE_BINARIES: [&str; 2] = ["ebook-convert", "calibredb"];
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/admin/config", get(show).post(save))
@@ -66,7 +60,7 @@ fn html(body: String, status: StatusCode) -> Response {
 /// One row of the settings table, read as text or as a flag.
 type Row = HashMap<&'static str, String>;
 
-const STRINGS: [&str; 26] = [
+const STRINGS: [&str; 22] = [
     "config_certfile",
     "config_keyfile",
     "config_trustedhosts",
@@ -76,10 +70,6 @@ const STRINGS: [&str; 26] = [
     "config_goodreads_api_key",
     "config_googlebooks_api_key",
     "config_reverse_proxy_login_header_name",
-    "config_binariesdir",
-    "config_calibre",
-    "config_kepubifypath",
-    "config_rarfile_location",
     "config_limiter_uri",
     "config_limiter_options",
     "config_calibre_web_title",
@@ -173,35 +163,6 @@ fn valid_logfile(path: &str) -> bool {
         Some(parent) => parent.as_os_str().is_empty() || parent.is_dir(),
         None => true,
     }
-}
-
-/// `helper.check_calibre`'s filesystem half: a directory holding the supported, executable binaries.
-fn valid_calibre_dir(dir: &str) -> bool {
-    if dir.is_empty() {
-        return true;
-    }
-    let path = Path::new(dir);
-    if !path.exists() {
-        return false;
-    }
-    if !path.is_dir() {
-        return false;
-    }
-    CALIBRE_BINARIES.iter().all(|binary| {
-        let candidate = path.join(binary);
-        candidate.is_file() && is_executable(&candidate)
-    })
-}
-
-#[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
 }
 
 fn option(value: &str, label: &str, selected: bool) -> String {
@@ -383,8 +344,8 @@ fn page_body(admin: &Admin, csrf: &str, row: &Row, notice: Option<(&str, bool)>)
     body.push_str(&checkbox(
         t(
             locale,
-            "Embed Metadata to Ebook File on Download/Conversion/e-mail (needs Calibre/Kepubify binaries)",
-            "Sematkan metadata ke berkas ebook saat unduh/konversi/email (perlu biner Calibre/Kepubify)",
+            "Embed Metadata to Ebook File on Download",
+            "Sematkan metadata ke berkas ebook saat diunduh",
         ),
         "config_embed_metadata",
         flag(row, "config_embed_metadata"),
@@ -516,47 +477,6 @@ fn page_body(admin: &Admin, csrf: &str, row: &Row, notice: Option<(&str, bool)>)
     body.push_str(&format!(
         "<input type=\"hidden\" name=\"config_login_type\" value=\"{}\">\n",
         number(row, "config_login_type")
-    ));
-    body.push_str("</fieldset>\n");
-    body.push_str(&format!(
-        "<fieldset><legend>{}</legend>\n",
-        e(t(locale, "External binaries", "Biner eksternal"))
-    ));
-    body.push_str(&field(
-        t(locale, "Path to Calibre Binaries", "Lokasi Biner Calibre"),
-        "config_binariesdir",
-        &text(row, "config_binariesdir"),
-        "text",
-        "",
-    ));
-    body.push_str(&field(
-        t(
-            locale,
-            "Calibre E-Book Converter Settings",
-            "Pengaturan Konverter E-Book Calibre",
-        ),
-        "config_calibre",
-        &text(row, "config_calibre"),
-        "text",
-        "",
-    ));
-    body.push_str(&field(
-        t(
-            locale,
-            "Path to Kepubify E-Book Converter",
-            "Lokasi Konverter E-Book Kepubify",
-        ),
-        "config_kepubifypath",
-        &text(row, "config_kepubifypath"),
-        "text",
-        "",
-    ));
-    body.push_str(&field(
-        t(locale, "Location of Unrar binary", "Lokasi biner Unrar"),
-        "config_rarfile_location",
-        &text(row, "config_rarfile_location"),
-        "text",
-        "",
     ));
     body.push_str("</fieldset>\n");
     body.push_str(&format!(
@@ -999,47 +919,6 @@ async fn save(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Byte
             .to_owned(),
         );
     }
-    // Binaries
-    let binaries = string(&form, "config_binariesdir").unwrap_or_default();
-    if !valid_calibre_dir(&binaries) {
-        return fail(
-            t(
-                locale,
-                "Could not find the specified directory",
-                "Tidak dapat menemukan direktori tersebut",
-            )
-            .to_owned(),
-        );
-    }
-    check("config_binariesdir", binaries);
-    check(
-        "config_calibre",
-        string(&form, "config_calibre").unwrap_or_default(),
-    );
-    let kepubify = string(&form, "config_kepubifypath").unwrap_or_default();
-    if !kepubify.is_empty() && !Path::new(&kepubify).is_file() {
-        return fail(
-            t(
-                locale,
-                "Kepubify Path is not Valid",
-                "Lokasi kepubify tidak valid",
-            )
-            .to_owned(),
-        );
-    }
-    check("config_kepubifypath", kepubify);
-    let rar = string(&form, "config_rarfile_location").unwrap_or_default();
-    if !rar.is_empty() && !Path::new(&rar).exists() {
-        return fail(
-            t(
-                locale,
-                "UnRar binary file not found",
-                "Biner UnRar tidak ditemukan",
-            )
-            .to_owned(),
-        );
-    }
-    check("config_rarfile_location", rar);
     // Security
     restart |= check(
         "config_ratelimiter",
@@ -1156,22 +1035,5 @@ mod tests {
         assert!(!valid_logfile("/tmp"));
         assert!(valid_logfile("calibre-web.log"));
         assert!(!valid_logfile("/definitely/not/here/x.log"));
-    }
-
-    #[test]
-    fn a_calibre_directory_needs_the_supported_executables() {
-        let dir = tempfile::TempDir::new().unwrap();
-        assert!(!valid_calibre_dir(dir.path().to_str().unwrap()));
-        for binary in CALIBRE_BINARIES {
-            let path = dir.path().join(binary);
-            std::fs::write(&path, b"#!/bin/sh\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-        }
-        assert!(valid_calibre_dir(dir.path().to_str().unwrap()));
-        assert!(valid_calibre_dir(""));
     }
 }

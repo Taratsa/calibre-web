@@ -12,8 +12,6 @@ if ! id "$ABC_USER" >/dev/null 2>&1; then
     useradd -u "$PUID" -g "$PGID" -d /config -s /sbin/nologin "$ABC_USER"
 fi
 
-chmod +x /usr/bin/kepubify 2>/dev/null || true
-
 if [[ -f /etc/ImageMagick-6/policy.xml ]]; then
     sed -i 's%<policy domain="coder" rights="none" pattern="PDF" />%<policy domain="coder" rights="read|write" pattern="PDF" />%' /etc/ImageMagick-6/policy.xml || true
 fi
@@ -21,7 +19,7 @@ fi
 mkdir -p /config/cache /config/ocr-cache/results
 chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null || true
 
-# setpriv keeps the caller's HOME (/), so Calibre looked for /.config/calibre and warned on every run.
+# setpriv keeps the caller's HOME (/), which the service user cannot write.
 export HOME=/config
 export CALIBRE_DBPATH=/config
 export CACHE_DIRECTORY=/config/cache

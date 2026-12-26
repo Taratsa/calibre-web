@@ -495,10 +495,7 @@ async fn main() {
     if subcommand.as_deref() == Some("init-db") {
         let app_db =
             PathBuf::from(std::env::var("APP_DB_PATH").unwrap_or_else(|_| "/config/app.db".into()));
-        match taratsa_backend::appdb_init::ensure_app_db(
-            &app_db,
-            &taratsa_backend::appdb_init::Options::container(),
-        ) {
+        match taratsa_backend::appdb_init::ensure_app_db(&app_db) {
             Ok(report) => println!("app.db ready at {}: {report:?}", app_db.display()),
             Err(error) => {
                 eprintln!("init-db failed: {error}");
@@ -513,10 +510,7 @@ async fn main() {
     // The first-boot creation of `app.db` (and the upgrade of an older one) that `python3 cps.py -d` used to do.
     // Normal start-up only runs it when the file is missing or a table is absent; `taratsa_backend init-db` always does.
     if taratsa_backend::appdb_init::needs_init(&app_db) {
-        match taratsa_backend::appdb_init::ensure_app_db(
-            &app_db,
-            &taratsa_backend::appdb_init::Options::container(),
-        ) {
+        match taratsa_backend::appdb_init::ensure_app_db(&app_db) {
             Ok(report) => tracing::info!("app.db initialised: {report:?}"),
             Err(error) => {
                 eprintln!("cannot initialise {}: {error}", app_db.display());

@@ -184,8 +184,7 @@ const FIELDS: &str = "config_port=8083&config_certfile=&config_keyfile=&config_u
 &config_upload_formats=EPUB%2Cpdf%2Cepub&config_anonbrowse=on&config_public_reg=&config_register_email=\
 &config_remote_login=&config_kobo_sync=&config_kobo_proxy=&config_external_port=8083&config_use_goodreads=\
 &config_goodreads_api_key=&config_googlebooks_api_key=&config_allow_reverse_proxy_header_login=\
-&config_reverse_proxy_login_header_name=&config_login_type=0&config_binariesdir=&config_calibre=\
-&config_kepubifypath=&config_rarfile_location=&config_ratelimiter=&config_limiter_uri=&config_limiter_options=\
+&config_reverse_proxy_login_header_name=&config_login_type=0&config_ratelimiter=&config_limiter_uri=&config_limiter_options=\
 &config_check_extensions=on&config_session=0&config_password_policy=on&config_password_min_length=8\
 &config_password_number=on&config_password_lower=on&config_password_upper=on&config_password_character=\
 &config_password_special=on";
@@ -304,12 +303,6 @@ async fn refusals_write_nothing() {
                 .replace("config_logfile=/dev/stdout", "config_logfile=/nope/x.log")
                 .to_string(),
             "Lokasi+berkas+log",
-        ),
-        (
-            FIELDS
-                .replace("config_binariesdir=", "config_binariesdir=/nope")
-                .to_string(),
-            "Tidak+dapat+menemukan",
         ),
         (
             FIELDS

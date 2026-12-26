@@ -11,14 +11,15 @@
 - `calibre-web-automated` — Rust backend on `:8084` (`Dockerfile`: Rust 1.101.0 builder (rustup inside `rust:1.100.1-trixie`; no 1.101.0 image published yet) compiled with Forge →
   `debian:trixie-slim`; Python only in the model-export stage baking ONNX tone/emotion/NER models); host toolchain
   pinned **1.101.0** by `rust-toolchain.toml` (upgraded from 1.100.1, which fixed the 1.100.0 `Iterator` regression).
-- `astro-frontend` — Astro SSR (`frontend/`), public site; Caddy proxies to it.
+- `astro-frontend` — Astro SSR (`frontend/`), public site; nginx proxies to it.
+- **Web server is nginx** (container `nginx`, replaced Caddy): config `/home/wibi/apps/nginx/conf/`
+  (`pustaka/pustaka.conf`, `pustaka/pustaka-main.inc` routes, `to-calibre.inc`/`to-astro.inc` with restart retry via
+  `retry.js`, `upstreams.conf`). It reaches the apps on the `caddy_net` network. Every "Caddy"/Caddyfile/`@flask`
+  mention further down is historical: apply routing, header and Cloudflare-peer rules to the nginx files.
 - `luxir` — full-text index (nightly, `docker/luxir/Dockerfile`); `:9400` data, `:9402` admin; no published port,
   internal `search_net` only.
-- Every `reverse_proxy pustaka-astro:4321` in the Caddyfile has `lb_try_duration 10s` / `lb_try_interval 250ms` so
-  Caddy waits out the recreate `rebuildd` does after each reseed; `pustaka-astro` has `init: true` (stop 0.6 s vs
-  10.5 s without it), do not remove it.
-- Caddy runs on the host (`/home/wibi/apps/caddy/Caddyfile`), not compose; `@flask`-named routes there point to
-  `calibre-web-automated:8084`, the Rust process.
+- nginx retries GET/HEAD while the recreate `rebuildd` does after each reseed; `pustaka-astro` has `init: true`
+  (stop 0.6 s vs 10.5 s without it), do not remove it.
 - `scripts/rebuildd.sh` (host) reseeds `frontend/src/data` from live DBs, rebuilds the Astro image and recreates
   `pustaka-astro` after 90 s of library quiet (see "Frontend reseed automation").
 
@@ -654,7 +655,9 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   Rust adds Referrer-Policy/COOP/HSTS + CSP `frame-ancestors 'self'; base-uri 'self'; form-action 'self'`; logout
   `Clear-Site-Data: "cache", "cookies", "storage"`.
 - **Dependencies**: `ammonia` 4.2.6, `zip` 9.9.0, `quick-xml` 0.42; XML rejects invalid UTF-8 and >128 namespace
-  bindings (EPUB parity unchecked); runtime Debian Trixie for Calibre 9.20 (install/conversion/ImageMagick 7 unverified).
+  bindings (EPUB parity unchecked). Runtime is Debian Trixie with ImageMagick, Ghostscript, Poppler and sqlite3 only:
+  no Calibre, Kepubify or UnRar program. `metadata.db` schema/library layout stay Calibre's; the unused `app.db` path
+  columns (`config_binariesdir`, `config_calibre`, `config_kepubifypath`, ...) stay too.
   CSP not enforced on Astro scripts (inline `is:inline` theme/progress + umami/Formbricks/Cloudflare); needs Astro
   `security.csp` + hashes + browser pass; Trusted Types, SRI, passkeys absent.
 - **Still open**: origin directly reachable -> Authenticated Origin Pulls + CF-IP allowlist; `/metrics` public; signed
@@ -892,10 +895,10 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 ### Basic configuration page (`/admin/config`)
 - `rust/backend/src/config_admin.rs` serves `GET`/`POST /admin/config`: port, cert/key, update channel, trusted hosts, logs, feature flags, external binaries, security (validation below).
 - **Login type and LDAP/OAuth credential forms not editable** (unported): hidden login-type field; POST changing it refused.
-- Validation before write: ports 1-65535, channel 0/2, log level 10/20/30/40 (`logger.is_valid_logfile`), cert/key exist, Calibre dir holds executable `ebook-convert` + `calibredb`, kepubify file, unrar exists, password 1-40. Remote login off deletes pending `remote_auth_token` rows (token_type 0).
+- Validation before write: ports 1-65535, channel 0/2, log level 10/20/30/40 (`logger.is_valid_logfile`), cert/key exist, password 1-40. No external-binary settings. Remote login off deletes pending `remote_auth_token` rows (token_type 0).
 - Save moving port, SSL, logs, Kobo sync, session protection or rate limiter redirects `?restart=1`, saying container must restart; **Rust never restarts Flask** (Flask called `web_server.stop(True)`). Upload formats lower-cased/de-duplicated like `helper.uniq`.
 - Same write discipline as `/admin/viewconfig`; audit `config`/`basic`. `/ajax/pathchooser/` stays (legacy `main.js`); Flask config functions/templates and domain-list endpoints deleted.
-- Calibre check bug fixed `a4bde1234`: `ebook-meta` wrongly required (not in Flask `SUPPORTED_CALIBRE_BINARIES`), refusing `/usr/bin` symlinks. Caddy patch `/home/devuser/backups/Caddyfile.config-rust.patch` (+ `.tested`). Tests `tests/config_admin.rs` (gate/render, save with stamp/audit + magic-link cleanup, `?restart=1`, refusals + bad CSRF).
+- Caddy patch `/home/devuser/backups/Caddyfile.config-rust.patch` (+ `.tested`). Tests `tests/config_admin.rs` (gate/render, save with stamp/audit + magic-link cleanup, `?restart=1`, refusals + bad CSRF).
 
 ### Database configuration page (`/admin/dbconfig`)
 - `rust/backend/src/dbconfig_admin.rs` serves `GET`/`POST /admin/dbconfig`: library location, "separate book files" (`config_calibre_split`), books path. Flask db helpers, `/admin/ajaxdbconfig`, `/ajax/simulatedbchange` deleted.

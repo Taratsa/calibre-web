@@ -171,11 +171,11 @@ const SETTINGS: &[(&str, &str, Dv)] = &[
         Dv::Text("memberUid"),
     ),
     ("config_ldap_group_name", "VARCHAR", Dv::Text("calibreweb")),
-    ("config_kepubifypath", "VARCHAR", Dv::Null),
-    ("config_converterpath", "VARCHAR", Dv::Null),
-    ("config_binariesdir", "VARCHAR", Dv::Null),
+    ("config_kepubifypath", "VARCHAR", Dv::Text("")),
+    ("config_converterpath", "VARCHAR", Dv::Text("")),
+    ("config_binariesdir", "VARCHAR", Dv::Text("")),
     ("config_calibre", "VARCHAR", Dv::Null),
-    ("config_rarfile_location", "VARCHAR", Dv::Null),
+    ("config_rarfile_location", "VARCHAR", Dv::Text("")),
     ("config_upload_formats", "VARCHAR", Dv::UploadFormats),
     ("config_unicode_filename", "BOOLEAN", Dv::Int(0)),
     ("config_embed_metadata", "BOOLEAN", Dv::Int(1)),
@@ -238,26 +238,6 @@ impl From<rusqlite::Error> for InitError {
 impl From<std::io::Error> for InitError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
-    }
-}
-
-/// Container values `docker/entrypoint.sh` wrote with `sqlite3 UPDATE` after Flask's first boot.
-#[derive(Debug, Default, Clone)]
-pub struct Options {
-    /// `settings.config_kepubifypath` when the autodetected value is empty (`/usr/bin/kepubify` in the image).
-    pub kepubify_path: Option<String>,
-    /// `settings.config_calibre` when it is empty (`/app/calibre` in the image).
-    pub calibre_path: Option<String>,
-}
-
-impl Options {
-    /// The two values the image's entrypoint set on a first run.
-    #[must_use]
-    pub fn container() -> Self {
-        Self {
-            kepubify_path: Some("/usr/bin/kepubify".into()),
-            calibre_path: Some("/app/calibre".into()),
-        }
     }
 }
 
@@ -368,77 +348,6 @@ fn ensure_key(dir: &Path) -> Result<bool, InitError> {
     Ok(true)
 }
 
-/// `config_sql.autodetect_*`: an executable file, and for Calibre both binaries answering `--version`.
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
-fn calibre_binaries() -> (String, String) {
-    let root = Path::new("/opt/calibre/");
-    let binaries = ["ebook-convert", "calibredb"].map(|name| root.join(name));
-    let version = regex::RegexBuilder::new(r"\(calibre (.*)\)")
-        .case_insensitive(true)
-        .build()
-        .expect("static pattern");
-    let all_answer = binaries.iter().all(|binary| {
-        is_executable(binary)
-            && std::process::Command::new(binary)
-                .arg("--version")
-                .output()
-                .is_ok_and(|out| {
-                    String::from_utf8_lossy(&out.stdout)
-                        .lines()
-                        .any(|l| version.is_match(l))
-                })
-    });
-    if !all_answer {
-        return (String::new(), String::new());
-    }
-    (
-        "/opt/calibre/".into(),
-        binaries[0].to_string_lossy().into_owned(),
-    )
-}
-
-fn first_executable(candidates: &[&str]) -> String {
-    candidates
-        .iter()
-        .find(|candidate| is_executable(Path::new(candidate)))
-        .map_or_else(String::new, |found| (*found).to_string())
-}
-
-/// Fills the columns Flask autodetects (`ConfigSQL.init_config`) while they are still NULL.
-fn autodetect(conn: &Connection) -> rusqlite::Result<()> {
-    let null = |column: &str| -> rusqlite::Result<bool> {
-        conn.query_row(
-            &format!("SELECT {column} IS NULL FROM settings ORDER BY id LIMIT 1"),
-            [],
-            |row| row.get(0),
-        )
-    };
-    if null("config_binariesdir")? {
-        let (dir, converter) = calibre_binaries();
-        conn.execute(
-            "UPDATE settings SET config_binariesdir = ?1, config_converterpath = ?2",
-            params![dir, converter],
-        )?;
-    }
-    if null("config_kepubifypath")? {
-        let found = first_executable(&[
-            "/opt/kepubify/kepubify-linux-64bit",
-            "/opt/kepubify/kepubify-linux-32bit",
-        ]);
-        conn.execute("UPDATE settings SET config_kepubifypath = ?1", [found])?;
-    }
-    if null("config_rarfile_location")? {
-        let found = first_executable(&["/usr/bin/unrar"]);
-        conn.execute("UPDATE settings SET config_rarfile_location = ?1", [found])?;
-    }
-    Ok(())
-}
-
 /// `ub._ensure_download_index`: fold duplicate `(user_id, book_id)` rows into one, then the unique index the counter's
 /// upsert needs. Skipped once the index exists, so a database that already has it is not rewritten.
 fn ensure_download_index(conn: &Connection) -> rusqlite::Result<()> {
@@ -495,7 +404,7 @@ fn create_default_users(conn: &Connection) -> rusqlite::Result<()> {
 /// # Errors
 /// The database cannot be opened or written, or the `.key` file cannot be created.
 #[allow(clippy::too_many_lines)]
-pub fn ensure_app_db(path: &Path, options: &Options) -> Result<Report, InitError> {
+pub fn ensure_app_db(path: &Path) -> Result<Report, InitError> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -575,22 +484,7 @@ pub fn ensure_app_db(path: &Path, options: &Options) -> Result<Report, InitError
             rusqlite::params_from_iter(values),
         )?;
     }
-    autodetect(&tx)?;
     if fresh {
-        // The entrypoint's `UPDATE settings SET … WHERE … IS NULL OR LENGTH(…)=0`, on a first run only.
-        if let Some(kepubify) = &options.kepubify_path {
-            tx.execute(
-                "UPDATE settings SET config_kepubifypath = ?1
-                 WHERE config_kepubifypath IS NULL OR LENGTH(config_kepubifypath) = 0",
-                [kepubify],
-            )?;
-        }
-        if let Some(calibre) = &options.calibre_path {
-            tx.execute(
-                "UPDATE settings SET config_calibre = ?1 WHERE config_calibre IS NULL OR LENGTH(config_calibre) = 0",
-                [calibre],
-            )?;
-        }
         create_default_users(&tx)?;
     }
     // `ub._ensure_anonymous_downloads_user`: user 0 backs the anonymous download counter.

@@ -277,8 +277,6 @@ async fn serve_inner(
             export::Outcome::Busy => return export_busy(),
             export::Outcome::Failed => export_failed = true,
         }
-    } else if book_format == "kepub" && settings.embed_metadata && settings.kepubify_configured {
-        return plain::not_supported("kepub with embedded metadata is not supported\n");
     }
     let path = prepared.as_ref().map_or(&disk, |file| &file.path);
     let host = headers

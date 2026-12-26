@@ -5,7 +5,6 @@ ARG PYTHON_VERSION=3.15
 # that stage runs only at build time and copies plain files out, so its interpreter need not match the app's.
 ARG MODELS_PYTHON_VERSION=3.12
 
-FROM ghcr.io/linuxserver/unrar:latest AS unrar
 # Trixie, not bookworm: the forge binary needs glibc 2.38 (bookworm has 2.36) and the runtime stage is trixie anyway, so the
 # backend now links the same libc and ImageMagick it runs against.
 # Docker Hub has no `rust:1.101.0` image yet, so the newest published one only supplies rustup and 1.101.0 is installed
@@ -15,8 +14,6 @@ FROM rust:1.100.1-trixie AS builder
 ARG BUILD_DATE
 ARG VERSION
 ARG CALIBREWEB_RELEASE
-ARG KEPUBIFY_RELEASE=v5.0.0
-ARG CALIBRE_RELEASE=9.20.0
 LABEL maintainer="notdriz"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -119,8 +116,6 @@ FROM debian:trixie-slim AS runtime
 ARG BUILD_DATE
 ARG VERSION
 ARG CALIBREWEB_RELEASE
-ARG KEPUBIFY_RELEASE=v5.0.0
-ARG CALIBRE_RELEASE=9.20.0
 LABEL build_version="Linuxserver.io version:- ${VERSION} Build-date:- ${BUILD_DATE}"
 LABEL maintainer="notdriz"
 
@@ -132,56 +127,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     libstdc++6 \
-    xz-utils \
-    libldap2 \
-    libmagic1t64 \
-    libsasl2-2 \
-    libxi6 \
-    libxslt1.1 \
-    libxml2 \
-    libmagickwand-7.q16-10 \
     imagemagick \
     ghostscript \
     poppler-utils \
-    libgl1 \
-    libglx-mesa0 \
-    libxdamage1 \
-    libegl1 \
-    libxkbcommon0 \
-    libnss3 \
-    libopengl0 \
-    libxcomposite1 \
-    libxkbfile1 \
-    libxrandr2 \
-    libxtst6 \
-    libasound2t64 \
-    libxfixes3 \
     sqlite3 \
     && rm -rf /var/lib/apt/lists/*
-
-RUN echo "Installing Calibre ${CALIBRE_RELEASE}" && \
-    curl -fsSL -o /tmp/calibre.txz \
-      "https://download.calibre-ebook.com/${CALIBRE_RELEASE}/calibre-${CALIBRE_RELEASE}-x86_64.txz" && \
-    mkdir -p /app/calibre && \
-    tar -xJf /tmp/calibre.txz -C /app/calibre && \
-    ln -sf /app/calibre/calibre /usr/bin/calibre && \
-    ln -sf /app/calibre/ebook-convert /usr/bin/ebook-convert && \
-    ln -sf /app/calibre/calibre-smtp /usr/bin/calibre-smtp && \
-    ln -sf /app/calibre/calibredb /usr/bin/calibredb && \
-    rm -rf /tmp/calibre.txz
-
-COPY --from=unrar /usr/bin/unrar-ubuntu /usr/bin/unrar
-
-RUN curl -fsSL -o /usr/bin/kepubify \
-    https://github.com/pgaskin/kepubify/releases/download/${KEPUBIFY_RELEASE}/kepubify-linux-64bit && \
-    chmod +x /usr/bin/kepubify
 
 # Rust sentence-tone, emotion and entity models; no Python runtime is present.
 COPY --from=models /ort/libonnxruntime.so /usr/local/lib/libonnxruntime.so
 COPY --from=models /models /app/calibre-web/assets/sentiment_model
 ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so
-# Calibre's PDF output renders through QtWebEngine, which refuses to start as root without this (docker exec as root).
-ENV QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox
 COPY --from=builder /usr/local/bin/taratsa_backend /usr/local/bin/ner_server /usr/local/bin/
 COPY rust/backend/assets/ /app/calibre-web/assets/
 
