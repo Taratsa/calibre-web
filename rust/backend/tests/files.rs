@@ -286,9 +286,12 @@ async fn failed_metadata_export_falls_back_to_the_file_on_disk() {
     // embed_metadata on, but the binaries directory does not exist: Flask serves the stored file then too.
     let f = fixture(true);
     let sig = signing::signature(KEY, 7, "pdf", &f.version);
-    let (status, _, body) = get(&f, &url(&f, &sig), None).await;
+    let (status, headers, body) = get(&f, &url(&f, &sig), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, BODY);
+    // Without the current metadata these bytes must not live under the signed URL.
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers["cloudflare-cdn-cache-control"], "no-store");
 }
 
 #[tokio::test]
@@ -2064,6 +2067,14 @@ async fn opds_download_returns_service_unavailable_when_export_stays_locked() {
     assert_eq!(headers[header::RETRY_AFTER], "5");
     assert!(body.is_empty() || body == b"Service Unavailable\n");
     assert!(hits(&f).is_empty());
+
+    // A SQLite lock traceback is busy too, not a failed export.
+    fake_calibredb(
+        bin.path(),
+        "echo 'apsw.BusyError: database is locked' >&2; exit 1",
+    );
+    let (status, _, _) = opds(&f, "/opds/download/7/pdf/", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
     // Any other export failure serves the stored file.
     let f = fixture(true);

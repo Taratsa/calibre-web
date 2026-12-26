@@ -32,8 +32,8 @@ static THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4)
 const JOB_NAME: &str = "Photo Gallery Scan";
 
 /// Schema version in `PRAGMA user_version`: 0 is a new file (or the first release, which had one `scans` row per book
-/// and a NOT NULL score), 2 is the current layout.
-const VERSION: i64 = 2;
+/// and a NOT NULL score), 3 is the current layout (2 lacked `ix_photos_best`).
+const VERSION: i64 = 3;
 
 /// One row per scanned file: a book's PDF and its EPUB are scanned (and replaced) independently. For a PDF `done` counts
 /// pages, for an EPUB the images of its reading order.
@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS photos (
     alt TEXT NOT NULL DEFAULT '',
     image BLOB NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_photos_book ON photos (book, format, page);";
+CREATE INDEX IF NOT EXISTS ix_photos_book ON photos (book, format, page);
+CREATE INDEX IF NOT EXISTS ix_photos_best ON photos (book, score DESC, id);";
 
 /// Bring a first-release file to the current layout in one transaction, keeping every photo id (they are public URLs).
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -893,6 +894,25 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn a_version_2_file_gains_the_best_photo_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app.db");
+        open(&app)
+            .unwrap()
+            .execute_batch("DROP INDEX ix_photos_best; PRAGMA user_version = 2;")
+            .unwrap();
+        let count: i64 = open(&app)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'ix_photos_best'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

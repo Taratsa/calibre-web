@@ -277,6 +277,8 @@ async fn serve_inner(
     // for Calibre.
     let mut staged = None;
     let mut path: PathBuf = disk.clone();
+    // Set when the stored bytes stand in for a failed export: they must not be cached under the signed URL.
+    let mut export_failed = false;
     if !stable && book_format != "kepub" && settings.embed_metadata && !crawler {
         let cache_root = state.cache_directory.join("exports");
         if let Some(cached) = export_cache::lookup(&cache_root, book_id, &book_format, &version) {
@@ -331,7 +333,7 @@ async fn serve_inner(
                         return export_busy();
                     }
                     // The stored file is served when the export fails for any other reason.
-                    export::Outcome::Failed => {}
+                    export::Outcome::Failed => export_failed = true,
                 }
             }
             drop(permit);
@@ -403,12 +405,18 @@ async fn serve_inner(
             header::CACHE_CONTROL,
             HeaderValue::from_static(if stable {
                 "public, max-age=3600"
-            } else if crawler {
+            } else if crawler || export_failed {
                 "private, no-store"
             } else {
                 "public, max-age=31536000, immutable"
             }),
         );
+        if export_failed {
+            out.insert(
+                HeaderName::from_static("cloudflare-cdn-cache-control"),
+                HeaderValue::from_static("no-store"),
+            );
+        }
         // One stable canonical for both URL shapes; a signed URL consolidates into it instead of into a version that
         // changes with every metadata edit.
         let canonical =

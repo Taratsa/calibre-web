@@ -528,8 +528,8 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   `uncompressed_size`); sitemap, `rel="canonical"`, served bytes depend on it.
 - **`/files` metadata embedding:** cached per `(book, version, format)` in `CACHE_DIRECTORY/exports`
   (`EXPORT_CACHE_MB` 2048, oldest evicted); first request exports via `calibredb` (`MAX_EXPORTS`, 5 min timeout,
-  ~6 s lock retries), then cached copy. Busy library -> 503 (never store bytes under signed URL); other errors serve
-  stored file. Crawlers skip export -> stored bytes `private, no-store`; `/files/<id>/<fmt>` also stored, canonical both.
+  ~6 s lock retries), then cached copy. Busy library (incl. `database is locked`) -> 503 (never store bytes under signed
+  URL); other errors serve the stored file `private, no-store`. Crawlers skip export -> stored bytes `private, no-store`; `/files/<id>/<fmt>` also stored, canonical both.
 - **Readers:** `/read/<id>/pdf` (pdf.js 6.5.438), Readium manifests/members, EPUB shell, `/api/read/<id>/ocr*` Rust;
   `read.html` compiled in (edit + rebuild). `locale_table.txt` (`tools/gen_locale_table.py`) maps `Accept-Language`;
   rerun on translation changes. Astro `BACKEND_URL=...:8084`.

@@ -87,6 +87,9 @@ pub(crate) fn create_book(
         }
     };
     let names = author_names(&author, unknown);
+    // Rendering a large scanned page takes minutes: do it before the write lock, which every export and upload needs.
+    let staging = Staging::new().map_err(|error| format!("cannot stage the cover: {error}"))?;
+    let real_cover = write_cover(&parsed.cover, temporary, extension, &staging.0, assets_dir);
     let library = settings.book_path();
     let mut conn = authors::open_library(&settings.metadata_db(), Some(title_regex(app_db)))
         .map_err(|error| error.to_string())?;
@@ -295,7 +298,14 @@ pub(crate) fn create_book(
     .map_err(|error| error.to_string())?;
     // `move_coverfile`: an extracted cover, else the generic one, is copied to `cover.jpg`. `has_cover` stays 0, exactly
     // as the Flask route leaves it (the file is there for the folder layout; the cover endpoint uses its card).
-    let real_cover = write_cover(&parsed.cover, &final_file, extension, &folder, assets_dir);
+    for name in ["cover.jpg", "cover.webp"] {
+        let staged = staging.0.join(name);
+        if staged.is_file()
+            && let Err(error) = std::fs::copy(&staged, folder.join(name))
+        {
+            tracing::warn!("cannot write {name} into {}: {error}", folder.display());
+        }
+    }
     if real_cover {
         tx.execute("UPDATE books SET has_cover = 1 WHERE id = ?1", [book_id])
             .map_err(|error| error.to_string())?;
@@ -328,6 +338,23 @@ pub(crate) fn create_book(
         description,
         meta: parsed,
     })
+}
+
+/// A private directory for the rendered cover, removed on drop.
+struct Staging(std::path::PathBuf);
+
+impl Staging {
+    fn new() -> std::io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("pustaka-cover-{}", crate::random::hex(8)));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Cover for the new book, Flask's `move_coverfile`: an EPUB's embedded image (converted when it is not a JPEG), the

@@ -116,7 +116,10 @@ async fn export_once(request: &Request<'_>) -> Outcome {
         }
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains(LOCKED) {
+    // Calibre reports a concurrent SQLite writer (an upload, an edit) as an `apsw.BusyError` traceback instead.
+    if stderr.contains(LOCKED)
+        || (!output.status.success() && stderr.contains("database is locked"))
+    {
         tracing::warn!(
             "calibre library locked while exporting book {}",
             request.book_id

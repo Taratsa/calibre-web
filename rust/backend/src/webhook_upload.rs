@@ -86,6 +86,7 @@ async fn upload(
     if access.role & ROLE_UPLOAD == 0 {
         return failure(StatusCode::FORBIDDEN, "Upload permission required");
     }
+    let started = std::time::Instant::now();
     // The bot posts one file in `file`; Flask rejects anything but PDF and EPUB.
     let mut uploaded: Option<(String, Bytes)> = None;
     loop {
@@ -160,6 +161,7 @@ async fn upload(
         .ok()
         .flatten()
         .unwrap_or_else(|| "en".to_owned());
+    let received = started.elapsed();
     let outcome = tokio::task::spawn_blocking(move || {
         let created = create_book(
             &settings_copy,
@@ -195,10 +197,12 @@ async fn upload(
             })
             .await;
             tracing::info!(
-                "upload: book {} ({}) created by user {}",
+                "upload: book {} ({}) created by user {} (received in {} ms, stored in {} ms)",
                 created.book_id,
                 created.title,
-                access.id
+                access.id,
+                received.as_millis(),
+                (started.elapsed() - received).as_millis()
             );
             json_response(
                 StatusCode::OK,
