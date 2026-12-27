@@ -203,6 +203,8 @@ async fn main() {
                 &mut || false,
             )
         });
+        // Also on failure: books scanned before the error still have pushes in flight.
+        taratsa_backend::ocr_extract::finish_indexing().await;
         match outcome {
             Ok(message) => println!("{message}"),
             Err(error) => {

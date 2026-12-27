@@ -15,8 +15,9 @@ use futures_util::StreamExt;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use tokio_util::task::TaskTracker;
 
 pub const CACHE_VERSION: u32 = crate::ocr_status::CACHE_VERSION;
 pub const EPUB_EXTRACT_VERSION: u32 = crate::ocr_status::EPUB_EXTRACT_VERSION;
@@ -24,6 +25,15 @@ pub const PDF_LAYOUT_VERSION: u32 = crate::ocr_status::PDF_LAYOUT_VERSION;
 
 /// `_ocr_lock`: TurboOCR is the bottleneck, one PDF at a time.
 static OCR_LOCK: Mutex<()> = Mutex::new(());
+
+/// Full-text pushes still running; a one-shot command waits for them with [`finish_indexing`].
+static INDEX_TASKS: LazyLock<TaskTracker> = LazyLock::new(TaskTracker::new);
+
+/// Wait for every scheduled full-text push. Shutting the runtime down earlier drops the unfinished ones.
+pub async fn finish_indexing() {
+    INDEX_TASKS.close();
+    INDEX_TASKS.wait().await;
+}
 
 const DECODE_ERRORS: [&str; 2] = ["IMAGE_DECODE_FAILED", "PAGE_DECODE_FAILED"];
 const MODES: [&str; 4] = ["ocr", "geometric", "auto", "auto_verified"];
@@ -761,11 +771,14 @@ fn index_later(book_id: i64, format: &str, markup: &str) {
         return;
     };
     let (format, markup) = (format.to_owned(), markup.to_owned());
-    handle.spawn(async move {
-        if let Err(error) = luxir.replace_format(book_id, &format, &markup).await {
-            tracing::warn!("Full-text index of book {book_id} {format} failed: {error}");
-        }
-    });
+    INDEX_TASKS.spawn_on(
+        async move {
+            if let Err(error) = luxir.replace_format(book_id, &format, &markup).await {
+                tracing::warn!("Full-text index of book {book_id} {format} failed: {error}");
+            }
+        },
+        &handle,
+    );
 }
 
 /// What one scanned book format came to: from the cache, or freshly extracted (with its size, for the scan summary).

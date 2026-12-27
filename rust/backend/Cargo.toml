@@ -19,7 +19,7 @@ sha2 = "0.11.3"
 subtle = "2.6.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json", "form", "query", "blocking"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "fs", "signal", "sync"] }
-tokio-util = "0.7.20"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
 tracing = "0.1.44"
