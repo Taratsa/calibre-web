@@ -25,7 +25,7 @@ use std::sync::Arc;
 const ROLE_UPLOAD: i64 = 1 << 2;
 /// The form carries at most a cover image; a book file goes through `POST /upload`.
 const MAX_BODY: usize = 20 * 1024 * 1024;
-/// A cover larger than this is refused instead of being handed to ImageMagick.
+/// Maximum encoded cover upload size.
 const MAX_COVER: usize = 10 * 1024 * 1024;
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -707,7 +707,7 @@ fn mark_duplicates_pending(app_db: &FsPath) {
 }
 
 /// Replace `<book folder>/cover.jpg` (and `cover.webp`) with the uploaded image, set `has_cover`, and drop the
-/// thumbnails made from the old cover. ImageMagick decides the format from the bytes, not from the file name.
+/// thumbnails made from the old cover. Decode by content rather than filename.
 fn replace_cover(
     conn: &rusqlite::Connection,
     library: &FsPath,
@@ -725,28 +725,12 @@ fn replace_cover(
     if !folder.is_dir() {
         return Err("The book folder is missing, so the cover cannot be stored".to_owned());
     }
-    let staged = folder.join(format!(".cover-upload-{}", crate::random::hex(6)));
-    std::fs::write(&staged, bytes).map_err(|error| error.to_string())?;
     let target = folder.join("cover.jpg");
     let converted = folder.join(format!(".cover-new-{}.jpg", crate::random::hex(6)));
-    let status = std::process::Command::new("convert")
-        .arg(format!("{}[0]", staged.display()))
-        .args([
-            "-colorspace",
-            "sRGB",
-            "-background",
-            "white",
-            "-alpha",
-            "remove",
-            "-alpha",
-            "off",
-            "-quality",
-            "92",
-        ])
-        .arg(&converted)
-        .status();
-    let _ = std::fs::remove_file(&staged);
-    if !status.is_ok_and(|status| status.success()) || !converted.is_file() {
+    if crate::rasters::from_bytes(bytes)
+        .and_then(|rgb| crate::rasters::jpeg(&rgb, &converted))
+        .is_err()
+    {
         let _ = std::fs::remove_file(&converted);
         return Err("The file is not a usable image (JPEG, PNG or WebP expected)".to_owned());
     }

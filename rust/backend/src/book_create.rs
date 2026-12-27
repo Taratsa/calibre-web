@@ -372,17 +372,9 @@ fn write_cover(
         if cover.extension == "jpg" || cover.extension == "jpeg" {
             std::fs::write(&target, &cover.bytes).is_ok()
         } else {
-            let source = folder.join(format!(".cover.{}", cover.extension));
-            let converted = std::fs::write(&source, &cover.bytes).is_ok()
-                && std::process::Command::new("convert")
-                    .arg(&source)
-                    .args(["-colorspace", "sRGB", "-quality", "92"])
-                    .arg(&target)
-                    .status()
-                    .map(|status| status.success())
-                    .unwrap_or(false);
-            let _ = std::fs::remove_file(&source);
-            converted
+            crate::rasters::from_bytes(&cover.bytes)
+                .and_then(|rgb| crate::rasters::jpeg(&rgb, &target))
+                .is_ok()
         }
     } else if extension == "pdf" {
         pdf_cover(file, folder, &target)
@@ -408,10 +400,8 @@ fn write_cover(
     true
 }
 
-/// First page of a PDF as `cover.jpg`. Poppler (`pdftoppm`) is the primary renderer: ImageMagick delegates PDF pages
-/// to Ghostscript, and Ghostscript 10.05.1 draws a page whose single image uses an ICCBased colour space (macOS/iOS
-/// Quartz scans, PyPDF2 output) as a blank white sheet even though the image is intact (books 40773/40774/40778).
-/// ImageMagick stays as a fallback when Poppler is unavailable. A uniform (single-colour) render is treated as
+/// Prefer Poppler: Ghostscript can render ICCBased Quartz scans blank. Retry with Ghostscript
+/// when Poppler fails or produces a uniform page. A uniform result from both is treated as
 /// failure, so a genuinely blank page gets the generic card and `has_cover` stays 0 instead of a white cover.
 fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
     let dpi = cover_dpi(first_page_long_edge(file));
@@ -442,20 +432,22 @@ fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
         return moved;
     }
     let _ = std::fs::remove_file(&rendered);
-    let converted = std::process::Command::new("convert")
-        .args(["-density", &dpi])
-        .arg(format!("{}[0]", file.display()))
+    let converted = std::process::Command::new("gs")
         .args([
-            "-background",
-            "white",
-            "-alpha",
-            "remove",
-            "-alpha",
-            "off",
-            "-quality",
-            "88",
+            "-q",
+            "-dSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-dFirstPage=1",
+            "-dLastPage=1",
+            "-sDEVICE=jpeg",
+            "-dJPEGQ=88",
         ])
+        .arg(format!("-r{dpi}"))
+        .arg("-o")
         .arg(target)
+        .arg("-f")
+        .arg(file)
         .status()
         .map(|status| status.success() && target.is_file())
         .unwrap_or(false);
@@ -501,18 +493,27 @@ fn first_page_long_edge(file: &Path) -> Option<f64> {
 
 /// A rendered page with a pixel standard deviation near zero is a uniform sheet (blank scan or failed render).
 fn cover_is_blank(path: &Path) -> bool {
-    let output = std::process::Command::new("convert")
-        .arg(path)
-        .args(["-format", "%[fx:standard_deviation]", "info:"])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .parse::<f64>()
-            .map(|std| std <= 0.002)
-            .unwrap_or(false),
-        _ => false,
+    let Ok(rgb) = crate::rasters::open(path) else {
+        return true;
+    };
+    let mut sums = [0u64; 3];
+    let mut squares = [0u64; 3];
+    for pixel in rgb.pixels() {
+        for (i, sample) in pixel.0.into_iter().enumerate() {
+            let value = u64::from(sample);
+            sums[i] += value;
+            squares[i] += value * value;
+        }
     }
+    let n = rgb.pixels().len() as f64;
+    let deviation: f64 = (0..3)
+        .map(|i| {
+            (squares[i] as f64 / n - (sums[i] as f64 / n).powi(2))
+                .max(0.0)
+                .sqrt()
+        })
+        .sum();
+    deviation <= 3.0 * 255.0 * 0.002
 }
 
 /// `mark_duplicate_index_pending`: the next scan (Flask's scheduler, or the startup check) picks the new book up.

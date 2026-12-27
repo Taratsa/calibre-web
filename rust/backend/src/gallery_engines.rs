@@ -465,6 +465,12 @@ fn remote_urls() -> Vec<String> {
         .collect()
 }
 
+/// Keep a default photo scan to at most two intra-op threads (a quarter of the cores, at least one), leaving the
+/// request handler most of the machine. `PHOTO_THREADS` overrides it up to the core count.
+fn default_photo_threads(cores: usize) -> usize {
+    (cores / 4).clamp(1, 2)
+}
+
 /// Load the RF-DETR model into this process (`PHOTO_MODEL_PATH`, `PHOTO_THREADS`).
 fn load_local() -> Result<Backend> {
     let model = std::env::var("PHOTO_MODEL_PATH")
@@ -475,7 +481,7 @@ fn load_local() -> Result<Backend> {
     let threads = std::env::var("PHOTO_THREADS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or_else(|| (cores / 2).min(4))
+        .unwrap_or_else(|| default_photo_threads(cores))
         .clamp(1, cores);
     let environment = taratsa_text::onnx_environment().map_err(anyhow::Error::msg);
     let detector = environment.and_then(|environment| {
@@ -713,6 +719,14 @@ mod tests {
             .expect("nothing answers");
         assert!(is_model_error(&error), "{error:#}");
         assert!(is_model_error(&Pool::start(Vec::new()).err().unwrap()));
+    }
+
+    #[test]
+    fn default_photo_threads_leave_most_cores_for_requests() {
+        assert_eq!(default_photo_threads(1), 1);
+        assert_eq!(default_photo_threads(4), 1);
+        assert_eq!(default_photo_threads(8), 2);
+        assert_eq!(default_photo_threads(64), 2);
     }
 
     #[test]

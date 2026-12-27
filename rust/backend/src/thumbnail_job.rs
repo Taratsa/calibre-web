@@ -4,8 +4,7 @@
 //! `thumbnail` table (for `generated_at`, the resolution set and delete bookkeeping), while the bytes live below
 //! `CACHE_DIRECTORY/thumbnails` under the names `/cover_thumb` serves: `cover_<book>_r<resolution>.webp` is
 //! pre-generated; a `.jpg` with the same stem is generated on demand by `cover.rs` for clients without WebP support.
-//! The legacy UUID-named files Flask wrote are no longer produced. Files are made by the same ImageMagick `convert`
-//! binary; the `jpeg:preserve-settings` define matches Wand's save operation.
+//! Cache misses and nightly refreshes use the same encoder.
 //!
 //! Google Drive and series thumbnails stay Flask-owned. Production has a local library and cover rows only; a configured
 //! Drive returns a job error instead of pretending a local file exists.
@@ -17,7 +16,6 @@ use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use uuid::Uuid;
 
 const RESOLUTIONS: [i64; 3] = [1, 2, 4];
@@ -207,16 +205,7 @@ fn process_book(
             // WebP is what every client gets for `Accept: */*`; the JPEG fallback is generated on demand by
             // `cover.rs` for clients that do not accept WebP. A stale fallback is removed, never pre-written.
             let _ = fs::remove_file(&jpeg);
-            let temporary = cache_directory.join("thumbnails").join(format!(
-                ".cover_{}_r{}.{}.jpg",
-                book.id,
-                row.resolution,
-                Uuid::new_v4().simple()
-            ));
-            write_thumbnail(&source, &temporary, row.resolution, "jpeg")?;
-            let converted = convert_webp(&temporary, &webp);
-            let _ = fs::remove_file(&temporary);
-            converted?;
+            write_thumbnail(&source, &webp, row.resolution, "webp")?;
             app.execute(
                 "UPDATE thumbnail SET generated_at = ?1 WHERE uuid = ?2",
                 params![now_string(), row.uuid],
@@ -268,120 +257,51 @@ pub(crate) fn write_thumbnail(
     }
     let height = 255 * resolution;
     let (width, source_height) = identify_size(source)?;
-    if source_height <= height {
+    let jpeg = format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg");
+    if source_height <= height && jpeg {
         fs::copy(source, target).map_err(|error| error.to_string())?;
         return Ok(());
     }
-    let width = if width * height / source_height % 2 == 0 {
-        width * height / source_height
-    } else {
-        width * height / source_height + 1
-    };
-    let status = if format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg") {
-        Command::new("convert")
-            .arg(source)
-            .args(["-filter", "Lanczos", "-resize"])
-            .arg(format!("{width}x{height}!"))
-            .args(["-define", "jpeg:preserve-settings"])
-            .arg(target)
-            .status()
-    } else {
-        Command::new("convert")
-            .arg(source)
-            .args(["-filter", "Lanczos", "-resize"])
-            .arg(format!("{width}x{height}!"))
-            .args(["-quality", WEBP_QUALITY])
-            .arg(target)
-            .status()
-    };
-    status
-        .map_err(|error| error.to_string())?
-        .success()
-        .then_some(())
-        .ok_or_else(|| format!("convert failed for {}", source.display()))
-}
-
-/// Lossy WebP quality for every cover copy. ImageMagick's default made files about 1.7x larger than q75 on real covers
-/// (1.5x for quality-88 JPEG sources, 2.7x for quality-100 ones), with no visible gain on text-heavy covers.
-pub(crate) const WEBP_QUALITY: &str = "80";
-
-/// The `convert` arguments for a cover WebP: sRGB, an explicit quality, and the `webp:` coder prefix so an atomic
-/// temporary name (`...tmp`) still encodes as WebP.
-fn webp_args(source: &Path, target: &Path) -> Vec<std::ffi::OsString> {
-    let mut output = std::ffi::OsString::from("webp:");
-    output.push(target);
-    vec![
-        source.into(),
-        "-colorspace".into(),
-        "sRGB".into(),
-        "-quality".into(),
-        WEBP_QUALITY.into(),
-        output,
-    ]
-}
-
-/// Write `target` as a lossy WebP through a temporary file in the same folder, so a reader never sees a partial file
-/// and a failed `convert` leaves nothing behind.
-pub(crate) fn convert_webp(source: &Path, target: &Path) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let mut rgb = crate::rasters::open(source).map_err(|error| error.to_string())?;
+    if source_height > height {
+        let width = (width * height / source_height).max(1);
+        let even = (width + width % 2) as u32;
+        rgb = image::imageops::resize(
+            &rgb,
+            even,
+            height as u32,
+            image::imageops::FilterType::Lanczos3,
+        );
     }
-    let temporary = target.with_extension(format!("webp.{}.tmp", Uuid::new_v4().simple()));
-    let converted = Command::new("convert")
-        .args(webp_args(source, &temporary))
-        .status()
-        .map_err(|error| error.to_string())
-        .and_then(|status| {
-            status
-                .success()
-                .then_some(())
-                .ok_or_else(|| format!("convert failed for {}", source.display()))
-        });
-    let result =
-        converted.and_then(|()| fs::rename(&temporary, target).map_err(|error| error.to_string()));
+    publish(&rgb, target, jpeg)
+}
+
+const WEBP_QUALITY: f32 = 80.0;
+
+pub(crate) fn convert_webp(source: &Path, target: &Path) -> Result<(), String> {
+    let rgb = crate::rasters::open(source).map_err(|error| error.to_string())?;
+    publish(&rgb, target, false)
+}
+
+fn publish(rgb: &image::RgbImage, target: &Path, jpeg: bool) -> Result<(), String> {
+    let temporary = target.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
+    let result = if jpeg {
+        crate::rasters::jpeg(rgb, &temporary)
+    } else {
+        crate::rasters::webp(rgb, rgb.width(), rgb.height(), WEBP_QUALITY)
+            .and_then(|bytes| Ok(fs::write(&temporary, &*bytes)?))
+    }
+    .and_then(|()| Ok(fs::rename(&temporary, target)?));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result
+    result.map_err(|error| error.to_string())
 }
 
 fn identify_size(path: &Path) -> Result<(i64, i64), String> {
     image::image_dimensions(path)
         .map(|(width, height)| (i64::from(width), i64::from(height)))
         .map_err(|error| format!("failed to read dimensions for {}: {error}", path.display()))
-}
-
-#[cfg(test)]
-mod webp_args_tests {
-    use super::*;
-
-    #[test]
-    fn webp_copies_are_lossy_with_an_explicit_quality_and_an_explicit_coder() {
-        let args = webp_args(
-            Path::new("/in/cover.jpg"),
-            Path::new("/out/cover.webp.x.tmp"),
-        );
-        let args: Vec<String> = args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            args,
-            [
-                "/in/cover.jpg",
-                "-colorspace",
-                "sRGB",
-                "-quality",
-                WEBP_QUALITY,
-                "webp:/out/cover.webp.x.tmp"
-            ]
-        );
-        assert!(
-            WEBP_QUALITY
-                .parse::<u8>()
-                .is_ok_and(|q| (60..=90).contains(&q))
-        );
-    }
 }
 
 #[cfg(test)]
@@ -394,6 +314,17 @@ mod tests {
             thumbnail_path(Path::new("/cache"), "20abcdef.jpg"),
             PathBuf::from("/cache/thumbnails/20/20abcdef.jpg")
         );
+    }
+
+    #[test]
+    fn a_small_jpeg_becomes_lossy_webp_without_enlargement() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cover.jpg");
+        let target = dir.path().join("thumb.webp");
+        crate::rasters::jpeg(&image::RgbImage::new(40, 60), &source).unwrap();
+        write_thumbnail(&source, &target, 1, "webp").unwrap();
+        assert_eq!(&fs::read(&target).unwrap()[12..16], b"VP8 ");
+        assert_eq!(image::image_dimensions(target).unwrap(), (40, 60));
     }
 
     #[test]

@@ -12,9 +12,6 @@ if ! id "$ABC_USER" >/dev/null 2>&1; then
     useradd -u "$PUID" -g "$PGID" -d /config -s /sbin/nologin "$ABC_USER"
 fi
 
-if [[ -f /etc/ImageMagick-6/policy.xml ]]; then
-    sed -i 's%<policy domain="coder" rights="none" pattern="PDF" />%<policy domain="coder" rights="read|write" pattern="PDF" />%' /etc/ImageMagick-6/policy.xml || true
-fi
 
 mkdir -p /config/cache /config/ocr-cache/results
 chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null || true

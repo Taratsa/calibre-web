@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use image::RgbImage;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -872,55 +872,8 @@ impl Drop for PageStream {
         let _ = self.child.wait();
     }
 }
-/// Lossy WebP of raw 8-bit RGB samples through ImageMagick (the `image` crate only writes lossless WebP).
 fn encode_webp(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
-    let mut child = Command::new("convert")
-        .args([
-            "-size",
-            &format!("{width}x{height}"),
-            "-depth",
-            "8",
-            "rgb:-",
-        ])
-        .args([
-            "-colorspace",
-            "sRGB",
-            "-quality",
-            crate::gallery::WEBP_QUALITY,
-        ])
-        .args(["-define", "webp:method=4", "webp:-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("running convert")?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| anyhow!("convert has no stdin"))?;
-    // Feed stdin on its own thread while `wait_with_output` drains stdout and stderr, so neither pipe can fill up.
-    let (written, output) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(rgb));
-        let output = child.wait_with_output();
-        (writer.join(), output)
-    });
-    let output = output.context("waiting for convert")?;
-    if !output.status.success() {
-        bail!(
-            "convert failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    match written {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => return Err(error).context("writing pixels to convert"),
-        Err(_) => bail!("convert stdin writer panicked"),
-    }
-    let webp = output.stdout;
-    if webp.len() < 12 || &webp[..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
-        bail!("convert did not produce a WebP image");
-    }
-    Ok(webp)
+    Ok(crate::rasters::webp(rgb, width, height, crate::gallery::WEBP_QUALITY)?.to_vec())
 }
 
 /// Read exactly one binary P6 frame. Even whitespace and '#' are pixels after the maxval separator.

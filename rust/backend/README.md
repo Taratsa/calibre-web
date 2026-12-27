@@ -122,8 +122,11 @@ fulltext-reindex` rebuilds Luxir's `text_chunks` from the OCR cache plus book de
 the video catalogue, for migrations and repairs without a browser session; `taratsa_backend fulltext-descriptions`
 indexes only the descriptions (`DESC` pseudo-format).
 Each completed page and its photos are saved together. Do not run a CLI scan and a dashboard scan
-at the same time. `PHOTO_THREADS` controls CPU inference threads (default half the available cores,
-at most four by default). An explicit setting can use all cores in the scanner's CPU affinity mask.
+at the same time. `PHOTO_THREADS` controls CPU inference threads (default a quarter of the available cores, capped at
+2, so request handling keeps most of the machine; an explicit setting can use all cores). The queue job runs at Linux
+nice +10 (restored when the job ends), so its ONNX threads and `pdftoppm` children yield to request threads. The public
+gallery API (`/api/gallery`, `/sitemap`, `/books`, `/decades`) keeps serialized JSON for 60 s in a bounded in-process
+cache (256 entries / 64 MiB, keyed by query, library and guest filter), matching its `Cache-Control: max-age=60`.
 
 Engines (`gallery_engines.rs`): the in-process RF-DETR model and any number of remote `rfdetr_server`s
 (`rust/rfdetr_photo/src/bin/rfdetr_server.rs`) share ONE queue of pages, each on its own thread, so faster hardware
@@ -420,7 +423,7 @@ With `config_embed_metadata` enabled, signed downloads and OPDS share these expo
 
 The snapshot is read before rendering and compared after it (metadata, stored size, source/cover file identity). The `-r1` version suffix separates the new representation from Calibre exports already cached at the edge. The stable `/files/<id>/<format>` route and crawler policy are unchanged. A busy database during export returns 503; other embedding failures serve stored bytes privately without caching.
 
-EPUB output requires a readable ZIP with matching CRCs, the `application/epub+zip` mimetype, a namespace-valid OPF and resolvable spine resources; encrypted resources are refused. PDF output requires a terminal `%%EOF`, an intact cross-reference table and present page-content references; encrypted or damaged files are refused.
+EPUB output requires a readable ZIP with matching CRCs, the `application/epub+zip` mimetype, a namespace-valid OPF and at least one resolvable spine resource; encrypted resources are refused. Duplicate manifest hrefs and stale spine itemrefs are tolerated and preserved (books 1404/1405). PDF output requires a terminal `%%EOF` and present page-content references. An owner-password-only PDF (empty user password) is decrypted in memory, updated and re-encrypted with its original handler; a PDF that needs a user password is refused. A damaged cross-reference table is repaired into a rewritten copy only when the output reloads with the same page count (book 646); a stray dictionary among page content streams is ignored (book 40778). `malloc_trim(0)` runs after each fresh export on glibc to release the parsed-document heap; the compose service has `mem_limit: 4g`.
 
 ### Rust Calibre crates
 

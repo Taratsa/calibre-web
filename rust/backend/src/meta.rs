@@ -5,8 +5,7 @@
 //! The XML tree is `readium::parse_xml`. Namespaces are matched by LOCAL NAME only: Dublin Core declarations in the wild
 //! bind `dc:` to different URIs, and Flask's XPath already resolves them by prefix.
 //!
-//! Covers come back as bytes with their extension; the caller converts (Flask converts with ImageMagick, the same
-//! `convert` binary this image ships). A PDF's cover is a rendered first page, so nothing is read here.
+//! Covers come back as bytes with their extension. The caller converts them and renders PDF first pages.
 
 use crate::readium::{Doc, parse_xml};
 use std::io::Read;

@@ -280,24 +280,13 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
     assert_eq!(headers[header::ETAG], etag.as_str());
     // The thumbnail is a different representation and must not share the validator. Stored bytes already within the
     // 480 px edge are served as they are (these three are not an image, which makes the thumbnail path fail), so the
-    // check needs a real WebP: it is skipped where ImageMagick is missing, like the other `convert` tests.
-    if std::process::Command::new("convert")
-        .arg("-version")
-        .output()
-        .is_ok()
+    // check needs a real WebP.
     {
-        let webp = std::process::Command::new("convert")
-            .args([
-                "-size",
-                "40x30",
-                "gradient:red-blue",
-                "-quality",
-                "80",
-                "webp:-",
-            ])
-            .output()
-            .unwrap()
-            .stdout;
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(40, 30)
+            .write_to(&mut buffer, image::ImageFormat::WebP)
+            .unwrap();
+        let webp = buffer.into_inner();
         Connection::open(dir.path().join("gallery.db"))
             .unwrap()
             .execute("UPDATE photos SET image = ?1 WHERE id = 1", params![webp])
@@ -319,5 +308,20 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
     assert_eq!(
         (status, json(&body)["id"].as_i64()),
         (StatusCode::OK, Some(3))
+    );
+
+    // The sitemap page was cached on the first request; a new photo becomes visible only after the 60 s window.
+    Connection::open(dir.path().join("gallery.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO photos (book, format, page, width, height, score, alt, image) VALUES (1, 'pdf', 99, 10, 10, NULL, '', x'01')",
+            [],
+        )
+        .unwrap();
+    let (_, _, body) = get(&app, "/api/gallery/sitemap?page=1", None).await;
+    assert_eq!(
+        json(&body)["total"],
+        10,
+        "the cached response is still fresh"
     );
 }

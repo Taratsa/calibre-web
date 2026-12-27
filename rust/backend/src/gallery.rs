@@ -128,9 +128,52 @@ fn json_bytes_ok(body: bytes::Bytes) -> Response {
     response
 }
 
-/// Quality of every stored photograph and of the `?size=sm` thumbnails (ImageMagick's `-quality`). The covers use their
-/// own, higher setting (`thumbnail_job::WEBP_QUALITY`): a gallery holds many more images and keeps them in SQLite.
-pub const WEBP_QUALITY: &str = "75";
+/// Runs the CPU-heavy scan at a lower Linux nice value so request handler threads win under host contention. The
+/// detector's ONNX threads and `pdftoppm` children inherit it. Dropping the guard restores the blocking worker thread.
+struct LowerPriority {
+    #[cfg(target_os = "linux")]
+    previous: libc::c_int,
+}
+
+impl LowerPriority {
+    fn enter() -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: PRIO_PROCESS with who=0 addresses the calling thread; both calls take scalar arguments.
+            let previous = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+            if previous < 0 {
+                return None;
+            }
+            let target = (previous + 10).min(19);
+            if target <= previous {
+                return None;
+            }
+            if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, target) } != 0 {
+                return None;
+            }
+            Some(Self { previous })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+impl Drop for LowerPriority {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: same scalar thread-priority call as above; restores the earlier value.
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, self.previous);
+            }
+        }
+    }
+}
+
+/// Lossy quality shared by stored photos and gallery thumbnails.
+pub const WEBP_QUALITY: f32 = 75.0;
 
 /// Photographs per page of `GET /api/gallery`.
 pub const PAGE_SIZE: i64 = 24;
@@ -334,8 +377,9 @@ impl Job for GalleryScan {
     }
 
     fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        let _priority = LowerPriority::enter();
         let removed = prune(&self.app_db, &self.settings.metadata_db())?;
-        let summary = crate::gallery_scan::scan(
+        let outcome = crate::gallery_scan::scan(
             &self.app_db,
             &self.settings,
             self.book,
@@ -345,8 +389,11 @@ impl Job for GalleryScan {
                 ctx.message(message);
             },
             || ctx.cancelled(),
-        )
-        .map_err(|error| format!("{error:#}"))?;
+        );
+        // The detector's model and page buffers are gone after scan() returns; return their pages to the OS even
+        // though glibc would keep them in the process heap.
+        crate::export::release_unused_heap();
+        let summary = outcome.map_err(|error| format!("{error:#}"))?;
         ctx.message(if removed > 0 {
             format!("{summary} ({removed} deleted books dropped)")
         } else {
@@ -875,7 +922,7 @@ async fn image(
     let unchanged = crate::cover::conditional_not_modified(&request_headers, &etag, None).is_some();
     let app_db = state.app_db.clone();
     let cache = state.cache_directory.join("gallery");
-    // A first thumbnail starts a `convert` process; anonymous requests must not start an unlimited number.
+    // Bound concurrent thumbnail decodes and resizes on cache misses.
     let _turn = if small && !unchanged {
         THUMBNAILS.acquire().await.ok()
     } else {
@@ -937,9 +984,7 @@ async fn image(
     }
 }
 
-/// A crop no larger than [`THUMB_EDGE`] on its longest side, cached on disk (`<cache>/gallery/<id>-sm.webp`): ImageMagick
-/// re-encodes it once, because the `image` crate's WebP encoder is lossless only and would make a thumbnail bigger than
-/// the stored lossy crop. A stored crop already within the edge is served as it is.
+/// Cache downscaled crops on disk; serve smaller originals without re-encoding.
 fn thumbnail(cache: &Path, id: i64, bytes: &[u8]) -> Result<Vec<u8>, String> {
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -965,31 +1010,18 @@ fn thumbnail(cache: &Path, id: i64, bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(made)
 }
 
-/// `convert webp:- -resize 480x480> ... webp:-`, the stored WebP in and the thumbnail out.
 fn resize_webp(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("convert")
-        .args(["webp:-", "-filter", "Lanczos", "-resize"])
-        .arg(format!("{THUMB_EDGE}x{THUMB_EDGE}>"))
-        .args(["-colorspace", "sRGB", "-quality", WEBP_QUALITY, "webp:-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("convert: {error}"))?;
-    let mut stdin = child.stdin.take().ok_or("convert: no stdin")?;
-    let input = bytes.to_vec();
-    // The writer runs on its own thread so a full output pipe cannot deadlock against a full input pipe.
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let output = child
-        .wait_with_output()
-        .map_err(|error| error.to_string())?;
-    let _ = writer.join();
-    if !output.status.success() || output.stdout.len() < 12 || &output.stdout[8..12] != b"WEBP" {
-        return Err("convert did not produce a WebP".to_owned());
-    }
-    Ok(output.stdout)
+    let rgb = crate::rasters::from_bytes(bytes).map_err(|e| e.to_string())?;
+    let scaled = image::DynamicImage::ImageRgb8(rgb)
+        .resize(
+            THUMB_EDGE,
+            THUMB_EDGE,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .into_rgb8();
+    crate::rasters::webp(&scaled, scaled.width(), scaled.height(), WEBP_QUALITY)
+        .map(|encoded| encoded.to_vec())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1129,25 +1161,10 @@ mod tests {
     }
 
     fn webp(width: u32, height: u32) -> Vec<u8> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut child = Command::new("convert")
-            .args([
-                "-size",
-                &format!("{width}x{height}"),
-                "gradient:red-blue",
-                "-quality",
-                "80",
-                "webp:-",
-            ])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut out = Vec::new();
-        std::io::Read::read_to_end(child.stdout.as_mut().unwrap(), &mut out).unwrap();
-        child.wait().unwrap();
-        let _ = std::io::stdout().flush();
-        out
+        let rgb = image::RgbImage::new(width, height);
+        crate::rasters::webp(&rgb, width, height, WEBP_QUALITY)
+            .unwrap()
+            .to_vec()
     }
 
     #[test]
@@ -1169,5 +1186,26 @@ mod tests {
         let tiny = webp(100, 50);
         assert_eq!(thumbnail(cache.path(), 6, &tiny).unwrap(), tiny);
         assert!(!cache.path().join("6-sm.webp").exists());
+    }
+
+    #[test]
+    fn response_cache_expires_and_enforces_count_and_byte_limits() {
+        let cache = ResponseCache::new(Duration::from_millis(20), 2, 8);
+        cache.insert("a".into(), bytes::Bytes::from_static(b"one"));
+        assert_eq!(cache.get("a"), Some(bytes::Bytes::from_static(b"one")));
+        cache.insert("b".into(), bytes::Bytes::from_static(b"two"));
+        cache.insert("c".into(), bytes::Bytes::from_static(b"six"));
+        assert!(cache.get("a").is_none(), "oldest entry should be evicted");
+        assert_eq!(cache.get("b"), Some(bytes::Bytes::from_static(b"two")));
+        // A single response larger than the byte budget is not cached; smaller ones evict until they fit.
+        let tiny = ResponseCache::new(Duration::from_secs(60), 10, 3);
+        tiny.insert("large".into(), bytes::Bytes::from_static(b"1234"));
+        assert!(tiny.get("large").is_none());
+        tiny.insert("one".into(), bytes::Bytes::from_static(b"123"));
+        tiny.insert("two".into(), bytes::Bytes::from_static(b"12"));
+        assert!(tiny.get("one").is_none(), "byte budget should evict");
+        assert_eq!(tiny.get("two"), Some(bytes::Bytes::from_static(b"12")));
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(cache.get("b").is_none(), "entries expire");
     }
 }

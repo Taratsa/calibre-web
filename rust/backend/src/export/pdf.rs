@@ -44,14 +44,16 @@ pub(super) fn write(source: &Path, target: &Path, book: &Book) -> Result<()> {
     validate_eof(&bytes, source)?;
     let mut document = Document::load_mem(&bytes)
         .map_err(|error| anyhow!("malformed PDF {}: {error}", source.display()))?;
-    let decrypted = if document.is_encrypted() || document.trailer.has(b"Encrypt") {
-        document.decrypt("").map_err(|error| {
-            anyhow!("refusing encrypted PDF {}: {error}", source.display())
-        })?;
-        true
-    } else {
-        false
-    };
+    // lopdf already decrypts an owner-password-only PDF with its empty user password while loading; that leaves a
+    // recorded encryption state the incremental writer uses to re-encrypt the new objects. A still-encrypted trailer
+    // means a user password is required, which we cannot ask for on a download.
+    if document.trailer.has(b"Encrypt") || document.is_encrypted() {
+        bail!(
+            "refusing encrypted PDF {} that requires a user password",
+            source.display()
+        );
+    }
+    let decrypted = document.was_encrypted();
     validate_document(&document, source)?;
 
     let root_id = document_root(&document)?;
@@ -481,7 +483,10 @@ fn validate_rewritten(target: &Path, expected_pages: usize, source: &Path) -> Re
         let document = Document::load_mem(&bytes)
             .map_err(|error| anyhow!("repaired PDF {} is unreadable: {error}", target.display()))?;
         if document.xref_recovery.is_some() || document.xref_start == 0 {
-            bail!("repaired PDF {} still has a damaged cross-reference table", target.display());
+            bail!(
+                "repaired PDF {} still has a damaged cross-reference table",
+                target.display()
+            );
         }
         if document.get_pages().len() != expected_pages {
             bail!(
@@ -495,8 +500,7 @@ fn validate_rewritten(target: &Path, expected_pages: usize, source: &Path) -> Re
     if result.is_err() {
         let _ = std::fs::remove_file(target);
     }
-    result
-        .map_err(|error| error.context(format!("cannot repair damaged PDF {}", source.display())))
+    result.map_err(|error| error.context(format!("cannot repair damaged PDF {}", source.display())))
 }
 
 fn save_incremental(document: &mut IncrementalDocument, target: &Path) -> Result<()> {
@@ -1076,6 +1080,39 @@ mod tests {
         document.save(path).unwrap();
     }
 
+    fn encrypted_sample(path: &Path, user_password: &str) {
+        let mut document = Document::with_version("1.7");
+        let pages_id = document.new_object_id();
+        let contents = document.add_object(Stream::new(Dictionary::new(), PAGE_TEXT.to_vec()));
+        let page_id = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => contents,
+        });
+        document.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let catalog_id = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog_id);
+        let id = Object::string_literal(b"0123456789abcdef".to_vec());
+        document.trailer.set("ID", vec![id.clone(), id]);
+        let state = EncryptionState::try_from(EncryptionVersion::V2 {
+            document: &document,
+            owner_password: "owner",
+            user_password,
+            key_length: 128,
+            permissions: Permissions::all(),
+        })
+        .unwrap();
+        document.encrypt(&state).unwrap();
+        document.save(path).unwrap();
+    }
+
     fn target_path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
         dir.path().join(name)
     }
@@ -1247,43 +1284,26 @@ mod tests {
     }
 
     #[test]
-    fn refuses_encrypted_pdfs_without_creating_target() {
+    fn owner_password_only_pdfs_are_updated_and_keep_encryption() {
         let dir = tempfile::tempdir().unwrap();
         let source = target_path(&dir, "encrypted.pdf");
         let target = target_path(&dir, "target.pdf");
-        let mut document = Document::with_version("1.7");
-        let pages_id = document.new_object_id();
-        let page_id = document.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-        });
-        document.set_object(
-            pages_id,
-            dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![page_id.into()],
-                "Count" => 1,
-            },
-        );
-        let catalog_id = document.add_object(dictionary! {
-            "Type" => "Catalog",
-            "Pages" => pages_id,
-        });
-        document.trailer.set("Root", catalog_id);
-        let id = Object::string_literal(b"0123456789abcdef".to_vec());
-        document.trailer.set("ID", vec![id.clone(), id]);
-        let state = EncryptionState::try_from(EncryptionVersion::V2 {
-            document: &document,
-            owner_password: "owner",
-            user_password: "",
-            key_length: 128,
-            permissions: Permissions::all(),
-        })
-        .unwrap();
-        document.encrypt(&state).unwrap();
-        document.save(&source).unwrap();
+        encrypted_sample(&source, "");
+        let book = sample_book();
 
+        write(&source, &target, &book).unwrap();
+        let output = Document::load(&target).unwrap();
+        assert!(output.was_encrypted(), "output must keep the encryption");
+        assert_eq!(page_text(&output), PAGE_TEXT);
+        assert_eq!(info_string(&output, b"Title"), book.title);
+    }
+
+    #[test]
+    fn refuses_encrypted_pdfs_that_need_a_user_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = target_path(&dir, "secret.pdf");
+        let target = target_path(&dir, "target.pdf");
+        encrypted_sample(&source, "secret");
         let error = write(&source, &target, &sample_book()).unwrap_err();
         assert!(error.to_string().contains("encrypted"), "{error:#}");
         assert!(!target.exists());
@@ -1344,8 +1364,12 @@ mod tests {
             + digits;
         damaged[first_digit] = b'9';
         std::fs::write(&broken_xref, damaged).unwrap();
-        assert!(write(&broken_xref, &target, &book).is_err());
-        assert!(!target.exists());
+        write(&broken_xref, &target, &book).unwrap();
+        let repaired = Document::load(&target).unwrap();
+        assert!(repaired.xref_recovery.is_none());
+        assert_eq!(repaired.get_pages().len(), 1);
+        assert_eq!(info_string(&repaired, b"Title"), book.title);
+        std::fs::remove_file(&target).unwrap();
 
         let dangling = target_path(&dir, "dangling.pdf");
         let mut document = Document::with_version("1.7");

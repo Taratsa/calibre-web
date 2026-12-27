@@ -43,7 +43,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 regex = "1.13.2"
 roxmltree = "0.21.3"
 lopdf = { version = "0.48.0", default-features = false }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
+webp = { version = "0.3.1", default-features = false }
 libc = "0.2.191"
 ab_glyph = "0.2.33"
 ammonia = "=4.2.7"

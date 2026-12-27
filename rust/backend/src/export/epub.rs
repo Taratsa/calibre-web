@@ -2639,6 +2639,38 @@ mod tests {
     }
 
     #[test]
+    fn tolerates_duplicate_manifest_hrefs_and_stale_spine_refs() {
+        let dir = TempDir::new().unwrap();
+        let opf = OPF2
+            .replace(
+                "<item id=\"c1\" href=\"text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+                "<item id=\"c1\" href=\"text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/>
+    <item id=\"dup\" href=\"text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+            )
+            .replace(
+                "<spine><itemref idref=\"c1\"/></spine>",
+                "<spine><itemref idref=\"c1\"/><itemref idref=\"stale-item\"/></spine>",
+            );
+        let source = make_epub(
+            dir.path(),
+            &opf,
+            &[
+                ("OEBPS/cover.jpg", &b"old"[..]),
+                ("OEBPS/text/ch1.xhtml", &b"<html>keep</html>"[..]),
+            ],
+        );
+        let target = dir.path().join("out.epub");
+        write(&source, &target, &book(), None).unwrap();
+        let opf = String::from_utf8(read_member(&target, "OEBPS/content.opf")).unwrap();
+        assert!(opf.contains("id=\"dup\""), "{opf}");
+        assert!(opf.contains("idref=\"stale-item\""), "{opf}");
+        assert_eq!(
+            read_member(&target, "OEBPS/text/ch1.xhtml").as_slice(),
+            &b"<html>keep</html>"[..]
+        );
+    }
+
+    #[test]
     fn opf2_without_an_opf_prefix_declares_one_for_its_attributes() {
         let dir = TempDir::new().unwrap();
         let opf = OPF2

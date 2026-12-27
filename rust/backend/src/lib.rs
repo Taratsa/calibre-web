@@ -93,6 +93,7 @@ pub mod profile;
 pub mod pyjson;
 pub mod queue_admin;
 pub mod random;
+mod rasters;
 pub mod ratelimit;
 pub mod reader;
 pub mod readium;
