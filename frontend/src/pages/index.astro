@@ -12,7 +12,7 @@ const { items, page, totalPages, total } = paginate(books, 1);
 const popularBooks = getPopularBooks();
 const topPopular = popularBooks.slice(0, 12);
 const stats = [
-  { label: 'Buku', value: books.length },
+  { label: 'Dokumen', value: books.length },
   { label: 'Penulis', value: getAllAuthors().length },
   { label: 'Penerbit', value: getAllPublishers().length },
   { label: 'Kategori', value: getAllCategories().length },
