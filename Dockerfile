@@ -43,11 +43,9 @@ RUN find /app/calibre-web/rust -type f -exec touch {} +
 ENV CARGO_INCREMENTAL=1
 # Forge (https://github.com/0xtlt/forge, Apache-2.0/MIT): a Rust codegen backend plus a `forge` CLI that wraps Cargo, with a
 # content-addressed store of compiled crates. The installer checks the release's SHA-256 and `forge setup` its signature.
-# Pinned to the release below. Forge v0.2.3 ships prebuilt plugins only for Rust 1.100.1, 1.99.1 and nightly-2026-11-13,
-# so Rust 1.101.0 has no matching plugin yet and falls back to LLVM crate by crate, with a `forge: warning:` line.
-# `forge +1.101.0` selects the project toolchain explicitly; without it Forge would pick the installed 1.100.1 plugin.
-# Drop the `+1.101.0` once a Forge release ships a 1.101.0 plugin and bump `FORGE_VERSION` with `rust-toolchain.toml`.
-ARG FORGE_VERSION=v0.2.3
+# Pinned to the release below; it ships a prebuilt backend for the Rust version in `rust-toolchain.toml`, so bump both
+# together. A toolchain without a matching backend silently builds with LLVM.
+ARG FORGE_VERSION=v0.2.4
 RUN curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version "${FORGE_VERSION}" && \
     ln -s /root/.forge/bin/forge /usr/local/bin/forge && forge --version
 # The store (~/.forge/store) is a cache mount like the registry and target dir, so an unchanged crate is never compiled

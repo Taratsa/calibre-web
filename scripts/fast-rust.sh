@@ -23,6 +23,10 @@ CRATE="$REPO/rust/backend"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$REPO/rust-toolchain.toml" 2>/dev/null | head -n1 || true)"
 
 setup() {
+  # Forge refuses a backend plugin under a group-writable directory (a umask of 002 creates one).
+  umask 022
+  mkdir -p "$STATE/home"
+  chmod -R go-w "$STATE"
   mkdir -p "$STATE/home" "$STATE/target"
   local ctx
   ctx="$(mktemp -d)"
@@ -39,8 +43,7 @@ EOF
 }
 
 # The container runs as the caller (a plugin directory owned by another user is refused) with the host's rustup
-# toolchain mounted in. Forge 0.2.3 has no 1.101.0 plugin, so `forge +<channel>` selects the pinned toolchain explicitly
-# (LLVM fallback) instead of Forge's recorded 1.100.1 plugin.
+# toolchain mounted in. `forge +<channel>` selects the toolchain pinned in `rust-toolchain.toml`.
 run() {
   docker run --rm -t -u "$(id -u):$(id -g)" \
     -e HOME="$HOME" -e FORGE_HOME="$STATE/home" -e CARGO_TARGET_DIR="$STATE/target" \
