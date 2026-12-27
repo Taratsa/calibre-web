@@ -22,6 +22,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/torrent", get(latest_json))
         .route("/api/torrent/latest.torrent", get(latest_file))
         .route("/api/torrent/full.torrent", get(full_file))
+        .route("/api/torrent/ocr.torrent", get(ocr_file))
         .route("/api/torrent/{file}", get(batch_file))
 }
 
@@ -88,6 +89,7 @@ pub fn describe(
     entry: &Entry,
     all: &[Entry],
     full: Option<&Entry>,
+    ocr: Option<&Entry>,
     mutable: Option<&torrent::Mutable>,
     seeder: &Seeder,
 ) -> serde_json::Value {
@@ -111,20 +113,20 @@ pub fn describe(
             })
         })
         .collect();
-    let full = full.map(|full| {
+    let collection = |full: &Entry, url: &str| {
         let (status, peers) = seeder_view(full, seeder);
         json!({
             "name": full.name,
             "created": full.created,
             "infohash": full.infohash,
             "magnet": full.magnet,
-            "torrent": "/api/torrent/full.torrent",
+            "torrent": url,
             "bytes": full.bytes,
             "files": full.files,
             "seeder_status": status,
             "seeder_peers": peers,
         })
-    });
+    };
     let mutable = mutable.map(|pointer| {
         json!({
             "magnet": pointer.magnet,
@@ -148,7 +150,8 @@ pub fn describe(
         "seeder_status": status,
         "seeder_peers": peers,
         "batches": batches,
-        "full": full,
+        "full": full.map(|item| collection(item, "/api/torrent/full.torrent")),
+        "ocr": ocr.map(|item| collection(item, "/api/torrent/ocr.torrent")),
         "mutable": mutable,
     })
 }
@@ -158,10 +161,11 @@ async fn latest_json(State(state): State<Arc<AppState>>) -> Response {
         return response;
     }
     let dir = torrent::torrent_dir(&state.app_db);
-    let (all, full, pointer) = tokio::task::spawn_blocking(move || {
+    let (all, full, ocr, pointer) = tokio::task::spawn_blocking(move || {
         (
             torrent::load_index(&dir),
             newest(torrent::load_full(&dir)),
+            newest(torrent::load_ocr(&dir)),
             torrent::mutable_feed(&dir, chrono::Utc::now()),
         )
     })
@@ -174,6 +178,7 @@ async fn latest_json(State(state): State<Arc<AppState>>) -> Response {
         &entry,
         &all,
         full.as_ref(),
+        ocr.as_ref(),
         pointer.as_ref(),
         &seeder::fetch().await,
     )
@@ -205,12 +210,23 @@ async fn latest_file(State(state): State<Arc<AppState>>, _headers: HeaderMap) ->
 }
 
 async fn full_file(State(state): State<Arc<AppState>>) -> Response {
+    collection_file(state, torrent::load_full).await
+}
+
+async fn ocr_file(State(state): State<Arc<AppState>>) -> Response {
+    collection_file(state, torrent::load_ocr).await
+}
+
+async fn collection_file(
+    state: Arc<AppState>,
+    load: fn(&std::path::Path) -> Vec<Entry>,
+) -> Response {
     if let Err(response) = allowed(&state).await {
         return response;
     }
     let dir = torrent::torrent_dir(&state.app_db);
     let index = dir.clone();
-    let entry = tokio::task::spawn_blocking(move || newest(torrent::load_full(&index)))
+    let entry = tokio::task::spawn_blocking(move || newest(load(&index)))
         .await
         .ok()
         .flatten();
@@ -322,7 +338,7 @@ mod tests {
         let newer = entry("pustaka-20261219", "2026-12-19T08:00:00Z", "bb");
         let older = entry("pustaka-20261218", "2026-12-18T08:00:00Z", "aa");
         let all = vec![older.clone(), newer.clone()];
-        let value = describe(&newer, &all, None, None, &Seeder::Torrents(map));
+        let value = describe(&newer, &all, None, None, None, &Seeder::Torrents(map));
         assert_eq!(value["seeder_status"], "seeding");
         assert_eq!(value["seeder_peers"], 3);
         assert_eq!(value["torrent"], "/api/torrent/latest.torrent");
@@ -337,7 +353,7 @@ mod tests {
         assert!(value["batches"][1]["seeder_peers"].is_null());
         let text = value.to_string();
         assert!(!text.contains("/tmp") && !text.contains("stage") && !text.contains("library"));
-        let unknown = describe(&newer, &all, None, None, &Seeder::NotConfigured);
+        let unknown = describe(&newer, &all, None, None, None, &Seeder::NotConfigured);
         assert!(unknown["seeder_peers"].is_null());
         let pointer = torrent::Mutable {
             public_key: "ab".repeat(32),
@@ -351,12 +367,15 @@ mod tests {
             &newer,
             &all,
             Some(&older),
+            Some(&newer),
             Some(&pointer),
             &Seeder::NotConfigured,
         );
         assert_eq!(with["mutable"]["fresh"], false);
         assert_eq!(with["mutable"]["seq"], 3);
         assert_eq!(with["full"]["torrent"], "/api/torrent/full.torrent");
+        assert_eq!(with["ocr"]["torrent"], "/api/torrent/ocr.torrent");
+        assert_eq!(with["ocr"]["infohash"], newer.infohash);
         assert_eq!(with["full"]["infohash"], older.infohash);
         assert!(with["mutable"].get("secret").is_none());
     }

@@ -33,6 +33,7 @@ pub const LIBRARY_PIECE: usize = 16 * 1024 * 1024;
 const INDEX: &str = "index.json";
 /// The complete-collection torrents, one per update; the mutable magnet names the newest one.
 const FULL_INDEX: &str = "full.json";
+const OCR_INDEX: &str = "ocr.json";
 
 /// Bencode value; dictionary keys are kept sorted, as the format requires.
 pub enum Value {
@@ -218,6 +219,10 @@ pub fn load_full(dir: &Path) -> Vec<Entry> {
     load_entries(dir, FULL_INDEX)
 }
 
+pub fn load_ocr(dir: &Path) -> Vec<Entry> {
+    load_entries(dir, OCR_INDEX)
+}
+
 fn load_entries(dir: &Path, file: &str) -> Vec<Entry> {
     std::fs::read(dir.join(file))
         .ok()
@@ -347,6 +352,7 @@ fn push_entry(dir: &Path, index: &str, entry: Entry) -> Result<(), String> {
     save_index(dir, index, &entries)?;
     let mut all = load_index(dir);
     all.extend(load_full(dir));
+    all.extend(load_ocr(dir));
     write_whitelist(dir, &all)?;
     let watch = dir.join("watch");
     std::fs::create_dir_all(&watch).map_err(|e| format!("{}: {e}", watch.display()))?;
@@ -449,11 +455,88 @@ fn link(real: &Path, target: &Path, staged: &Path) -> std::io::Result<bool> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
+enum Scope<'a> {
     /// Only the files no earlier batch holds.
     Batch,
     /// Every file: what the mutable magnet points at.
     Full,
+    Ocr(&'a Path),
+}
+
+/// Freeze reader text, never cache internals or links to files that a later scan can prune.
+fn write_text_zip(
+    path: &Path,
+    rows: &[Row],
+    library: &Path,
+    cache: &Path,
+    progress: &mut dyn FnMut(f64, &str),
+    cancelled: &dyn Fn() -> bool,
+) -> anyhow::Result<usize> {
+    use crate::ocr_status::{CacheKey, load_ready, mtime_ns};
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(File::create(path)?));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1));
+    let mut count = 0;
+    for (i, row) in rows.iter().enumerate() {
+        anyhow::ensure!(!cancelled(), "cancelled");
+        if i % 100 == 0 {
+            progress(
+                i as f64 / rows.len() as f64,
+                &format!("{count} texts archived, checked {i}/{} files", rows.len()),
+            );
+        }
+        if !matches!(row.format.as_str(), "PDF" | "EPUB") {
+            continue;
+        }
+        let Some(file) = fixity::find_file(library, &row.folder, &row.name, &row.format) else {
+            continue;
+        };
+        let meta = file.metadata()?;
+        let key = CacheKey {
+            book_id: row.book,
+            format: &row.format,
+            name: &row.name,
+            size: meta.len(),
+            mtime_ns: mtime_ns(&meta).ok_or_else(|| anyhow::anyhow!("missing file timestamp"))?,
+        };
+        let Some(ready) = load_ready(cache, &key) else {
+            continue;
+        };
+        let blocks = text_html::html_to_blocks(&ready.markdown_html);
+        if blocks.is_empty() {
+            continue;
+        }
+        zip.start_file(
+            format!("{}/{}.txt", row.book, row.format.to_ascii_lowercase()),
+            options,
+        )?;
+        for block in blocks {
+            writeln!(zip, "{block}")?;
+        }
+        count += 1;
+    }
+    anyhow::ensure!(count > 0, "no current cached texts to publish");
+    zip.finish()?.flush()?;
+    Ok(count)
+}
+
+pub fn build_ocr(
+    dir: &Path,
+    metadata_db: &Path,
+    library: &Path,
+    cache: &Path,
+    progress: &mut dyn FnMut(f64, &str),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Entry, String> {
+    build(
+        Scope::Ocr(cache),
+        dir,
+        metadata_db,
+        library,
+        progress,
+        cancelled,
+    )
 }
 
 /// Build the next append-only batch.
@@ -480,7 +563,7 @@ pub fn build_full(
 
 /// Stage the chosen files, hash them in `(book, format)` order and write the torrent.
 fn build(
-    scope: Scope,
+    scope: Scope<'_>,
     dir: &Path,
     metadata_db: &Path,
     library: &Path,
@@ -490,24 +573,44 @@ fn build(
     let (index, prefix) = match scope {
         Scope::Batch => (INDEX, "pustaka"),
         Scope::Full => (FULL_INDEX, "pustaka-lengkap"),
+        Scope::Ocr(_) => (OCR_INDEX, "pustaka-ocr"),
     };
     let name = next_name(dir, index, prefix);
     let root = dir.join("stage").join(&name);
     // The name is unused, so nothing from an earlier batch can be here. A batch keeps its staging tree, its
     // `.torrent`, its whitelist entry and its seeder entry for good.
-    std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let staging = if matches!(scope, Scope::Ocr(_)) {
+        std::fs::create_dir_all(dir.join("stage")).map_err(|e| e.to_string())?;
+        Some(tempfile::tempdir_in(dir.join("stage")).map_err(|e| e.to_string())?)
+    } else {
+        std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        None
+    };
     progress(0.0, "Copying metadata.db");
-    let snapshot = root.join("metadata.db");
+    let snapshot = staging
+        .as_ref()
+        .map_or(root.as_path(), |s| s.path())
+        .join("metadata.db");
     snapshot_db(metadata_db, &snapshot)?;
     // The book list comes from the snapshot, so the torrent's catalogue and its files agree even when Calibre
     // edits the live database while this runs.
-    let rows = catalogue(&snapshot)?;
-    // A batch takes only what no earlier batch holds; a file replaced by one of another size is new again.
+    let mut rows = catalogue(&snapshot)?;
+    let mut fixed_files = vec![snapshot];
+    let mut texts = 0;
+    let (mut skipped, mut already, mut hard) = (0usize, 0usize, 0usize);
     let held = match scope {
         Scope::Batch => covered(dir)?,
         Scope::Full => HashSet::new(),
+        Scope::Ocr(cache) => {
+            let archive = fixed_files[0].with_file_name("ocr.zip");
+            texts = write_text_zip(&archive, &rows, library, cache, progress, cancelled)
+                .map_err(|e| format!("ocr.zip: {e}"))?;
+            skipped = rows.len() - texts;
+            fixed_files.push(archive);
+            rows.clear();
+            HashSet::new()
+        }
     };
-    let (mut skipped, mut already, mut hard) = (0usize, 0usize, 0usize);
     let mut picked: Vec<(&Row, PathBuf, String)> = Vec::new();
     for row in &rows {
         let found = fixity::find_file(library, &row.folder, &row.name, &row.format);
@@ -525,14 +628,13 @@ fn build(
         }
         picked.push((row, real, file_name));
     }
-    if picked.is_empty() {
+    if picked.is_empty() && texts == 0 {
         let _ = std::fs::remove_dir_all(&root);
         return Err(format!(
             "nothing new: the {already} book files on disk are all in an earlier batch"
         ));
     }
     let total = picked.len();
-    let mut fixed_files = vec![snapshot];
     if scope == Scope::Batch {
         let mut earlier = load_index(dir);
         earlier.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.name.cmp(&b.name)));
@@ -625,7 +727,11 @@ fn build(
         ("piece length", Value::Int(LIBRARY_PIECE as i64)),
         ("pieces", Value::Bytes(pieces.finish())),
     ]);
-    write_atomic(&dir.join(format!("{name}.files.tsv")), listing.as_bytes())?;
+    if let Some(staging) = staging {
+        std::fs::rename(staging.path(), &root).map_err(|e| e.to_string())?;
+    } else {
+        write_atomic(&dir.join(format!("{name}.files.tsv")), listing.as_bytes())?;
+    }
     let entry = finish(
         dir,
         &name,
@@ -633,6 +739,13 @@ fn build(
         (bytes, count + fixed_files.len(), LIBRARY_PIECE, skipped),
     )?;
     push_entry(dir, index, entry.clone())?;
+    if texts > 0 {
+        progress(
+            1.0,
+            &format!("{name} written: metadata.db and {texts} texts in ocr.zip"),
+        );
+        return Ok(entry);
+    }
     progress(
         1.0,
         &format!(
@@ -1071,11 +1184,63 @@ mod batch_tests {
     fn files_of(out: &Path, entry: &Entry) -> Vec<String> {
         let data = std::fs::read(out.join(&entry.torrent_file)).unwrap();
         let text = String::from_utf8_lossy(&data).into_owned();
-        ["metadata.db", "batches.json", "A.pdf", "B.pdf", "C.pdf"]
-            .into_iter()
-            .filter(|name| text.contains(&format!("{}:{name}", name.len())))
-            .map(str::to_owned)
-            .collect()
+        [
+            "metadata.db",
+            "ocr.zip",
+            "batches.json",
+            "A.pdf",
+            "B.pdf",
+            "C.pdf",
+        ]
+        .into_iter()
+        .filter(|name| text.contains(&format!("{}:{name}", name.len())))
+        .map(str::to_owned)
+        .collect()
+    }
+
+    #[test]
+    fn ocr_snapshot_only_contains_current_text_and_catalogue() {
+        use crate::ocr_status::{CacheKey, cache_file_name, mtime_ns};
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        let (db, lib) = library(out);
+        let cache = out.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let build = || build_ocr(out, &db, &lib, &cache, &mut |_, _| {}, &|| false);
+        assert!(build().is_err());
+        assert!(load_ocr(out).is_empty());
+        for (book_id, name, file) in [(1, "A", "x/A (1)/A.pdf"), (2, "B", "y/B (2)/B.pdf")] {
+            let meta = lib.join(file).metadata().unwrap();
+            let key = CacheKey {
+                book_id,
+                format: "PDF",
+                name,
+                size: meta.len(),
+                mtime_ns: mtime_ns(&meta).unwrap() + u128::from(book_id == 2),
+            };
+            crate::ocr_cache::write(&cache, &cache_file_name(&key), br#"{"result":{"status":"ready","markdown_html":"<p>A &amp; B</p>","page_count":1,"pages_routed_to_ocr":1,"processing_time_ms":5}}"#).unwrap();
+        }
+        let entry = build().unwrap();
+        assert_eq!(entry.files, 2);
+        assert_eq!(entry.skipped, 1);
+        assert_eq!(files_of(out, &entry), ["metadata.db", "ocr.zip"]);
+        let root = out.join("stage").join(&entry.name);
+        let mut zip = zip::ZipArchive::new(File::open(root.join("ocr.zip")).unwrap()).unwrap();
+        assert_eq!(zip.len(), 1);
+        let mut text = String::new();
+        zip.by_name("1/pdf.txt")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "A & B\n");
+        assert!(load_full(out).is_empty() && load_index(out).is_empty());
+        assert!(out.join("watch").join(&entry.torrent_file).is_file());
+        build_library(out, &db, &lib, &mut |_, _| {}, &|| false).unwrap();
+        assert!(
+            std::fs::read_to_string(out.join("tracker-whitelist.txt"))
+                .unwrap()
+                .contains(&entry.infohash)
+        );
     }
 
     #[test]

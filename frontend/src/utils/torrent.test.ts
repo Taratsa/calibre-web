@@ -72,6 +72,7 @@ describe("parseTorrent batches", () => {
   test("a reply from an older backend has no batches and no mutable link", () => {
     const t = parseTorrent(good);
     expect(t?.batches).toEqual([]);
+    expect(t?.ocr).toBeNull();
     expect(t?.mutable).toBeNull();
   });
 
@@ -143,6 +144,46 @@ describe("formatting", () => {
 
   test("the date is read in UTC", () => {
     expect(formatDate("2026-12-18T23:59:00Z")).toBe("18 Desember 2026");
+  });
+});
+
+describe("parseTorrent ocr", () => {
+  const ocr = {
+    ...batch("pustaka-ocr-20261227", OLD, "2026-12-27T12:00:00Z"),
+    files: 2,
+    torrent: "/api/torrent/ocr.torrent",
+  };
+
+  test("keeps the text snapshot separate from book batches, including same-day rebuilds", () => {
+    const latest = batch(good.name, HASH, good.created);
+    for (const name of [ocr.name, `${ocr.name}-2`]) {
+      const snapshot = { ...ocr, name, magnet: `magnet:?xt=urn:btih:${OLD}&dn=${name}` };
+      const t = parseTorrent({ ...good, ocr: snapshot, batches: [latest, snapshot] });
+      expect(t?.ocr).toMatchObject({
+        name,
+        magnet: snapshot.magnet,
+        infohash: OLD,
+        bytes: ocr.bytes,
+        created: ocr.created,
+      });
+      expect(t?.batches.map((b) => b.name)).toEqual([latest.name]);
+      expect(t?.infohash).toBe(HASH);
+    }
+  });
+
+  test("ignores missing or invalid snapshots without losing the latest book torrent", () => {
+    for (const bad of [
+      null,
+      { ...ocr, name: good.name },
+      { ...ocr, name: "pustaka-lengkap-20261227" },
+      { ...ocr, torrent: "/api/torrent/full.torrent" },
+      { ...ocr, torrent: "https://example.org/ocr.torrent" },
+      { ...ocr, magnet: `magnet:?xt=urn:btih:${HASH}&dn=${OLD}` },
+    ]) {
+      const t = parseTorrent({ ...good, ocr: bad });
+      expect(t?.ocr).toBeNull();
+      expect(t?.infohash).toBe(HASH);
+    }
   });
 });
 

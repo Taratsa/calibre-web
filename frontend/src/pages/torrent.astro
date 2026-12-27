@@ -20,6 +20,7 @@ if (!torrent && unavailable) Astro.response.status = 503;
 const batches: TorrentBatch[] = torrent ? (torrent.batches.length ? torrent.batches : [torrent]) : [];
 const mutable = torrent?.mutable ?? null;
 const full = torrent?.full ?? null;
+const ocr = torrent?.ocr ?? null;
 // The link is only worth showing as "everything" when what it names is a complete torrent.
 const pointsAtFull = Boolean(mutable && full && mutable.infohash === full.infohash);
 Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxage=60' : 'no-store');
@@ -27,7 +28,9 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
 
 <BaseLayout
   title="Unduh koleksi lewat torrent"
-  description="Tautan magnet dan berkas torrent untuk koleksi Pustaka Taratsa dalam batch yang bertambah, termasuk salinan metadata.db, serta tautan tetap (magnet mutable) dan umpan RSS yang selalu menunjuk batch terbaru."
+  description={ocr
+    ? 'Unduh koleksi buku Pustaka Taratsa sekaligus atau per batch lewat magnet dan berkas torrent. Metadata dan teks hasil OCR tersedia dalam torrent terpisah.'
+    : 'Unduh koleksi buku Pustaka Taratsa sekaligus atau per batch lewat magnet dan berkas torrent. Ikuti batch terbaru lewat umpan RSS.'}
   noindex={!torrent}
 >
   <Fragment slot="head">
@@ -38,6 +41,7 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
       <h1 class="mb-3">Unduh koleksi lewat torrent</h1>
       <p class="m-0 text-[var(--muted)]">
         Seluruh berkas buku beserta salinan basis data katalog (<code>metadata.db</code>), dibagi dalam batch torrent yang terus bertambah.
+        {ocr && <> Untuk katalog dan teks saja, pilih <a href="#ocr">metadata dan teks hasil OCR</a>.</>}
       </p>
     </header>
 
@@ -91,6 +95,30 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
             </p>
             <p class="text-sm text-[var(--muted)]">
               Info hash (SHA-1): <code class="break-all">{full.infohash}</code>
+            </p>
+          </section>
+        )}
+
+        {ocr && (
+          <section class="mb-10" aria-labelledby="ocr">
+            <h2 id="ocr">Metadata dan teks hasil OCR</h2>
+            <p class="mb-4">
+              Torrent ini berisi salinan katalog (<code>metadata.db</code>) dan arsip teks (<code>ocr.zip</code>), <strong>tanpa berkas buku</strong>.
+              Ukuran total {formatBytes(ocr.bytes)}, dibuat {formatDate(ocr.created)}.
+            </p>
+            <p class="mb-4">
+              Arsip hanya memuat teks yang sudah tersedia saat torrent dibuat. Setiap folder memakai nomor buku
+              dari <code>metadata.db</code>. Di dalamnya, <code>pdf.txt</code> berisi hasil OCR PDF dan <code>epub.txt</code> berisi teks yang diambil dari EPUB. Keduanya berupa teks biasa (UTF-8).
+            </p>
+            <p class="mb-4">
+              Torrent ini diperbarui secara terpisah. Tautan tetap dan umpan RSS untuk koleksi buku tidak mencakup arsip teks ini.
+            </p>
+            <p class="mb-4">
+              <a class="button" href={ocr.magnet}>Buka tautan magnet metadata dan OCR</a>
+              <a class="button" href="/torrent/ocr.torrent" download>Unduh berkas .torrent metadata dan OCR</a>
+            </p>
+            <p class="text-sm text-[var(--muted)]">
+              Info hash (SHA-1): <code class="break-all">{ocr.infohash}</code>
             </p>
           </section>
         )}
@@ -174,7 +202,7 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
         </section>
 
         <section class="mb-10" aria-labelledby="isi">
-          <h2 id="isi">Isi torrent</h2>
+          <h2 id="isi">Isi batch buku</h2>
           <ul class="m-0 grid list-disc gap-1 pl-5">
             <li>
               <code>metadata.db</code>: salinan katalog koleksi (daftar buku, penulis, kategori, seri, dan sebagainya)
@@ -196,7 +224,7 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
         </section>
 
         <section class="mb-10" aria-labelledby="pembaruan">
-          <h2 id="pembaruan">Tentang pembaruan</h2>
+          <h2 id="pembaruan">Pembaruan koleksi buku</h2>
           <p class="mb-4">
             Koleksi adalah batch pertama ditambah setiap batch sesudahnya. Setiap batch berikutnya hanya memuat berkas yang
             belum ada di batch sebelumnya (satu berkas buku dikenali dari nomor buku, format, dan ukurannya), ditambah
@@ -204,7 +232,7 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
             ada di batch lama. Berkas yang diganti dengan ukuran berbeda muncul lagi di batch yang lebih baru.
           </p>
           <p class="mb-4">
-            Untuk mendapatkan semuanya, pakai tautan tetap atau torrent seluruh koleksi. Untuk mengikuti pembaruan tanpa
+            Untuk mendapatkan semua buku, pakai tautan tetap atau torrent seluruh koleksi. Untuk mengikuti pembaruan tanpa
             mengunduh ulang, pakai umpan RSS. Batch lama tetap kami semai.
           </p>
         </section>

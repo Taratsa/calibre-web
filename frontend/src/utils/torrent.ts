@@ -16,6 +16,8 @@ export type TorrentInfo = {
   mutable: TorrentMutable | null;
   /** The newest torrent of the whole collection (what the mutable link names), or null before the first one. */
   full: TorrentBatch | null;
+  /** Independent metadata and text snapshot; never a batch or a mutable link target. */
+  ocr: TorrentBatch | null;
 };
 
 /** One append-only batch: its `.torrent` is `/torrent/<name>.torrent` on this site. */
@@ -45,11 +47,13 @@ export type TorrentMutable = {
 export const BATCH_NAME = /^pustaka-\d{8}(-\d+)?$/;
 const HASH = /^[0-9a-f]{40}$/;
 const KEY = /^[0-9a-f]{64}$/;
-const MAGNET = /^magnet:\?xt=urn:btih:[0-9a-f]{40}(&|$)/;
+const MAGNET = /^magnet:\?xt=urn:btih:([0-9a-f]{40})(?:&|$)/;
 const MUTABLE_MAGNET = /^magnet:\?xs=urn:btpk:[0-9a-f]{64}(&|$)/;
 const BATCH_TORRENT = /^\/api\/torrent\/pustaka-\d{8}(-\d+)?\.torrent$/;
 const FULL_NAME = /^pustaka-lengkap-\d{8}(-\d+)?$/;
 const FULL_TORRENT = /^\/api\/torrent\/full\.torrent$/;
+const OCR_NAME = /^pustaka-ocr-\d{8}(-\d+)?$/;
+const OCR_TORRENT = /^\/api\/torrent\/ocr\.torrent$/;
 
 function field(v: Record<string, unknown>) {
   return {
@@ -75,7 +79,7 @@ function parseBatch(value: unknown, names = BATCH_NAME, torrents = BATCH_TORRENT
   if (!name || !created || !infohash || !magnet || !torrent || bytes === null || files === null)
     return null;
   if (!names.test(name) || !torrents.test(torrent)) return null;
-  if (!HASH.test(infohash) || !MAGNET.test(magnet) || !magnet.includes(infohash)) return null;
+  if (MAGNET.exec(magnet)?.[1] !== infohash) return null;
   if (Number.isNaN(Date.parse(created))) return null;
   return {
     name,
@@ -119,7 +123,7 @@ export function parseTorrent(value: unknown): TorrentInfo | null {
   const pieceLength = count("piece_length");
   const pieces = count("pieces");
   if (!name || !created || !infohash || !magnet || bytes === null || files === null) return null;
-  if (!HASH.test(infohash) || !MAGNET.test(magnet) || !magnet.includes(infohash)) return null;
+  if (MAGNET.exec(magnet)?.[1] !== infohash) return null;
   if (Number.isNaN(Date.parse(created))) return null;
   return {
     name,
@@ -141,6 +145,7 @@ export function parseTorrent(value: unknown): TorrentInfo | null {
       : [],
     mutable: parseMutable(v.mutable),
     full: parseBatch(v.full, FULL_NAME, FULL_TORRENT),
+    ocr: parseBatch(v.ocr, OCR_NAME, OCR_TORRENT),
   };
 }
 

@@ -36,6 +36,7 @@ pub enum Kind {
     Build,
     /// Only the complete-collection torrent (also built after every batch).
     Full,
+    Ocr,
     Relink,
 }
 
@@ -44,6 +45,7 @@ pub struct TorrentBuild {
     pub dir: PathBuf,
     pub metadata_db: PathBuf,
     pub library: PathBuf,
+    pub cache: PathBuf,
 }
 
 impl Job for TorrentBuild {
@@ -51,6 +53,7 @@ impl Job for TorrentBuild {
         match self.kind {
             Kind::Build => "Torrent: next batch",
             Kind::Full => "Torrent: whole collection",
+            Kind::Ocr => "Torrent: metadata and OCR",
             Kind::Relink => "Torrent: relink",
         }
         .to_owned()
@@ -82,6 +85,16 @@ impl Job for TorrentBuild {
                     &self.dir,
                     &self.metadata_db,
                     &self.library,
+                    &mut progress,
+                    &cancelled,
+                )?;
+            }
+            Kind::Ocr => {
+                torrent::build_ocr(
+                    &self.dir,
+                    &self.metadata_db,
+                    &self.library,
+                    &self.cache,
                     &mut progress,
                     &cancelled,
                 )?;
@@ -223,6 +236,8 @@ async fn page(
     let dir = torrent::torrent_dir(&state.app_db);
     let mut full = torrent::load_full(&dir);
     full.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.name.cmp(&a.name)));
+    let mut ocr = torrent::load_ocr(&dir);
+    ocr.reverse();
     let pointer = torrent::mutable_feed(&dir, chrono::Utc::now());
     let seeder = seeder::fetch().await;
     let notice = if query.contains_key("queued") {
@@ -244,7 +259,16 @@ async fn page(
             .join("stage")
             .to_string_lossy()),
         table(&list, &seeder),
-        full_section(&full, pointer.as_ref(), &seeder),
+        format!(
+            "{}<section class=\"plain-section\"><h2>Metadata and OCR</h2><p>Independent snapshot of metadata.db and cached PDF and EPUB text in ocr.zip. No book files. Each build keeps a new copy on disk.</p>{}{}</section>",
+            full_section(&full, pointer.as_ref(), &seeder),
+            table(&ocr, &seeder),
+            button(
+                "ocr",
+                "Build metadata and OCR torrent",
+                "Publish a new catalogue and text snapshot?"
+            )
+        ),
         button(
             "build",
             "Build next batch and whole collection",
@@ -294,6 +318,7 @@ async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes
         .map(|(_, v)| v.as_str())
     {
         Some("build") => Kind::Build,
+        Some("ocr") => Kind::Ocr,
         Some("relink") => Kind::Relink,
         _ => return redirect("/admin/torrent", None),
     };
@@ -302,6 +327,7 @@ async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes
         dir: torrent::torrent_dir(&state.app_db),
         metadata_db: admin.settings.metadata_db(),
         library: admin.settings.book_path().to_path_buf(),
+        cache: state.ocr_cache_directory.clone(),
     };
     let name = job.name();
     if !state
@@ -327,6 +353,8 @@ async fn download(
     let dir = torrent::torrent_dir(&state.app_db);
     let Some(entry) = torrent::load_index(&dir)
         .into_iter()
+        .chain(torrent::load_full(&dir))
+        .chain(torrent::load_ocr(&dir))
         .find(|t| t.torrent_file == name)
     else {
         return (StatusCode::NOT_FOUND, "not found").into_response();

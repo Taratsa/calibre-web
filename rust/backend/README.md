@@ -17,6 +17,14 @@ response (404/405/501) unless the route is listed as supported.
  - **Same signing key.** `flask_settings.flask_session_key` (or `SECRET_KEY`) signs the `/files` URLs; `src/signing.rs` and
    `frontend/scripts/seed.ts` stay byte-identical.
 
+## Metadata and OCR torrent
+
+Use **Build metadata and OCR torrent** at `/admin/torrent` or run `taratsa_backend torrent ocr` as the app user.
+The public `/torrent/` page links the newest snapshot via its own magnet and `/torrent/ocr.torrent`.
+Each build keeps a separate copy of the full Calibre catalogue (`metadata.db`) and `ocr.zip` on disk.
+The ZIP contains UTF-8 `<book id>/pdf.txt` and `<book id>/epub.txt` for available current cached text only.
+It does not run OCR or include book files. Only publish libraries intended to be public in their entirety.
+This does not advance the book magnet, RSS feed or batch list.
 ## Ported routes
 
 | Route | Rust | Notes |
