@@ -13,7 +13,7 @@ and Docker sections at the end describe the original project, not this fork.*
 - **Public site** (`frontend/`, Astro SSR): catalog, advanced search, full-text and subtitle search, book/author/
   entity pages, clipping archive and video collection.
 - **Search**: Luxir over the OCR/EPUB text and video subtitles; a trigram FTS5 index in `app.db` for OPDS search.
-- **Deployment**: Docker Compose (Rust backend, Astro, Luxir), Caddy on the host, Cloudflare in front;
+- **Deployment**: Docker Compose (Rust backend, Astro, Luxir), nginx in front of them, Cloudflare in front of nginx;
   `scripts/rebuildd.sh` reseeds and rebuilds the site when the library changes.
 
 Docs: [AGENTS.md](AGENTS.md) (operations, decisions, measurements) ·
@@ -40,7 +40,7 @@ flowchart TB
     cf["Cloudflare CDN<br/>caches /files/*, /_astro/*, covers"]
 
     subgraph host["Host"]
-        caddy["Caddy :80/:443<br/>path routing, cache headers"]
+        nginx["nginx :80/:443<br/>path routing, cache headers"]
         rebuildd["rebuildd<br/>seed + image rebuild + recreate"]
         subgraph net["Docker: caddy_net + search_net"]
             rust["calibre-web-automated<br/>Rust axum :8084<br/>auth, admin, downloads, OPDS, readers, OCR, jobs"]
@@ -54,9 +54,9 @@ flowchart TB
 
     ocr["TurboOCR server<br/>GPU, TURBOOCR_URL"]
 
-    user --> cf --> caddy
-    caddy -->|"/admin /login /download /files /read /show /opds /cover /static /api/read /tasks /duplicates"| rust
-    caddy -->|"public pages, sitemap, feeds"| astro
+    user --> cf --> nginx
+    nginx -->|"/admin /login /download /files /read /show /opds /cover /static /api/read /tasks /duplicates"| rust
+    nginx -->|"public pages, sitemap, feeds"| astro
     astro -->|"BACKEND_URL"| rust
     astro -->|"search"| luxir
     rust -->|"index writes + admin"| luxir
@@ -70,7 +70,7 @@ flowchart TB
 
 - **Cloudflare** caches only `/files/*` (immutable, one year), `/_astro/*` and covers; never `/download/*`,
   `/read/*`, `/show/*`, `/api/*` or `/opds*`.
-- **Caddy** runs on the host (`/home/wibi/apps/caddy/Caddyfile`), not in compose.
+- **nginx** runs in its own container outside this compose file (config in `/home/wibi/apps/nginx/conf/`).
 - **Luxir** has no authentication: it lives only on the internal `search_net` (data `:9400`, admin `:9402`), no published ports.
 - **TurboOCR** is an external GPU service; the app refuses to fall back to a local OCR model.
 

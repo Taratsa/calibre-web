@@ -104,7 +104,7 @@ Responses are `private, no-store`; tool calls are limited to 120/min per client 
 `taratsa_mcp_tool_calls_total{tool,status}` on `/metrics`, logs one `MCP tool call` line (no query text or book
 content) and sends one Umami `mcp-tool` event through `src/analytics.rs` (same `/api/send` endpoint and website id as
 `file-download`; properties `tool`, `status`, `client`, `client_version`, `country`, `results`; `DNT: 1` skips it and
-`UMAMI_URL=off` disables it). Caddy must route `/mcp` and `/mcp/*` to Rust (`@rust_mcp` in the production Caddyfile).
+`UMAMI_URL=off` disables it). nginx must route `/mcp` and `/mcp/*` to Rust.
 `/.well-known/ard.json` lists the MCP server as an entry and `llms.txt` links `/mcp`. Tests: `tests/mcp.rs`.
 
 ### Photo scan

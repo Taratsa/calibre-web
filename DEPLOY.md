@@ -4,31 +4,31 @@
 
 ```
                     ┌──────────────────────────────────────┐
-                    │         Caddy (:80/:443)             │
-                    │  (runs on host, proxies by hostname) │
+                    │         nginx (:80/:443)             │
+                    │  (own container, proxies by host)    │
                     └───────────────┬──────────────────────┘
                                     │
                  ┌──────────────────┴──────────────────┐
                  │                                     │
-        canonical frontend                       Flask backend
-        Astro SSR :4321                          :8083
+        canonical frontend                       Rust backend
+        Astro SSR :4321                          :8084
         (Bun runtime, CDN-cacheable)              downloads, OPDS,
                                                   legacy host, APIs
 ```
 
 The canonical public frontend is Astro Node SSR output running in the
 `astro-frontend` container. Its middleware sets shared-cache headers for 200
-HTML responses; Caddy/CDN caching provides ISR-like reuse without generating
-thousands of static pages. Flask remains authoritative for downloads, OPDS,
+HTML responses; nginx/CDN caching provides ISR-like reuse without generating
+thousands of static pages. The Rust backend serves downloads, OPDS,
 numeric redirects, the legacy host, and API routes.
 
 ## Services
 
 | Service | Description | Port |
 |---------|-------------|------|
-| `calibre-web-automated` | Flask backend (slim Python + Calibre pre-baked) | 8083 |
+| `calibre-web-automated` | Rust backend | 8084 |
 | `astro-frontend` | Astro SSR frontend on Bun | 4321 (internal) |
-| `caddy` | Reverse proxy (on host, not in compose) | 80/443 |
+| `nginx` | Reverse proxy (not in this compose file) | 80/443 |
 
 The compose file builds both application images. Frontend metadata is copied
 into the image at build time; rerun the frontend image build after Calibre
@@ -38,7 +38,7 @@ The Astro frontend also serves the same-origin `/video/` archive and
 `/video/<id>/` watch pages from the checked-in dataset in
 `frontend/src/data/wordpress-videos.json`. Refresh that dataset from the
 `Taratsa/pustaka-video` crawler when its source archive changes, then rebuild
-the Astro image. No additional Caddy route or service is required.
+the Astro image. No additional nginx route or service is required.
 
 ## Quick Start
 
@@ -91,7 +91,7 @@ jobs may be pending (more get `429`), the POST is rate limited to 10/minute per
 IP, and a failed job can be retried straight away. The queue lives in memory: a
 backend restart drops queued jobs (users press the button again; finished
 results are on disk). Admins can still pre-process the catalog with the
-`/ocr/scan` task or `OCR_SCAN_CRON`. Caddy must route `/api/read/*` to Flask.
+`/ocr/scan` task or `OCR_SCAN_CRON`. nginx must route `/api/read/*` to the Rust backend.
 
 **Reader text size.** The OCR reader has an A− / 100% / A+ control in its toolbar
 (85%, 100%, 115%, 130%, 150%, 175%). The choice is stored per browser in
@@ -112,13 +112,12 @@ docker compose build
 docker compose up -d
 ```
 
-## Existing Caddy Setup
+## nginx Setup
 
-The production Caddy configuration must proxy `pustaka.taratsa.id` to
-`pustaka-astro:4321` for canonical Astro pages and route Flask-owned paths
-(downloads, OPDS, APIs, numeric redirects) to `calibre-web-automated:8083`.
-The legacy host `old-pustaka.taratsa.id` remains numeric and is served by
-Flask with `X-Robots-Tag: noindex, nofollow`.
+The production nginx configuration (`/home/wibi/apps/nginx/conf/pustaka/`) proxies
+`pustaka.taratsa.id` to `pustaka-astro:4321` for canonical Astro pages and routes
+backend paths (downloads, OPDS, APIs, numeric redirects) to
+`calibre-web-automated:8084`.
 
 ## Refresh Frontend Metadata
 
@@ -166,12 +165,11 @@ docker compose down
 ```
 calibre-web/
 ├── docker-compose.yml
-├── Caddyfile.compose
 ├── Dockerfile
 ├── frontend/
 │   ├── Dockerfile
 │   ├── src/
 │   └── scripts/seed.ts
-├── cps/
+├── rust/
 └── library/
 ```
