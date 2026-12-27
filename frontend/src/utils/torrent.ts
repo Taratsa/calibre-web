@@ -16,7 +16,9 @@ export type TorrentInfo = {
   mutable: TorrentMutable | null;
   /** The newest torrent of the whole collection (what the mutable link names), or null before the first one. */
   full: TorrentBatch | null;
-  /** Independent metadata and text snapshot; never a batch or a mutable link target. */
+  /** Independent catalogue snapshot (only `metadata.db`); never a batch or a mutable link target. */
+  metadata: TorrentBatch | null;
+  /** Independent OCR text snapshot (only `ocr.zip`); never a batch or a mutable link target. */
   ocr: TorrentBatch | null;
 };
 
@@ -52,6 +54,8 @@ const MUTABLE_MAGNET = /^magnet:\?xs=urn:btpk:[0-9a-f]{64}(&|$)/;
 const BATCH_TORRENT = /^\/api\/torrent\/pustaka-\d{8}(-\d+)?\.torrent$/;
 const FULL_NAME = /^pustaka-lengkap-\d{8}(-\d+)?$/;
 const FULL_TORRENT = /^\/api\/torrent\/full\.torrent$/;
+const METADATA_NAME = /^pustaka-metadata-\d{8}(-\d+)?$/;
+const METADATA_TORRENT = /^\/api\/torrent\/metadata\.torrent$/;
 const OCR_NAME = /^pustaka-ocr-\d{8}(-\d+)?$/;
 const OCR_TORRENT = /^\/api\/torrent\/ocr\.torrent$/;
 
@@ -65,7 +69,12 @@ function field(v: Record<string, unknown>) {
   };
 }
 
-function parseBatch(value: unknown, names = BATCH_NAME, torrents = BATCH_TORRENT): TorrentBatch | null {
+function parseBatch(
+  value: unknown,
+  names = BATCH_NAME,
+  torrents = BATCH_TORRENT,
+  exactFiles?: number,
+): TorrentBatch | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
   const { text, count } = field(v);
@@ -79,6 +88,7 @@ function parseBatch(value: unknown, names = BATCH_NAME, torrents = BATCH_TORRENT
   if (!name || !created || !infohash || !magnet || !torrent || bytes === null || files === null)
     return null;
   if (!names.test(name) || !torrents.test(torrent)) return null;
+  if (exactFiles !== undefined && files !== exactFiles) return null;
   if (MAGNET.exec(magnet)?.[1] !== infohash) return null;
   if (Number.isNaN(Date.parse(created))) return null;
   return {
@@ -145,7 +155,9 @@ export function parseTorrent(value: unknown): TorrentInfo | null {
       : [],
     mutable: parseMutable(v.mutable),
     full: parseBatch(v.full, FULL_NAME, FULL_TORRENT),
-    ocr: parseBatch(v.ocr, OCR_NAME, OCR_TORRENT),
+    // Metadata and OCR are single-file snapshots; the old combined torrent (files: 2) must not appear as OCR.
+    metadata: parseBatch(v.metadata, METADATA_NAME, METADATA_TORRENT, 1),
+    ocr: parseBatch(v.ocr, OCR_NAME, OCR_TORRENT, 1),
   };
 }
 

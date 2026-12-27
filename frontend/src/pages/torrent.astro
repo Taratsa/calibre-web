@@ -20,6 +20,7 @@ if (!torrent && unavailable) Astro.response.status = 503;
 const batches: TorrentBatch[] = torrent ? (torrent.batches.length ? torrent.batches : [torrent]) : [];
 const mutable = torrent?.mutable ?? null;
 const full = torrent?.full ?? null;
+const metadata = torrent?.metadata ?? null;
 const ocr = torrent?.ocr ?? null;
 // The link is only worth showing as "everything" when what it names is a complete torrent.
 const pointsAtFull = Boolean(mutable && full && mutable.infohash === full.infohash);
@@ -28,8 +29,8 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
 
 <BaseLayout
   title="Unduh koleksi lewat torrent"
-  description={ocr
-    ? 'Unduh koleksi buku Pustaka Taratsa sekaligus atau per batch lewat magnet dan berkas torrent. Metadata dan teks hasil OCR tersedia dalam torrent terpisah.'
+  description={metadata || ocr
+    ? 'Unduh koleksi buku Pustaka Taratsa sekaligus atau per batch lewat magnet dan berkas torrent. Metadata katalog dan teks hasil OCR masing-masing tersedia dalam torrent terpisah.'
     : 'Unduh koleksi buku Pustaka Taratsa sekaligus atau per batch lewat magnet dan berkas torrent. Ikuti batch terbaru lewat umpan RSS.'}
   noindex={!torrent}
 >
@@ -41,7 +42,14 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
       <h1 class="mb-3">Unduh koleksi lewat torrent</h1>
       <p class="m-0 text-[var(--muted)]">
         Seluruh berkas buku beserta salinan basis data katalog (<code>metadata.db</code>), dibagi dalam batch torrent yang terus bertambah.
-        {ocr && <> Untuk katalog dan teks saja, pilih <a href="#ocr">metadata dan teks hasil OCR</a>.</>}
+        {(metadata || ocr) && (
+          <>
+            {' '}Tersedia juga torrent terpisah untuk{' '}
+            {metadata && <a href="#metadata">metadata katalog</a>}
+            {metadata && ocr && ' dan '}
+            {ocr && <a href="#ocr">teks hasil OCR</a>}.
+          </>
+        )}
       </p>
     </header>
 
@@ -99,23 +107,50 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
           </section>
         )}
 
+        {metadata && (
+          <section class="mb-10" aria-labelledby="metadata">
+            <h2 id="metadata">Metadata katalog</h2>
+            <p class="mb-4">
+              Torrent ini hanya berisi salinan katalog (<code>metadata.db</code>), <strong>tanpa berkas buku dan tanpa arsip teks OCR</strong>.
+              Ukuran {formatBytes(metadata.bytes)}, dibuat {formatDate(metadata.created)}.
+            </p>
+            <p class="mb-4">
+              Isinya daftar buku, penulis, kategori, seri, dan sebagainya yang diambil saat torrent dibuat.
+              Berkas ini bisa dibuka dengan Calibre atau program SQLite apa pun. Nomor buku di dalamnya sama dengan
+              nomor folder di torrent buku dan arsip teks hasil OCR.
+            </p>
+            <p class="mb-4">
+              Torrent ini diperbarui secara terpisah. Torrent seluruh koleksi dan batch buku tetap membawa <code>metadata.db</code> masing-masing;
+              tautan tetap dan umpan RSS koleksi buku tidak mencakup torrent metadata ini.
+            </p>
+            <p class="mb-4">
+              <a class="button" href={metadata.magnet}>Buka tautan magnet metadata katalog</a>
+              <a class="button" href="/torrent/metadata.torrent" download>Unduh berkas .torrent metadata katalog</a>
+            </p>
+            <p class="text-sm text-[var(--muted)]">
+              Info hash (SHA-1): <code class="break-all">{metadata.infohash}</code>
+            </p>
+          </section>
+        )}
+
         {ocr && (
           <section class="mb-10" aria-labelledby="ocr">
-            <h2 id="ocr">Metadata dan teks hasil OCR</h2>
+            <h2 id="ocr">Teks hasil OCR</h2>
             <p class="mb-4">
-              Torrent ini berisi salinan katalog (<code>metadata.db</code>) dan arsip teks (<code>ocr.zip</code>), <strong>tanpa berkas buku</strong>.
-              Ukuran total {formatBytes(ocr.bytes)}, dibuat {formatDate(ocr.created)}.
+              Torrent ini hanya berisi arsip teks (<code>ocr.zip</code>), <strong>tanpa berkas buku dan tanpa <code>metadata.db</code></strong>.
+              Ukuran {formatBytes(ocr.bytes)}, dibuat {formatDate(ocr.created)}.
             </p>
             <p class="mb-4">
               Arsip hanya memuat teks yang sudah tersedia saat torrent dibuat. Setiap folder memakai nomor buku
-              dari <code>metadata.db</code>. Di dalamnya, <code>pdf.txt</code> berisi hasil OCR PDF dan <code>epub.txt</code> berisi teks yang diambil dari EPUB. Keduanya berupa teks biasa (UTF-8).
+              dari katalog (<code>metadata.db</code>{metadata && <>; lihat <a href="#metadata">torrent metadata katalog</a></>}).
+              Di dalamnya, <code>pdf.txt</code> berisi hasil OCR PDF dan <code>epub.txt</code> berisi teks yang diambil dari EPUB. Keduanya berupa teks biasa (UTF-8).
             </p>
             <p class="mb-4">
               Torrent ini diperbarui secara terpisah. Tautan tetap dan umpan RSS untuk koleksi buku tidak mencakup arsip teks ini.
             </p>
             <p class="mb-4">
-              <a class="button" href={ocr.magnet}>Buka tautan magnet metadata dan OCR</a>
-              <a class="button" href="/torrent/ocr.torrent" download>Unduh berkas .torrent metadata dan OCR</a>
+              <a class="button" href={ocr.magnet}>Buka tautan magnet teks hasil OCR</a>
+              <a class="button" href="/torrent/ocr.torrent" download>Unduh berkas .torrent teks hasil OCR</a>
             </p>
             <p class="text-sm text-[var(--muted)]">
               Info hash (SHA-1): <code class="break-all">{ocr.infohash}</code>

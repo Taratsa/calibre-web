@@ -1,13 +1,20 @@
 const BACKEND_URL = process.env.BACKEND_URL || "http://calibre-web-automated:8084";
 
-export async function proxySnapshot(kind: "full" | "ocr"): Promise<Response> {
+export type SnapshotKind = "full" | "metadata" | "ocr";
+
+const UNAVAILABLE: Record<SnapshotKind, string> = {
+  full: "Belum ada torrent lengkap.",
+  metadata: "Belum ada torrent metadata.",
+  ocr: "Belum ada torrent teks OCR.",
+};
+
+export async function proxySnapshot(kind: SnapshotKind): Promise<Response> {
   try {
     const upstream = await fetch(new URL(`/api/torrent/${kind}.torrent`, BACKEND_URL), {
       signal: AbortSignal.timeout(8000),
     });
     if (!upstream.ok) {
-      const message = kind === "full" ? "Belum ada torrent lengkap." : "Belum ada torrent metadata dan OCR.";
-      return new Response(message, { status: upstream.status === 404 ? 404 : 502 });
+      return new Response(UNAVAILABLE[kind], { status: upstream.status === 404 ? 404 : 502 });
     }
     const headers = new Headers({
       "Content-Type": "application/x-bittorrent",

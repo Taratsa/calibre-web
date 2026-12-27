@@ -72,6 +72,7 @@ describe("parseTorrent batches", () => {
   test("a reply from an older backend has no batches and no mutable link", () => {
     const t = parseTorrent(good);
     expect(t?.batches).toEqual([]);
+    expect(t?.metadata).toBeNull();
     expect(t?.ocr).toBeNull();
     expect(t?.mutable).toBeNull();
   });
@@ -150,11 +151,11 @@ describe("formatting", () => {
 describe("parseTorrent ocr", () => {
   const ocr = {
     ...batch("pustaka-ocr-20261227", OLD, "2026-12-27T12:00:00Z"),
-    files: 2,
+    files: 1,
     torrent: "/api/torrent/ocr.torrent",
   };
 
-  test("keeps the text snapshot separate from book batches, including same-day rebuilds", () => {
+  test("keeps the OCR-only snapshot separate from book batches, including same-day rebuilds", () => {
     const latest = batch(good.name, HASH, good.created);
     for (const name of [ocr.name, `${ocr.name}-2`]) {
       const snapshot = { ...ocr, name, magnet: `magnet:?xt=urn:btih:${OLD}&dn=${name}` };
@@ -171,17 +172,83 @@ describe("parseTorrent ocr", () => {
     }
   });
 
+  test("the old combined metadata and OCR torrent is never shown as OCR only", () => {
+    for (const files of [0, 2, 3]) {
+      const combined = { ...ocr, files };
+      expect(parseTorrent({ ...good, ocr: combined })?.ocr).toBeNull();
+      expect(parseTorrent({ ...good, metadata: combined })?.metadata).toBeNull();
+    }
+  });
+
   test("ignores missing or invalid snapshots without losing the latest book torrent", () => {
     for (const bad of [
       null,
       { ...ocr, name: good.name },
       { ...ocr, name: "pustaka-lengkap-20261227" },
+      { ...ocr, name: "pustaka-metadata-20261227" },
       { ...ocr, torrent: "/api/torrent/full.torrent" },
+      { ...ocr, torrent: "/api/torrent/metadata.torrent" },
       { ...ocr, torrent: "https://example.org/ocr.torrent" },
       { ...ocr, magnet: `magnet:?xt=urn:btih:${HASH}&dn=${OLD}` },
     ]) {
       const t = parseTorrent({ ...good, ocr: bad });
       expect(t?.ocr).toBeNull();
+      expect(t?.infohash).toBe(HASH);
+    }
+  });
+});
+
+describe("parseTorrent metadata", () => {
+  const OCR_HASH = "c".repeat(40);
+  const metadata = {
+    ...batch("pustaka-metadata-20261227", OLD, "2026-12-27T12:00:00Z"),
+    files: 1,
+    torrent: "/api/torrent/metadata.torrent",
+  };
+  const ocr = {
+    ...batch("pustaka-ocr-20261227", OCR_HASH, "2026-12-27T12:05:00Z"),
+    files: 1,
+    torrent: "/api/torrent/ocr.torrent",
+  };
+
+  test("keeps metadata and OCR as independent snapshots with distinct magnets", () => {
+    const latest = batch(good.name, HASH, good.created);
+    for (const name of [metadata.name, `${metadata.name}-2`]) {
+      const snapshot = { ...metadata, name, magnet: `magnet:?xt=urn:btih:${OLD}&dn=${name}` };
+      const t = parseTorrent({ ...good, metadata: snapshot, ocr, batches: [latest, snapshot] });
+      expect(t?.metadata).toMatchObject({
+        name,
+        magnet: snapshot.magnet,
+        infohash: OLD,
+        bytes: metadata.bytes,
+        created: metadata.created,
+      });
+      expect(t?.ocr).toMatchObject({
+        name: ocr.name,
+        magnet: ocr.magnet,
+        infohash: OCR_HASH,
+      });
+      expect(t?.metadata?.magnet).not.toBe(t?.ocr?.magnet);
+      expect(t?.metadata?.magnet).not.toBe(latest.magnet);
+      expect(t?.batches.map((b) => b.name)).toEqual([latest.name]);
+      expect(t?.infohash).toBe(HASH);
+    }
+  });
+
+  test("only a single-file metadata.db torrent in its own slot is accepted", () => {
+    expect(parseTorrent({ ...good, metadata })?.metadata?.files).toBe(1);
+    for (const bad of [
+      null,
+      { ...metadata, files: 2 },
+      { ...metadata, name: good.name },
+      { ...metadata, name: "pustaka-ocr-20261227" },
+      { ...metadata, torrent: "/api/torrent/ocr.torrent" },
+      { ...metadata, torrent: "/api/torrent/full.torrent" },
+      { ...metadata, torrent: "https://example.org/metadata.torrent" },
+      { ...metadata, magnet: `magnet:?xt=urn:btih:${HASH}&dn=${OLD}` },
+    ]) {
+      const t = parseTorrent({ ...good, metadata: bad });
+      expect(t?.metadata).toBeNull();
       expect(t?.infohash).toBe(HASH);
     }
   });

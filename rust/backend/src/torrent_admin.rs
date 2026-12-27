@@ -36,6 +36,7 @@ pub enum Kind {
     Build,
     /// Only the complete-collection torrent (also built after every batch).
     Full,
+    Metadata,
     Ocr,
     Relink,
 }
@@ -53,7 +54,8 @@ impl Job for TorrentBuild {
         match self.kind {
             Kind::Build => "Torrent: next batch",
             Kind::Full => "Torrent: whole collection",
-            Kind::Ocr => "Torrent: metadata and OCR",
+            Kind::Metadata => "Torrent: metadata",
+            Kind::Ocr => "Torrent: OCR text",
             Kind::Relink => "Torrent: relink",
         }
         .to_owned()
@@ -82,6 +84,15 @@ impl Job for TorrentBuild {
                     )?;
                 }
                 torrent::build_full(
+                    &self.dir,
+                    &self.metadata_db,
+                    &self.library,
+                    &mut progress,
+                    &cancelled,
+                )?;
+            }
+            Kind::Metadata => {
+                torrent::build_metadata(
                     &self.dir,
                     &self.metadata_db,
                     &self.library,
@@ -236,6 +247,8 @@ async fn page(
     let dir = torrent::torrent_dir(&state.app_db);
     let mut full = torrent::load_full(&dir);
     full.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.name.cmp(&a.name)));
+    let mut metadata = torrent::load_metadata(&dir);
+    metadata.reverse();
     let mut ocr = torrent::load_ocr(&dir);
     ocr.reverse();
     let pointer = torrent::mutable_feed(&dir, chrono::Utc::now());
@@ -260,13 +273,19 @@ async fn page(
             .to_string_lossy()),
         table(&list, &seeder),
         format!(
-            "{}<section class=\"plain-section\"><h2>Metadata and OCR</h2><p>Independent snapshot of metadata.db and cached PDF and EPUB text in ocr.zip. No book files. Each build keeps a new copy on disk.</p>{}{}</section>",
+            "{}<section class=\"plain-section\"><h2>Metadata</h2><p>Independent snapshot containing only metadata.db. Each build keeps a new copy on disk.</p>{}{}</section><section class=\"plain-section\"><h2>OCR text</h2><p>Independent snapshot containing only ocr.zip with cached PDF and EPUB text. Each build keeps a new copy on disk.</p>{}{}</section>",
             full_section(&full, pointer.as_ref(), &seeder),
+            table(&metadata, &seeder),
+            button(
+                "metadata",
+                "Build metadata torrent",
+                "Publish a new catalogue snapshot?"
+            ),
             table(&ocr, &seeder),
             button(
                 "ocr",
-                "Build metadata and OCR torrent",
-                "Publish a new catalogue and text snapshot?"
+                "Build OCR text torrent",
+                "Publish a new text snapshot?"
             )
         ),
         button(
@@ -318,6 +337,7 @@ async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes
         .map(|(_, v)| v.as_str())
     {
         Some("build") => Kind::Build,
+        Some("metadata") => Kind::Metadata,
         Some("ocr") => Kind::Ocr,
         Some("relink") => Kind::Relink,
         _ => return redirect("/admin/torrent", None),
@@ -354,6 +374,7 @@ async fn download(
     let Some(entry) = torrent::load_index(&dir)
         .into_iter()
         .chain(torrent::load_full(&dir))
+        .chain(torrent::load_metadata(&dir))
         .chain(torrent::load_ocr(&dir))
         .find(|t| t.torrent_file == name)
     else {

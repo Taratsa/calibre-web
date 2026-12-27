@@ -34,6 +34,7 @@ const INDEX: &str = "index.json";
 /// The complete-collection torrents, one per update; the mutable magnet names the newest one.
 const FULL_INDEX: &str = "full.json";
 const OCR_INDEX: &str = "ocr.json";
+const METADATA_INDEX: &str = "metadata.json";
 
 /// Bencode value; dictionary keys are kept sorted, as the format requires.
 pub enum Value {
@@ -220,7 +221,14 @@ pub fn load_full(dir: &Path) -> Vec<Entry> {
 }
 
 pub fn load_ocr(dir: &Path) -> Vec<Entry> {
-    load_entries(dir, OCR_INDEX)
+    let mut entries = load_entries(dir, OCR_INDEX);
+    // Earlier metadata+OCR torrents stay seeded but are not an OCR-only collection.
+    entries.retain(|entry| entry.files == 1);
+    entries
+}
+
+pub fn load_metadata(dir: &Path) -> Vec<Entry> {
+    load_entries(dir, METADATA_INDEX)
 }
 
 fn load_entries(dir: &Path, file: &str) -> Vec<Entry> {
@@ -352,7 +360,8 @@ fn push_entry(dir: &Path, index: &str, entry: Entry) -> Result<(), String> {
     save_index(dir, index, &entries)?;
     let mut all = load_index(dir);
     all.extend(load_full(dir));
-    all.extend(load_ocr(dir));
+    all.extend(load_entries(dir, OCR_INDEX));
+    all.extend(load_metadata(dir));
     write_whitelist(dir, &all)?;
     let watch = dir.join("watch");
     std::fs::create_dir_all(&watch).map_err(|e| format!("{}: {e}", watch.display()))?;
@@ -461,6 +470,7 @@ enum Scope<'a> {
     /// Every file: what the mutable magnet points at.
     Full,
     Ocr(&'a Path),
+    Metadata,
 }
 
 /// Freeze reader text, never cache internals or links to files that a later scan can prune.
@@ -539,6 +549,23 @@ pub fn build_ocr(
     )
 }
 
+pub fn build_metadata(
+    dir: &Path,
+    metadata_db: &Path,
+    library: &Path,
+    progress: &mut dyn FnMut(f64, &str),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Entry, String> {
+    build(
+        Scope::Metadata,
+        dir,
+        metadata_db,
+        library,
+        progress,
+        cancelled,
+    )
+}
+
 /// Build the next append-only batch.
 pub fn build_library(
     dir: &Path,
@@ -574,12 +601,13 @@ fn build(
         Scope::Batch => (INDEX, "pustaka"),
         Scope::Full => (FULL_INDEX, "pustaka-lengkap"),
         Scope::Ocr(_) => (OCR_INDEX, "pustaka-ocr"),
+        Scope::Metadata => (METADATA_INDEX, "pustaka-metadata"),
     };
     let name = next_name(dir, index, prefix);
     let root = dir.join("stage").join(&name);
     // The name is unused, so nothing from an earlier batch can be here. A batch keeps its staging tree, its
     // `.torrent`, its whitelist entry and its seeder entry for good.
-    let staging = if matches!(scope, Scope::Ocr(_)) {
+    let staging = if matches!(scope, Scope::Ocr(_) | Scope::Metadata) {
         std::fs::create_dir_all(dir.join("stage")).map_err(|e| e.to_string())?;
         Some(tempfile::tempdir_in(dir.join("stage")).map_err(|e| e.to_string())?)
     } else {
@@ -594,19 +622,23 @@ fn build(
     snapshot_db(metadata_db, &snapshot)?;
     // The book list comes from the snapshot, so the torrent's catalogue and its files agree even when Calibre
     // edits the live database while this runs.
-    let mut rows = catalogue(&snapshot)?;
+    let mut rows = if scope == Scope::Metadata {
+        Vec::new()
+    } else {
+        catalogue(&snapshot)?
+    };
     let mut fixed_files = vec![snapshot];
     let mut texts = 0;
     let (mut skipped, mut already, mut hard) = (0usize, 0usize, 0usize);
     let held = match scope {
         Scope::Batch => covered(dir)?,
-        Scope::Full => HashSet::new(),
+        Scope::Full | Scope::Metadata => HashSet::new(),
         Scope::Ocr(cache) => {
             let archive = fixed_files[0].with_file_name("ocr.zip");
             texts = write_text_zip(&archive, &rows, library, cache, progress, cancelled)
                 .map_err(|e| format!("ocr.zip: {e}"))?;
             skipped = rows.len() - texts;
-            fixed_files.push(archive);
+            fixed_files = vec![archive];
             rows.clear();
             HashSet::new()
         }
@@ -628,7 +660,7 @@ fn build(
         }
         picked.push((row, real, file_name));
     }
-    if picked.is_empty() && texts == 0 {
+    if picked.is_empty() && texts == 0 && scope != Scope::Metadata {
         let _ = std::fs::remove_dir_all(&root);
         return Err(format!(
             "nothing new: the {already} book files on disk are all in an earlier batch"
@@ -740,10 +772,11 @@ fn build(
     )?;
     push_entry(dir, index, entry.clone())?;
     if texts > 0 {
-        progress(
-            1.0,
-            &format!("{name} written: metadata.db and {texts} texts in ocr.zip"),
-        );
+        progress(1.0, &format!("{name} written: {texts} texts in ocr.zip"));
+        return Ok(entry);
+    }
+    if scope == Scope::Metadata {
+        progress(1.0, &format!("{name} written: metadata.db"));
         return Ok(entry);
     }
     progress(
@@ -1220,10 +1253,17 @@ mod batch_tests {
             };
             crate::ocr_cache::write(&cache, &cache_file_name(&key), br#"{"result":{"status":"ready","markdown_html":"<p>A &amp; B</p>","page_count":1,"pages_routed_to_ocr":1,"processing_time_ms":5}}"#).unwrap();
         }
+        std::fs::write(
+            out.join(OCR_INDEX),
+            br#"[{"name":"pustaka-ocr-old","created":"2026-12-26T00:00:00Z","infohash":"legacy","magnet":"old","torrent_file":"old.torrent","bytes":1,"files":2,"piece_length":1,"pieces":1,"skipped":0}]"#,
+        )
+        .unwrap();
+        assert!(load_ocr(out).is_empty());
         let entry = build().unwrap();
-        assert_eq!(entry.files, 2);
+        assert_eq!(entry.files, 1);
         assert_eq!(entry.skipped, 1);
-        assert_eq!(files_of(out, &entry), ["metadata.db", "ocr.zip"]);
+        assert_eq!(files_of(out, &entry), ["ocr.zip"]);
+        assert_eq!(load_ocr(out), [entry.clone()]);
         let root = out.join("stage").join(&entry.name);
         let mut zip = zip::ZipArchive::new(File::open(root.join("ocr.zip")).unwrap()).unwrap();
         assert_eq!(zip.len(), 1);
@@ -1235,12 +1275,29 @@ mod batch_tests {
         assert_eq!(text, "A & B\n");
         assert!(load_full(out).is_empty() && load_index(out).is_empty());
         assert!(out.join("watch").join(&entry.torrent_file).is_file());
+        let metadata_entry = build_metadata(out, &db, &lib, &mut |_, _| {}, &|| false).unwrap();
+        assert_eq!(metadata_entry.files, 1);
+        assert_eq!(metadata_entry.skipped, 0);
+        assert_eq!(files_of(out, &metadata_entry), ["metadata.db"]);
+        assert_eq!(load_metadata(out), [metadata_entry.clone()]);
+        let snapshot = Connection::open(
+            out.join("stage")
+                .join(&metadata_entry.name)
+                .join("metadata.db"),
+        )
+        .unwrap();
+        let books: i64 = snapshot
+            .query_row("SELECT COUNT(*) FROM books", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(books, 2);
         build_library(out, &db, &lib, &mut |_, _| {}, &|| false).unwrap();
         assert!(
             std::fs::read_to_string(out.join("tracker-whitelist.txt"))
                 .unwrap()
                 .contains(&entry.infohash)
         );
+        let allowed = std::fs::read_to_string(out.join("tracker-whitelist.txt")).unwrap();
+        assert!(allowed.contains("legacy") && allowed.contains(&metadata_entry.infohash));
     }
 
     #[test]

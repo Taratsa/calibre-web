@@ -423,10 +423,11 @@ async fn main() {
         let kind = match args.next().as_deref() {
             Some("build") => taratsa_backend::torrent_admin::Kind::Build,
             Some("full") => taratsa_backend::torrent_admin::Kind::Full,
+            Some("metadata") => taratsa_backend::torrent_admin::Kind::Metadata,
             Some("ocr") => taratsa_backend::torrent_admin::Kind::Ocr,
             Some("relink") => taratsa_backend::torrent_admin::Kind::Relink,
             _ => {
-                eprintln!("usage: taratsa_backend torrent <build|full|ocr|relink>");
+                eprintln!("usage: taratsa_backend torrent <build|full|metadata|ocr|relink>");
                 std::process::exit(2);
             }
         };
@@ -466,6 +467,16 @@ async fn main() {
                     &cancelled,
                 )
                 .map(|entry| format!("{}\n{}", entry.infohash, entry.magnet)),
+                taratsa_backend::torrent_admin::Kind::Metadata => {
+                    taratsa_backend::torrent::build_metadata(
+                        &dir,
+                        &settings.metadata_db(),
+                        settings.book_path(),
+                        &mut progress,
+                        &cancelled,
+                    )
+                    .map(|entry| format!("{}\n{}", entry.infohash, entry.magnet))
+                }
                 taratsa_backend::torrent_admin::Kind::Ocr => taratsa_backend::torrent::build_ocr(
                     &dir,
                     &settings.metadata_db(),
