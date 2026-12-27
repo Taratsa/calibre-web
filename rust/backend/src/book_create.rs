@@ -414,6 +414,7 @@ fn write_cover(
 /// ImageMagick stays as a fallback when Poppler is unavailable. A uniform (single-colour) render is treated as
 /// failure, so a genuinely blank page gets the generic card and `has_cover` stays 0 instead of a white cover.
 fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
+    let dpi = cover_dpi(first_page_long_edge(file));
     let prefix = folder.join(".cover-first-page");
     let rendered = folder.join(".cover-first-page.jpg");
     let _ = std::fs::remove_file(&rendered);
@@ -428,7 +429,7 @@ fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
             "-jpegopt",
             "quality=88",
             "-r",
-            "150",
+            &dpi,
         ])
         .arg(file)
         .arg(&prefix)
@@ -442,7 +443,7 @@ fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
     }
     let _ = std::fs::remove_file(&rendered);
     let converted = std::process::Command::new("convert")
-        .args(["-density", "150"])
+        .args(["-density", &dpi])
         .arg(format!("{}[0]", file.display()))
         .args([
             "-background",
@@ -463,6 +464,39 @@ fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
     }
     let _ = std::fs::remove_file(target);
     false
+}
+
+/// Longest side of a rendered PDF cover. Scans with huge page boxes otherwise render at 8667x13000, which takes
+/// minutes and over 1 GB to check and convert.
+const COVER_MAX_EDGE: f64 = 2000.0;
+
+/// 150 dpi, lowered when the page would exceed [`COVER_MAX_EDGE`]; small pages are not enlarged. An unreadable size
+/// (`None`) gets 72 dpi, which keeps even the largest legal page (14400 pt) to 14400 px instead of 30000.
+fn cover_dpi(long_edge_points: Option<f64>) -> String {
+    let dpi = long_edge_points.map_or(72.0, |points| (COVER_MAX_EDGE * 72.0 / points).min(150.0));
+    format!("{dpi:.3}")
+}
+
+/// Longer side of page 1 in points, from the MediaBox Poppler renders.
+fn first_page_long_edge(file: &Path) -> Option<f64> {
+    let output = std::process::Command::new("pdfinfo")
+        .args(["-f", "1", "-l", "1", "-box"])
+        .arg(file)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("Page ") && line.contains("MediaBox:"))?;
+    let mut values = line
+        .split_once("MediaBox:")?
+        .1
+        .split_whitespace()
+        .map(|value| value.parse::<f64>().ok());
+    let mut next = || values.next().flatten();
+    let (x0, y0, x1, y1) = (next()?, next()?, next()?, next()?);
+    let long = (x1 - x0).abs().max((y1 - y0).abs());
+    (long > 0.0).then_some(long)
 }
 
 /// A rendered page with a pixel standard deviation near zero is a uniform sheet (blank scan or failed render).
@@ -495,6 +529,53 @@ fn mark_duplicates_pending(app_db: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_covers_are_capped_but_small_pages_are_not_enlarged() {
+        use lopdf::dictionary;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("page.pdf");
+        let target = dir.path().join("cover.jpg");
+        // Page size in points and the expected cover size in pixels.
+        for (page, expected) in [
+            ((4160, 6240), (1334, 2000)),
+            ((612, 792), (1275, 1650)),
+            ((14400, 7200), (2000, 1000)),
+        ] {
+            let mut document = lopdf::Document::with_version("1.5");
+            let pages = document.new_object_id();
+            let content = document.add_object(lopdf::Stream::new(
+                lopdf::Dictionary::new(),
+                format!("0 0 {} {} re f", page.0 / 2, page.1 / 2).into_bytes(),
+            ));
+            let first = document.add_object(lopdf::dictionary! {
+                "Type" => "Page",
+                "Parent" => pages,
+                "Contents" => content,
+                "MediaBox" => vec![0.into(), 0.into(), page.0.into(), page.1.into()],
+            });
+            document.objects.insert(
+                pages,
+                lopdf::dictionary! { "Type" => "Pages", "Kids" => vec![first.into()], "Count" => 1 }
+                    .into(),
+            );
+            let catalog =
+                document.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages });
+            document.trailer.set("Root", catalog);
+            document.save(&file).unwrap();
+
+            assert!(pdf_cover(&file, dir.path(), &target), "{page:?}");
+            let (width, height) = image::image_dimensions(&target).unwrap();
+            // Poppler rounds partial pixels up.
+            assert!(
+                width.abs_diff(expected.0) <= 1 && height.abs_diff(expected.1) <= 1,
+                "{page:?} rendered {width}x{height}"
+            );
+        }
+        std::fs::write(&file, b"not a pdf").unwrap();
+        assert_eq!(first_page_long_edge(&file), None);
+        assert!(!pdf_cover(&file, dir.path(), &target));
+    }
 
     #[test]
     fn author_names_follow_prepare_authors() {
