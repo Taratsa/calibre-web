@@ -167,6 +167,9 @@ pub struct AppState {
     pub book_slugs_path: Option<PathBuf>,
     /// The parsed map and the mtime (ns) it was read at, so a reseed is picked up without a restart.
     book_slugs: std::sync::Mutex<Option<legacy::SlugCache>>,
+    /// Short-lived serialized responses for the heavier public gallery queries (same 60 s window as their
+    /// `Cache-Control` header). A scan's new photos become visible when the entry expires.
+    pub(crate) gallery_cache: crate::gallery::ResponseCache,
     /// Cloudflare Turnstile on the login form; `None` when its keys are not configured.
     pub turnstile: Option<crate::turnstile::Turnstile>,
     /// Failed-password and second-factor limits, in memory.
@@ -216,6 +219,7 @@ impl AppState {
             },
             book_slugs_path: env("BOOK_SLUGS_PATH").map(PathBuf::from),
             book_slugs: std::sync::Mutex::new(None),
+            gallery_cache: crate::gallery::ResponseCache::default(),
             turnstile: crate::turnstile::Turnstile::from_env(),
             limits: crate::ratelimit::RateLimiter::new(),
             cached: Mutex::new(None),

@@ -3,8 +3,9 @@ import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
+import YearTimeline from '~/components/YearTimeline.astro';
 import { getCategoryById, booksByCategory, paginate } from '~/data';
-import { booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam } from '~/utils/decades';
+import { decadeCounts, periodFilter, yearTimeline } from '~/utils/decades';
 import { parsePage } from '~/utils/koleksi';
 
 const { id } = Astro.params;
@@ -17,28 +18,31 @@ const all = booksByCategory(category.name).sort((a, b) =>
 );
 
 const base = `/category/${category.id}/`;
-const decade = parseDecadeParam(Astro.url.searchParams.get('dekade'));
 const counts = decadeCounts(all);
-const shown = decade === undefined ? all : booksOfDecade(all, decade);
-const { items, page: p, totalPages, total } = paginate(shown, decade === undefined ? 1 : parsePage(Astro.url.searchParams.get('page')));
+const { year, decade, shown, label: period, sidebarDecade, hrefFor } = periodFilter(all, Astro.url.searchParams, base);
+const filtered = period !== undefined;
+const { items, page: p, totalPages, total } = paginate(shown, filtered ? parsePage(Astro.url.searchParams.get('page')) : 1);
 ---
 
 <BaseLayout
-  title={`Kategori: ${category.name}${decade === undefined ? '' : `, terbit ${decadeLabel(decade)}${p > 1 ? `, halaman ${p}` : ''}`}`}
+  title={`Kategori: ${category.name}${filtered ? `, terbit ${period}${p > 1 ? `, halaman ${p}` : ''}` : ''}`}
   description={`${category.name} — ${all.length} buku dalam kategori ini di Pustaka Taratsa`}
   canonical={base}
-  noindex={decade !== undefined}
+  noindex={filtered}
 >
   <p><a href="/category/">‹ Semua kategori</a></p>
   <h1>{category.name}</h1>
-  <DecadeLayout counts={counts} base={base} current={decade}>
+  <DecadeLayout counts={counts} base={base} current={sidebarDecade}>
+    <YearTimeline years={yearTimeline(all)} undated={counts.undated} base={base} year={year} decade={decade} />
     <p>
-      {decade === undefined ? `${total} buku dalam kategori ini.` : `${total} dari ${all.length} buku dalam kategori ini, terbit ${decadeLabel(decade)}.`}
+      {filtered ? (
+        <Fragment>{total} dari {all.length} buku dalam kategori ini, terbit {period}. <a href={base}>Tampilkan semua</a></Fragment>
+      ) : `${total} buku dalam kategori ini.`}
     </p>
 
-    <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={decade === undefined ? undefined : (target) => decadeHref(base, decade, target)} position="top" />
+    <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={hrefFor} position="top" />
     {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} />}
 
-    <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={decade === undefined ? undefined : (target) => decadeHref(base, decade, target)} />
+    <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={hrefFor} />
   </DecadeLayout>
 </BaseLayout>

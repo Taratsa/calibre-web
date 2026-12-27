@@ -18,7 +18,115 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+struct CacheEntry {
+    expires: Instant,
+    inserted: Instant,
+    body: bytes::Bytes,
+}
+
+/// A small bounded TTL cache for the serialized gallery JSON. The same data is served to every guest as long as the
+/// guest language/tag filter is in the key; settings changes and scan writes are picked up after [`CACHE_TTL`].
+pub(crate) struct ResponseCache {
+    entries: std::sync::Mutex<HashMap<String, CacheEntry>>,
+    ttl: Duration,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for ResponseCache {
+    fn default() -> Self {
+        Self::new(CACHE_TTL, CACHE_MAX_ENTRIES, CACHE_MAX_BYTES)
+    }
+}
+
+impl ResponseCache {
+    fn new(ttl: Duration, max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: std::sync::Mutex::new(HashMap::new()),
+            ttl,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<bytes::Bytes> {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if let Some(entry) = entries.get(key) {
+            if entry.expires > now {
+                return Some(entry.body.clone());
+            }
+            entries.remove(key);
+        }
+        None
+    }
+
+    pub(crate) fn insert(&self, key: String, body: bytes::Bytes) {
+        if body.len() > self.max_bytes {
+            return;
+        }
+        let now = Instant::now();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|_, entry| entry.expires > now);
+        let mut total: usize = entries.values().map(|entry| entry.body.len()).sum();
+        while entries.len() >= self.max_entries || total + body.len() > self.max_bytes {
+            let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.inserted)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = entries.remove(&oldest) {
+                total -= removed.body.len();
+            }
+        }
+        entries.insert(
+            key,
+            CacheEntry {
+                expires: now + self.ttl,
+                inserted: now,
+                body,
+            },
+        );
+    }
+}
+
+/// Key the cache by route, library, guest filter and normalized query; a config or filter change cannot reuse a
+/// response for different visibility rules.
+fn cache_key(
+    route: &str,
+    settings: &crate::settings::Settings,
+    filter: &str,
+    values: &[rusqlite::types::Value],
+    detail: &str,
+) -> String {
+    format!(
+        "{route}|{}|{filter}|{values:?}|{detail}",
+        settings.metadata_db().display()
+    )
+}
+
+/// The JSON response used by every gallery route: short public cache header and nosniff.
+fn json_bytes_ok(body: bytes::Bytes) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=60, s-maxage=60"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
 
 /// Quality of every stored photograph and of the `?size=sm` thumbnails (ImageMagick's `-quality`). The covers use their
 /// own, higher setting (`thumbnail_job::WEBP_QUALITY`): a gallery holds many more images and keeps them in SQLite.
@@ -30,6 +138,10 @@ pub const PAGE_SIZE: i64 = 24;
 const THUMB_EDGE: u32 = 480;
 static THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const JOB_NAME: &str = "Photo Gallery Scan";
+/// How long the serialized gallery API responses are kept (same window as their `Cache-Control: max-age=60`).
+const CACHE_TTL: Duration = Duration::from_secs(60);
+const CACHE_MAX_ENTRIES: usize = 256;
+const CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Schema version in `PRAGMA user_version`: 0 is a new file (or the first release, which had one `scans` row per book
 /// and a NOT NULL score), 3 is the current layout (2 lacked `ix_photos_best`).
@@ -434,22 +546,7 @@ macro_rules! reliable_year {
 }
 
 fn json_ok(value: serde_json::Value) -> Response {
-    let mut response = (StatusCode::OK, value.to_string()).into_response();
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    // Short: a scan adds photographs while visitors look.
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=60, s-maxage=60"),
-    );
-    headers.insert(
-        header::HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    response
+    json_bytes_ok(bytes::Bytes::from(value.to_string()))
 }
 
 async fn list(
@@ -506,6 +603,16 @@ async fn list(
             .map(Some),
         None => None,
     };
+    let key = cache_key(
+        "list",
+        &settings,
+        &filter,
+        &values,
+        &format!("{book:?}|{exclude:?}|{per_book}|{decade:?}|{words:?}|{page}"),
+    );
+    if let Some(body) = state.gallery_cache.get(&key) {
+        return json_bytes_ok(body);
+    }
     let app_db = state.app_db.clone();
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
@@ -570,7 +677,11 @@ async fn list(
     })
     .await;
     match result {
-        Ok(Ok(value)) => json_ok(value),
+        Ok(Ok(value)) => {
+            let body = bytes::Bytes::from(value.to_string());
+            state.gallery_cache.insert(key, body.clone());
+            json_bytes_ok(body)
+        }
         _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
@@ -592,6 +703,10 @@ async fn sitemap(
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|page| *page >= 1)
         .unwrap_or(1);
+    let key = cache_key("sitemap", &settings, &filter, &values, &format!("{page}"));
+    if let Some(body) = state.gallery_cache.get(&key) {
+        return json_bytes_ok(body);
+    }
     let app_db = state.app_db.clone();
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
@@ -623,7 +738,11 @@ async fn sitemap(
     })
     .await;
     match result {
-        Ok(Ok(value)) => json_ok(value),
+        Ok(Ok(value)) => {
+            let body = bytes::Bytes::from(value.to_string());
+            state.gallery_cache.insert(key, body.clone());
+            json_bytes_ok(body)
+        }
         _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
@@ -636,6 +755,10 @@ async fn decades(State(state): State<Arc<AppState>>) -> Response {
         Ok(value) => value,
         Err(response) => return response,
     };
+    let key = cache_key("decades", &settings, &filter, &values, "");
+    if let Some(body) = state.gallery_cache.get(&key) {
+        return json_bytes_ok(body);
+    }
     let app_db = state.app_db.clone();
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
@@ -658,7 +781,11 @@ async fn decades(State(state): State<Arc<AppState>>) -> Response {
     })
     .await;
     match result {
-        Ok(Ok(value)) => json_ok(value),
+        Ok(Ok(value)) => {
+            let body = bytes::Bytes::from(value.to_string());
+            state.gallery_cache.insert(key, body.clone());
+            json_bytes_ok(body)
+        }
         _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
@@ -670,6 +797,10 @@ async fn books(State(state): State<Arc<AppState>>) -> Response {
         Ok(value) => value,
         Err(response) => return response,
     };
+    let key = cache_key("books", &settings, &filter, &values, "");
+    if let Some(body) = state.gallery_cache.get(&key) {
+        return json_bytes_ok(body);
+    }
     let app_db = state.app_db.clone();
     let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
@@ -690,7 +821,11 @@ async fn books(State(state): State<Arc<AppState>>) -> Response {
     })
     .await;
     match result {
-        Ok(Ok(value)) => json_ok(value),
+        Ok(Ok(value)) => {
+            let body = bytes::Bytes::from(value.to_string());
+            state.gallery_cache.insert(key, body.clone());
+            json_bytes_ok(body)
+        }
         _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }

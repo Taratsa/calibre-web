@@ -5,6 +5,9 @@ services:
       dockerfile: Dockerfile
     image: calibre-web:local
     container_name: calibre-web-automated
+    # A single 189 MB PDF export peaks ~375 MB (lopdf loads the document); observed process RSS reached 1.96 GB with
+    # the photo scan. Cap runaway growth without constraining normal work; the host has 15.6 GB.
+    mem_limit: 4g
     env_file:
       - .env
     environment:

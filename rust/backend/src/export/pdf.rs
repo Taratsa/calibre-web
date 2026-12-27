@@ -3,8 +3,9 @@
 //! The Info dictionary gets Title, Author and Keywords; the document's XMP packet gets the Dublin Core fields,
 //! identifiers and Calibre's namespace (sorts, timestamp, series, rating). Unrelated Info entries and XMP
 //! properties are kept, and the page objects are not touched. Lopdf's incremental writer appends the update so the
-//! original bytes stay a prefix of the output. Encrypted, damaged or structurally malformed PDFs are refused before
-//! the target is created.
+//! original bytes stay a prefix of the output. Owner-password-only PDFs (empty user password) are updated and keep
+//! their encryption; encrypted PDFs that need a user password are refused. A PDF whose cross-reference table cannot be
+//! read is repaired into a rewritten copy only after the rewritten file reloads with the same page count.
 
 use super::Book;
 use anyhow::{Context, Result, anyhow, bail};
@@ -41,8 +42,16 @@ pub(super) fn write(source: &Path, target: &Path, book: &Book) -> Result<()> {
         bail!("malformed PDF {}: missing %PDF- header", source.display());
     }
     validate_eof(&bytes, source)?;
-    let document = Document::load_mem(&bytes)
+    let mut document = Document::load_mem(&bytes)
         .map_err(|error| anyhow!("malformed PDF {}: {error}", source.display()))?;
+    let decrypted = if document.is_encrypted() || document.trailer.has(b"Encrypt") {
+        document.decrypt("").map_err(|error| {
+            anyhow!("refusing encrypted PDF {}: {error}", source.display())
+        })?;
+        true
+    } else {
+        false
+    };
     validate_document(&document, source)?;
 
     let root_id = document_root(&document)?;
@@ -60,13 +69,28 @@ pub(super) fn write(source: &Path, target: &Path, book: &Book) -> Result<()> {
     let packet = xmp_packet(book, existing_xmp.as_deref())?;
     let info = build_info_dictionary(&document, info_location, book)?;
 
-    // An incremental update relies on the original cross-reference data. A reconstructed table means the source is
-    // already damaged; publishing modified bytes as a successful export would hide that damage.
+    // An incremental update relies on the original cross-reference data. A reconstructed table cannot be appended to;
+    // rewrite the parsed document and verify the result before publishing it. A decrypted PDF stays on the incremental
+    // path so lopdf can re-encrypt the appended objects with the original security handler.
     if document.xref_recovery.is_some() || document.xref_start == 0 {
-        bail!(
-            "refusing PDF {} with a damaged cross-reference table",
-            source.display()
-        );
+        if decrypted {
+            bail!(
+                "refusing damaged encrypted PDF {} with a damaged cross-reference table",
+                source.display()
+            );
+        }
+        let expected_pages = document.get_pages().len();
+        apply_full(
+            &mut document,
+            root_id,
+            info_location,
+            info,
+            metadata,
+            packet,
+        )?;
+        save_full(&mut document, target)?;
+        validate_rewritten(target, expected_pages, source)?;
+        return Ok(());
     }
     let mut incremental = IncrementalDocument::create_from(bytes, document);
     apply_incremental(
@@ -103,11 +127,7 @@ fn validate_eof(bytes: &[u8], source: &Path) -> Result<()> {
 }
 
 fn validate_document(document: &Document, source: &Path) -> Result<()> {
-    if document.trailer.has(b"Encrypt")
-        || document.is_encrypted()
-        || document.was_encrypted()
-        || document.encryption_state.is_some()
-    {
+    if document.trailer.has(b"Encrypt") || document.is_encrypted() {
         bail!("refusing encrypted PDF {}", source.display());
     }
     let root = document_root(document)?;
@@ -164,7 +184,9 @@ fn validate_contents(
         bail!("malformed PDF {}: cyclic page contents", source.display());
     }
     match contents {
-        Object::Null | Object::Stream(_) => Ok(()),
+        // Some older producers put a resource-like dictionary among a page's content streams (book 40778).
+        // It paints nothing; keep the page bytes untouched instead of refusing the whole book.
+        Object::Null | Object::Stream(_) | Object::Dictionary(_) => Ok(()),
         Object::Reference(id) => {
             let target = document.get_object(*id).map_err(|_| {
                 anyhow!(
@@ -178,7 +200,11 @@ fn validate_contents(
         Object::Array(items) => {
             for item in items {
                 match item {
-                    Object::Reference(_) | Object::Stream(_) | Object::Array(_) | Object::Null => {
+                    Object::Reference(_)
+                    | Object::Stream(_)
+                    | Object::Array(_)
+                    | Object::Null
+                    | Object::Dictionary(_) => {
                         validate_contents(document, item, depth + 1, source)?;
                     }
                     _ => bail!(
@@ -379,6 +405,98 @@ fn apply_incremental(
 
 fn lopdf_error(error: lopdf::Error) -> anyhow::Error {
     anyhow!("cannot update PDF objects: {error}")
+}
+
+fn apply_full(
+    document: &mut Document,
+    root_id: ObjectId,
+    info_location: InfoLocation,
+    info: Dictionary,
+    metadata_location: MetadataLocation,
+    packet: Vec<u8>,
+) -> Result<()> {
+    match info_location {
+        InfoLocation::Missing => {
+            let id = document
+                .try_add_object(Object::Dictionary(info))
+                .map_err(lopdf_error)?;
+            document.trailer.set("Info", Object::Reference(id));
+        }
+        InfoLocation::Direct => {
+            document.trailer.set("Info", Object::Dictionary(info));
+        }
+        InfoLocation::Reference(id) => {
+            *document
+                .get_dictionary_mut(id)
+                .map_err(|error| anyhow!("malformed PDF: invalid Info dictionary: {error}"))? =
+                info;
+        }
+    }
+    match metadata_location {
+        MetadataLocation::Reference(id) => {
+            let stream = document
+                .get_object_mut(id)
+                .map_err(|error| anyhow!("malformed PDF: invalid Metadata reference: {error}"))?
+                .as_stream_mut()
+                .map_err(|_| anyhow!("malformed PDF: Metadata is not a stream"))?;
+            set_metadata_stream(stream, packet);
+        }
+        MetadataLocation::Missing => {
+            let stream_id = document
+                .try_add_object(Object::Stream(metadata_stream(packet)))
+                .map_err(lopdf_error)?;
+            document
+                .get_dictionary_mut(root_id)
+                .context("malformed PDF: catalog is not a dictionary")?
+                .set("Metadata", Object::Reference(stream_id));
+        }
+    }
+    // One fresh cross-reference section replaces the damaged one.
+    document.trailer.remove(b"Prev");
+    document.trailer.remove(b"XRefStm");
+    Ok(())
+}
+
+fn save_full(document: &mut Document, target: &Path) -> Result<()> {
+    let mut writer = BufWriter::new(
+        std::fs::File::create(target)
+            .with_context(|| format!("cannot create {}", target.display()))?,
+    );
+    let result = (|| -> Result<()> {
+        document
+            .save_to(&mut writer)
+            .map_err(|error| anyhow!("cannot write {}: {error}", target.display()))?;
+        writer
+            .flush()
+            .map_err(|error| anyhow!("cannot write {}: {error}", target.display()))
+    })();
+    finish_target(result, target)
+}
+
+fn validate_rewritten(target: &Path, expected_pages: usize, source: &Path) -> Result<()> {
+    let result = (|| -> Result<()> {
+        let bytes = std::fs::read(target)
+            .with_context(|| format!("cannot read repaired PDF {}", target.display()))?;
+        validate_eof(&bytes, target)?;
+        let document = Document::load_mem(&bytes)
+            .map_err(|error| anyhow!("repaired PDF {} is unreadable: {error}", target.display()))?;
+        if document.xref_recovery.is_some() || document.xref_start == 0 {
+            bail!("repaired PDF {} still has a damaged cross-reference table", target.display());
+        }
+        if document.get_pages().len() != expected_pages {
+            bail!(
+                "repaired PDF {} changed page count ({} instead of {expected_pages})",
+                target.display(),
+                document.get_pages().len()
+            );
+        }
+        validate_document(&document, target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(target);
+    }
+    result
+        .map_err(|error| error.context(format!("cannot repair damaged PDF {}", source.display())))
 }
 
 fn save_incremental(document: &mut IncrementalDocument, target: &Path) -> Result<()> {

@@ -236,6 +236,17 @@ pub(crate) enum Outcome {
     Failed,
 }
 
+/// Return free heap pages to the OS after a large export. Linux/glibc only; no-op elsewhere.
+pub(crate) fn release_unused_heap() {
+    #[cfg(target_env = "gnu")]
+    {
+        // SAFETY: `malloc_trim` takes no pointers and is safe to call at any time from any thread.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+}
+
 fn is_busy(error: &anyhow::Error) -> bool {
     error
         .chain()
@@ -288,7 +299,11 @@ pub(crate) async fn prepare(
     let result = tokio::task::spawn_blocking(move || -> Result<_> {
         let tmp = TempDir::new()?;
         let path = tmp.path().join(format!("book.{}", input.format));
-        input.render(&path)?;
+        let rendered = input.render(&path);
+        // lopdf holds a parsed document and then drops it; glibc keeps the freed pages in its arenas, so a single
+        // 189 MB PDF can leave the server RSS hundreds of MB above its earlier level until the next restart.
+        release_unused_heap();
+        rendered?;
         Ok((permit, tmp, path))
     })
     .await;

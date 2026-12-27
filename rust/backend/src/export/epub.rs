@@ -2119,7 +2119,6 @@ fn validate_package(
     let manifest = package.child("manifest").context("OPF has no manifest")?;
     let spine = package.child("spine").context("OPF has no spine")?;
     let mut items = HashMap::new();
-    let mut referenced = HashSet::new();
     for node in &manifest.children {
         let Node::Element(item) = node else {
             continue;
@@ -2133,9 +2132,6 @@ fn validate_package(
         if !valid_member_name(&path) || items.insert(id.to_owned(), path.clone()).is_some() {
             bail!("invalid or duplicate EPUB manifest item {id}");
         }
-        if !referenced.insert(path) {
-            bail!("duplicate EPUB manifest resource {href}");
-        }
     }
     let mut page_count = 0usize;
     for node in &spine.children {
@@ -2148,9 +2144,11 @@ fn validate_package(
         let idref = itemref
             .attr("idref")
             .context("spine itemref has no idref")?;
-        let path = items
-            .get(idref)
-            .with_context(|| format!("spine references missing manifest item {idref}"))?;
+        // A stale itemref is ignored by readers (book 1405); ignore it here too as long as the spine has readable
+        // pages left. Existing manifest resources are still required to be present in the archive.
+        let Some(path) = items.get(idref) else {
+            continue;
+        };
         if !archive_names.contains(path) {
             bail!("spine resource {path} is missing from the EPUB");
         }

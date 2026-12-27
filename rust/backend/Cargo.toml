@@ -44,6 +44,7 @@ regex = "1.13.2"
 roxmltree = "0.21.3"
 lopdf = { version = "0.48.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+libc = "0.2.191"
 ab_glyph = "0.2.33"
 ammonia = "=4.2.7"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
