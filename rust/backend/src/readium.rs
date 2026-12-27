@@ -31,6 +31,8 @@ const CONTAINER_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:container";
 const EPUB_PROFILE: &str = "https://readium.org/webpub-manifest/profiles/epub";
 const MANIFEST_CONTEXT: &str = "https://readium.org/webpub-manifest/context.jsonld";
 const POSITION_CHARS: i64 = 1024;
+/// Part of the member ETag: bump when sanitising changes, or browsers revalidate and keep the old body.
+const SANITIZER_VERSION: u32 = 2;
 const MAX_RESOURCE_BYTES: u64 = 64 * 1024 * 1024;
 // A hostile EPUB is a small ZIP that expands into huge or deeply nested XML; cap parsing before it can exhaust memory
 // or the blocking thread's stack.
@@ -137,7 +139,7 @@ async fn serve(state: Arc<AppState>, book_id: String, kind: Kind, headers: Heade
         return plain::internal_error();
     };
     let size = meta.len();
-    let etag = format!("\"{mtime}-{size}\"");
+    let etag = format!("\"{mtime}-{size}-{SANITIZER_VERSION}\"");
     let not_modified = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
@@ -687,7 +689,6 @@ fn media_type(member: &str) -> &'static str {
         ".jpeg" | ".jpg" => "image/jpeg",
         ".png" => "image/png",
         ".gif" => "image/gif",
-        ".js" => "text/javascript",
         ".xml" => "application/xml",
         ".smil" => "application/smil+xml",
         ".mp3" => "audio/mpeg",
@@ -1095,9 +1096,52 @@ fn read_resource(epub: &FsPath, member: &str) -> Result<(Vec<u8>, &'static str),
         return Err(());
     }
     let data = read_member(&mut archive, member).ok_or(())?;
-    let media_type = media_type(member);
+    let media_type = rendered_type(&mut archive, member).ok_or(())?;
     let data = sanitize_markup(&data, media_type).ok_or(())?;
     Ok((data, media_type))
+}
+
+/// The type a member is sanitised and served as. The reader parses a frame by the type the OPF manifest declares, not
+/// by the file extension, so a declared markup type wins (`ch1.xml` declared XHTML is XHTML). `None` when the manifest
+/// declares the same member as two different markup types. No JavaScript type is ever returned.
+fn rendered_type(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    member: &str,
+) -> Option<&'static str> {
+    let mut declared = None;
+    if let Some((opf_path, opf)) = parse_opf(archive)
+        && let Some(manifest) = opf.child(opf.root, OPF_NS, "manifest")
+    {
+        let base_dir = dirname(&opf_path);
+        for item in opf.children(manifest, OPF_NS, "item") {
+            let Some(item_href) = opf.attr(item, "href") else {
+                continue;
+            };
+            if resolve(&base_dir, item_href) != member {
+                continue;
+            }
+            // The reader drops all whitespace (JavaScript's `\s`, which includes U+FEFF), case and parameters when it
+            // matches a media type.
+            let value: String = opf
+                .attr(item, "media-type")
+                .unwrap_or("")
+                .chars()
+                .filter(|&c| !c.is_whitespace() && c != '\u{feff}')
+                .collect();
+            let essence = value.split(';').next().unwrap_or("");
+            let Some(markup) = ["application/xhtml+xml", "text/html", "image/svg+xml"]
+                .into_iter()
+                .find(|markup| essence.eq_ignore_ascii_case(markup))
+            else {
+                continue;
+            };
+            if declared.is_some_and(|previous| previous != markup) {
+                return None;
+            }
+            declared = Some(markup);
+        }
+    }
+    Some(declared.unwrap_or_else(|| media_type(member)))
 }
 
 /// Return unchanged bytes for a clean member; a member with active content (script elements in any namespace,
@@ -1218,9 +1262,11 @@ fn xml_attrs_active(start: &quick_xml::events::BytesStart) -> Option<bool> {
         if dangerous_attribute_name(local) {
             return Some(true);
         }
+        // A value the XML parser cannot decode (an HTML named entity the browser does know) counts as dangerous.
         if is_url_attribute(local)
-            && let Ok(value) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            && dangerous_url(&value)
+            && attr
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map_or(true, |value| dangerous_url(&value))
         {
             return Some(true);
         }
@@ -1341,8 +1387,9 @@ fn clean_xml_start<'a>(
             continue;
         }
         if is_url_attribute(local)
-            && let Ok(value) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            && dangerous_url(&value)
+            && attr
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map_or(true, |value| dangerous_url(&value))
         {
             continue;
         }
@@ -1353,7 +1400,9 @@ fn clean_xml_start<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{dirname, href, normpath, parse_xml, quote, resolve, sanitize_markup, unquote};
+    use super::{
+        dirname, href, normpath, parse_xml, quote, read_resource, resolve, sanitize_markup, unquote,
+    };
 
     #[test]
     fn xml_preserves_namespaces_text_and_unexpanded_entities() {
@@ -1392,6 +1441,64 @@ mod tests {
     fn sanitized(input: &str, media_type: &str) -> String {
         let bytes = sanitize_markup(input.as_bytes(), media_type).expect("well-formed input");
         String::from_utf8(bytes).expect("utf-8 output")
+    }
+
+    const SCRIPTED: &str = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><script src="x.js"></script></head><body><a href="javascript&colon;alert(1)">t</a></body></html>"#;
+
+    /// A book whose manifest is `items`, with a scripted chapter under each of `members`.
+    fn book(items: &str, members: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let container = r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>"#;
+        let opf = format!(
+            r#"<package xmlns="http://www.idpf.org/2007/opf"><manifest>{items}</manifest></package>"#
+        );
+        let mut files = vec![
+            ("META-INF/container.xml", container),
+            ("OPS/content.opf", opf.as_str()),
+            ("OPS/x.js", "alert(document.cookie)"),
+        ];
+        files.extend(members.iter().map(|member| (*member, SCRIPTED)));
+        for (name, body) in files {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn declared_markup_is_sanitised_whatever_the_file_is_called() {
+        let (_dir, epub) = book(
+            r#"<item id="a" href="ch1.xml" media-type="application/xhtml+xml"/>
+               <item id="b" href="ch%202" media-type="Application/XHTML+XML; charset=utf-8"/>
+               <item id="c" href="ch3.htm" media-type="application/xhtml+xml"/>
+               <item id="d" href="ch4" media-type="application/ xhtml +﻿xml"/>"#,
+            &["OPS/ch1.xml", "OPS/ch 2", "OPS/ch3.htm", "OPS/ch4"],
+        );
+        for member in ["OPS/ch1.xml", "OPS/ch 2", "OPS/ch3.htm", "OPS/ch4"] {
+            let (body, served) = read_resource(&epub, member).expect(member);
+            let body = String::from_utf8(body).unwrap();
+            assert_eq!(served, "application/xhtml+xml", "{member}");
+            assert!(!body.contains("<script"), "{member}: {body}");
+            assert!(!body.contains("javascript"), "{member}: {body}");
+        }
+    }
+
+    #[test]
+    fn contradictory_declarations_are_refused_and_scripts_get_no_script_type() {
+        let (_dir, epub) = book(
+            r#"<item id="a" href="ch1.xml" media-type="application/xhtml+xml"/>
+               <item id="b" href="ch1.xml" media-type="text/html"/>
+               <item id="c" href="x.js" media-type="text/javascript"/>"#,
+            &["OPS/ch1.xml"],
+        );
+        assert!(read_resource(&epub, "OPS/ch1.xml").is_err());
+        let (_, served) = read_resource(&epub, "OPS/x.js").unwrap();
+        assert_eq!(served, "application/octet-stream");
     }
 
     #[test]

@@ -45,18 +45,17 @@ docker compose logs -f
 Forge (https://github.com/0xtlt/forge; docs: README, `docs/{cli,docker,ci,architecture,benchmarks}.md`; MIT/Apache-2.0) is
 a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and a shared content-addressed store.
 - **Image build (since 2026-12-21):** `Dockerfile` builder is `rust:1.100.1-trixie` + `rustup toolchain install 1.101.0` (the forge binary needs glibc 2.38;
-  bookworm has 2.36), installs the pinned release with upstream `install.sh` (`ARG FORGE_VERSION=v0.2.3`; the script
+  bookworm has 2.36), installs the pinned release with upstream `install.sh` (`ARG FORGE_VERSION=v0.2.4`; the script
   checks the archive SHA-256, `forge setup` verifies the backend's OpenSSH signature), and runs
   `forge +1.101.0 build --release --locked`. `.cargo/config.toml` sets `-C target-cpu=native` for
   `x86_64-unknown-linux-gnu` (this host builds only for itself; artifacts use this CPU's AVX-512/VAES/SHA-NI/etc.
   and get SIGILL on older CPUs); both cargo and Forge read it, and the Dockerfile copies it into the builder;
   `[env]` also sets target-named
   `CFLAGS_x86_64_unknown_linux_gnu`/`CXXFLAGS_x86_64_unknown_linux_gnu = -march=native` for cc-rs C/C++ deps
-  (bundled SQLite, zstd). Prebuilt plugins in `FORGE_VERSION=v0.2.3` exist only for stable **1.100.1**, **1.99.1** and
-  **nightly-2026-11-13**, and a plugin matches an exact rustc build. Rust **1.101.0** has no plugin yet, so
-  `forge +1.101.0` selects it explicitly and falls back to LLVM crate by crate (`forge: warning:` lines); without
-  `+1.101.0`, Forge would use its recorded 1.100.1 plugin. Bump `rust-toolchain.toml` and `FORGE_VERSION` together
-  (and drop `+1.101.0`) once Forge ships a 1.101.0 plugin. A toolchain without a plugin silently builds with LLVM;
+  (bundled SQLite, zstd). `FORGE_VERSION=v0.2.4` ships prebuilt plugins for stable **1.101.0** (default), **1.100.1**, **1.99.1** and
+  **nightly-2026-11-13**, and a plugin matches an exact rustc build. Bump `rust-toolchain.toml` and `FORGE_VERSION`
+  together. Forge refuses a plugin under a group-writable directory (`scripts/fast-rust.sh setup` sets `go-w`).
+  A toolchain without a plugin silently builds with LLVM;
   `--no-llvm-fallback`/`FORGE_NO_LLVM_FALLBACK=1` makes that an error; `forge doctor` reports the toolchain/plugin
   match. `forge --version` prints forge's version then Cargo's. Rollback image: `calibre-web:pre-forge-20261221`
   (or revert the `FROM` line and `forge build` step).
@@ -71,8 +70,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   metadata hash, so each overwrites the other's units): separate `CARGO_TARGET_DIR`, or separate jobs. Host dev loop:
   `scripts/fast-rust.sh check|test ...` runs forge in a trixie container (host glibc 2.36), state under
   `~/.cache/pustaka-forge`; `setup` once, `doctor`/`shell`/any forge arg pass through. It passes `+<channel>` from
-  `rust-toolchain.toml` (1.101.0; LLVM fallback until Forge ships a matching plugin), so dev builds use the pinned
-  toolchain. `scripts/fast-rust.sh test` adds `--fast` by default (one process per test, parallel); pass `--no-fast`
+  `rust-toolchain.toml`, so dev builds use the pinned toolchain. `scripts/fast-rust.sh test` adds `--fast` by default (one process per test, parallel); pass `--no-fast`
   or set `FAST_RUST_NO_FAST=1` for Forge's plain harness. Local `cargo fmt --check`,
   `cargo clippy --release --all-targets`, `cargo test --release` remain plain cargo.
 - **LLVM fallback:** build scripts always stay on LLVM; proc-macros/host libs are compiled by Forge by default on Linux
@@ -471,14 +469,17 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   `EpubNavigator` from npm (`@readium/navigator@2.19.0`, `@readium/shared@2.11.0` in `frontend/package.json`), bundled
   by Astro with the page (no committed `readium.js`). The navigator cannot read zips, so `rust/backend/src/readium.rs`
   builds manifest + positions (~1,024 chars each) and serves `/show/readium/<id>/{manifest.json,positions.json,<member>}`
-  with `private, no-store`; same viewer permissions. `frontend/astro.config.ts` Vite plugin removes `'unsafe-inline'`
-  from Readium's blob-iframe `script-src` (injected scripts load from `blob:` URLs); the build fails if the upstream
+  with `private, no-store`; same viewer permissions. `frontend/astro.config.ts` Vite plugin reduces Readium's blob-iframe
+  `script-src` to `blob:` only (injected scripts load from `blob:` URLs); the build fails if the upstream
   pattern disappears. Bump `@readium/*` versions and rebuild; do not commit a static bundle.
 - `EpubPreferences` (theme, font size 70-300% via Readium CSS `zoom`, font family, columns, **text alignment**
   default/left/justify) in `localStorage` (`calibre.reader.*`); position per book under
   `calibre.reader.locator.<id>`. `/ajax/bookmark` stores a Readium locator JSON; old CFI bookmarks ignored.
 - CSP allows `blob:` frames (`frame-src`) and `blob:` scripts (`script-src-elem`, repeats `default-src` sources):
   blob-iframe chapters + blob-URL scripts.
+- **Sanitiser type = the OPF manifest's declared type** (`readium::rendered_type`), not the extension: the navigator
+  renders by the declared type, so `ch1.xml` declared XHTML is stored XSS if sanitised by name. Two different markup
+  declarations -> 404; no member is ever served with a JavaScript type. Sanitiser change -> bump `SANITIZER_VERSION`.
 - **Chapter sanitising**: toolkit sandbox `allow-same-origin allow-scripts` lets chapter scripts reach `window.parent`
   (logged-in page/CSRF token). `readium.strip_active_content()` removes `<script>`, `on*`, `srcdoc`, `javascript:`
   from XHTML/HTML/SVG members before `/show/readium/<id>/<path>`; all markup parsed (not regex: misses
