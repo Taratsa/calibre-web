@@ -19,6 +19,23 @@ export function bookDecade(book: Pick<BookSummary, 'pubdate' | 'timestamp'>): De
   return year === undefined ? 'none' : Math.floor(year / 10) * 10;
 }
 
+/** `?tahun=` as a year, or undefined when it is absent or outside the years we show. */
+export function parseYearParam(value: string | null | undefined): number | undefined {
+  if (!value || !/^\d{4}$/.test(value)) return undefined;
+  const year = Number(value);
+  return year >= FIRST_DECADE && year <= LAST_DECADE + 9 ? year : undefined;
+}
+
+/** The books of one publication year, in their order. */
+export function booksOfYear<T extends Pick<BookSummary, 'pubdate' | 'timestamp'>>(books: T[], year: number): T[] {
+  return books.filter((book) => bookYear(book) === year);
+}
+
+/** `<base>?tahun=<year>&page=<n>`. */
+export function yearHref(base: string, year: number, page = 1): string {
+  return `${base}?tahun=${year}${page > 1 ? `&page=${page}` : ''}`;
+}
+
 /** `[year, books]` for every year from the first to the last dated book, oldest first; empty years count 0. */
 export function yearTimeline(books: Pick<BookSummary, 'pubdate' | 'timestamp'>[]): [number, number][] {
   const byYear = new Map<number, number>();

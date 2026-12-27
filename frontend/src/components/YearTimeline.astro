@@ -1,4 +1,5 @@
 ---
+import { yearHref } from '~/utils/decades';
 import type { DecadeBucket } from '~/utils/decades';
 
 export interface Props {
@@ -6,53 +7,119 @@ export interface Props {
   years: [number, number][];
   /** Books without a trusted publication year, which the timeline leaves out. */
   undated: number;
+  /** The page without a filter; every year links to it with `?tahun=`. */
+  base: string;
+  /** The year filter in force. */
+  year?: number;
   /** The decade filter in force; its years are highlighted. */
-  current?: DecadeBucket;
+  decade?: DecadeBucket;
 }
 
-const { years, undated, current } = Astro.props;
+const { years, undated, base, year: selected, decade } = Astro.props;
 const numberFormat = new Intl.NumberFormat('id-ID');
 const dated = years.filter(([, count]) => count > 0);
 const peak = dated.reduce((best, row) => (row[1] > best[1] ? row : best), dated[0]);
-const inCurrent = (year: number) => typeof current !== 'number' || (year >= current && year < current + 10);
+// Up to this many years each column has room for its count and year; a longer span shows decade marks and a tooltip.
+const dense = years.length > 24;
+const dimmed = (year: number) =>
+  selected !== undefined ? year !== selected : typeof decade === 'number' && (year < decade || year >= decade + 10);
 ---
 
 {dated.length > 1 && (
-  <section class="year-timeline" aria-labelledby="year-timeline-title">
-    <h2 id="year-timeline-title">Linimasa tahun terbit</h2>
-    <p class="year-timeline__note">
-      Terbanyak {peak[0]} ({numberFormat.format(peak[1])} buku).
-      {undated > 0 && ` ${numberFormat.format(undated)} buku tanpa tahun terbit pasti tidak ditampilkan.`}
-    </p>
-    <div class="year-timeline__bars" aria-hidden="true">
-      {years.map(([year, count]) => (
-        <span class:list={['year-timeline__year', { 'is-dim': !inCurrent(year) }]} title={`${year}: ${numberFormat.format(count)} buku`}>
-          {count > 0 && <span style={`height:${(count / peak[1]) * 100}%`} />}
-        </span>
-      ))}
+  <section class:list={['timeline', { 'is-dense': dense }]} aria-labelledby="timeline-title">
+    <div class="timeline__head">
+      <h2 id="timeline-title">Linimasa tahun terbit</h2>
+      <p>Pilih tahun untuk melihat bukunya. Terbanyak {peak[0]} ({numberFormat.format(peak[1])} buku).</p>
     </div>
-    <p class="year-timeline__axis" aria-hidden="true"><span>{years[0][0]}</span><span>{years[years.length - 1][0]}</span></p>
-    <details>
-      <summary>Angka per tahun</summary>
-      <ul>
-        {dated.map(([year, count]) => <li><span>{year}</span> <span>{numberFormat.format(count)} buku</span></li>)}
-      </ul>
-    </details>
+    <ol class="timeline__years">
+      {years.map(([year, count], index) => {
+        const label = `${year}: ${numberFormat.format(count)} buku`;
+        const column = (
+          <Fragment>
+            <span class="timeline__plot">
+              {!dense && count > 0 && <span class="timeline__count">{numberFormat.format(count)}</span>}
+              {count > 0 && <span class="timeline__bar" style={`height:${(count / peak[1]) * 100}%`} />}
+            </span>
+            <span class:list={['timeline__label', { 'is-odd-decade': year % 20 !== 0 }]}>{!dense || year % 10 === 0 ? year : ''}</span>
+          </Fragment>
+        );
+        return (
+          <li class:list={{ 'is-dim': dimmed(year), 'at-start': index < years.length * 0.15, 'at-end': index > years.length * 0.85 }}>
+            {count > 0 ? (
+              <a
+                href={year === selected ? base : yearHref(base, year)}
+                aria-current={year === selected ? 'true' : undefined}
+                aria-label={label}
+                data-tip={dense ? label : undefined}
+              >
+                {column}
+              </a>
+            ) : (
+              <span>{column}</span>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+    {undated > 0 && <p class="timeline__note">{numberFormat.format(undated)} buku tanpa tahun terbit pasti tidak ditampilkan.</p>}
+    {dense && (
+      <details>
+        <summary>Daftar semua tahun</summary>
+        <ul>
+          {dated.map(([year, count]) => (
+            <li>
+              <a href={yearHref(base, year)} aria-current={year === selected ? 'true' : undefined}>
+                <span>{year}</span> <span>{numberFormat.format(count)} buku</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </details>
+    )}
   </section>
 )}
 
 <style>
-  .year-timeline { margin: 0 0 1.25rem; padding: 0.9rem; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-2); }
-  .year-timeline h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
-  .year-timeline__note { margin: 0.25rem 0 0.75rem; color: var(--muted); font-size: 0.8rem; }
-  .year-timeline__bars { display: flex; align-items: stretch; gap: 1px; height: 6rem; border-bottom: 1px solid var(--border); }
-  .year-timeline__year { display: flex; flex: 1 1 0; min-width: 0; max-width: 1.5rem; flex-direction: column; justify-content: flex-end; }
-  .year-timeline__year:hover { background: var(--surface-3); }
-  .year-timeline__year span { display: block; min-height: 2px; background: var(--fg); opacity: 0.65; }
-  .year-timeline__year.is-dim span { opacity: 0.2; }
-  .year-timeline__axis { display: flex; justify-content: space-between; margin: 0.25rem 0 0.5rem; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-  .year-timeline summary { min-height: 24px; cursor: pointer; font-size: 0.8rem; color: var(--muted-strong); }
-  .year-timeline summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .year-timeline ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 0.25rem 1rem; max-height: 14rem; margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
-  .year-timeline li { display: flex; justify-content: space-between; gap: 0.5rem; }
+  .timeline { margin: 0 0 1.25rem; padding: 0.9rem; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-2); }
+  .timeline__head h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+  .timeline__head p, .timeline__note { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.8rem; }
+
+  .timeline__years { display: flex; gap: 2px; margin: 0.75rem 0 0; padding: 0; list-style: none; }
+  .timeline__years li { position: relative; flex: 1 1 0; min-width: 0; }
+  .timeline__years a, .timeline__years li > span { display: flex; min-width: 0; flex-direction: column; color: var(--muted-strong); text-decoration: none; border-radius: 4px 4px 0 0; }
+  .timeline__years a:hover, .timeline__years a[aria-current] { background: var(--surface-3); color: var(--fg); }
+  .timeline__years a:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .timeline__plot { display: flex; height: 8rem; flex-direction: column; justify-content: flex-end; align-items: center; border-bottom: 1px solid var(--border); }
+  .timeline__count { flex: 0 0 auto; padding-bottom: 2px; font-size: 0.75rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  /* The bar takes its share of what the count leaves free, so the tallest one never pushes its number out. */
+  .timeline__bar { flex: 0 1 auto; width: min(70%, 3rem); min-height: 3px; border-radius: 2px 2px 0 0; background: var(--fg); opacity: 0.6; }
+  a:hover .timeline__bar, a[aria-current] .timeline__bar { opacity: 1; }
+  .timeline__years li.is-dim .timeline__bar { opacity: 0.2; }
+  .timeline__years li.is-dim a:hover .timeline__bar { opacity: 1; }
+  .timeline__label { height: 1.4rem; padding-top: 0.2rem; text-align: center; font-size: 0.75rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  a[aria-current] .timeline__label { font-weight: 700; }
+
+  .is-dense .timeline__years { gap: 1px; }
+  .is-dense .timeline__bar { width: 100%; border-radius: 1px 1px 0 0; }
+  /* A decade mark starts at its year's column and may run over its neighbours, which carry no text. */
+  .is-dense .timeline__label { overflow: visible; text-align: left; white-space: nowrap; }
+  .is-dense .timeline__years li.at-end .timeline__label { display: flex; justify-content: flex-end; }
+  .is-dense a[data-tip]:hover::after, .is-dense a[data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 0.25rem 0.5rem; border-radius: 4px; background: var(--fg); color: var(--inverse-fg); font-size: 0.75rem; white-space: nowrap; pointer-events: none; z-index: 2; }
+  .is-dense li.at-start a[data-tip]::after { left: 0; transform: none; }
+  .is-dense li.at-end a[data-tip]::after { left: auto; right: 0; transform: none; }
+
+  .timeline details { margin-top: 0.5rem; font-size: 0.8rem; }
+  .timeline summary { min-height: 24px; cursor: pointer; color: var(--muted-strong); }
+  .timeline summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .timeline details ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 0 1rem; max-height: 14rem; margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; font-variant-numeric: tabular-nums; }
+  .timeline details a { display: flex; justify-content: space-between; gap: 0.5rem; min-height: 28px; align-items: center; color: var(--muted-strong); }
+  .timeline details a[aria-current] { color: var(--fg); font-weight: 700; }
+
+  /* On a phone a short span keeps readable columns and scrolls sideways instead of squeezing its years together. */
+  @media (max-width: 600px) {
+    .timeline:not(.is-dense) .timeline__years { overflow-x: auto; }
+    .timeline:not(.is-dense) .timeline__years li { flex: 1 0 2.75rem; }
+    .is-dense .timeline__label { font-size: 0.65rem; }
+    .is-dense .timeline__label.is-odd-decade { visibility: hidden; }
+  }
 </style>
