@@ -727,6 +727,9 @@ fn replace_cover(
     }
     let target = folder.join("cover.jpg");
     let converted = folder.join(format!(".cover-new-{}.jpg", crate::random::hex(6)));
+    if crate::rasters::oversized(bytes) {
+        return Err("The image is larger than 40 megapixels".to_owned());
+    }
     if crate::rasters::from_bytes(bytes)
         .and_then(|rgb| crate::rasters::jpeg(&rgb, &converted))
         .is_err()

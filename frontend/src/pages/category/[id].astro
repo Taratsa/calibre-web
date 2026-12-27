@@ -41,7 +41,7 @@ const { items, page: p, totalPages, total } = paginate(shown, filtered ? parsePa
     </p>
 
     <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={hrefFor} position="top" />
-    {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} />}
+    {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} primary />}
 
     <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} hrefFor={hrefFor} />
   </DecadeLayout>

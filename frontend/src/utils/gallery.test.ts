@@ -1,3 +1,4 @@
+import { photoSizes, photoSrcset } from './gallery';
 import { describe, expect, test } from 'bun:test';
 import {
   galleryHref,
@@ -12,6 +13,7 @@ import {
   photoDescription,
 } from './gallery';
 import { galleryChunkCount, galleryChunkPath, renderGallerySitemap } from './gallery-sitemap';
+import { SitemapPageCache } from './gallery-sitemap-cache';
 
 const pdf = { id: 3, book: 9, title: 'Majalah Tempo', page: 12, width: 900, height: 600, score: 0.93 };
 
@@ -139,6 +141,17 @@ describe('the sitemap listing', () => {
     expect(xml).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
   });
 
+  test('caches full pages longer than the page that is still filling', () => {
+    const cache = new SitemapPageCache(2, 3600_000, 60_000);
+    cache.set(0, '<full/>', true, 0);
+    cache.set(1, '<partial/>', false, 0);
+    expect(cache.get(0, 120_000)?.xml).toBe('<full/>');
+    expect(cache.get(1, 120_000)).toBeUndefined();
+    cache.set(2, '<third/>', true, 120_000);
+    cache.set(3, '<fourth/>', true, 120_000);
+    expect(cache.get(0, 180_000)).toBeUndefined();
+  });
+
   test('needs one file per page of photos, and none when nothing qualifies', () => {
     expect(galleryChunkCount(0, 10000)).toBe(0);
     expect(galleryChunkCount(1, 10000)).toBe(1);
@@ -216,5 +229,16 @@ describe('photoCreators', () => {
     expect(photoCreators([{ id: 3, name: 'Pramoedya &amp; Co' }], null, site)?.[0].name).toBe('Pramoedya & Co');
     expect(photoCreators([{ id: 1, name: 'Anonim' }], { id: 2, name: '[s.n.]' }, site)).toBeNull();
     expect(photoCreators([], null, site)).toBeNull();
+  });
+});
+
+describe('gallery detail variants', () => {
+  test('offers only variants smaller than the original, with their real widths', () => {
+    expect(photoSrcset({ id: 7, width: 1200, height: 1800 })).toBe(
+      '/galeri/7/image?size=sm 320w, /galeri/7/image?size=md 640w, /galeri/7/image 1200w',
+    );
+    expect(photoSrcset({ id: 7, width: 800, height: 400 })).toBe('/galeri/7/image?size=sm 480w, /galeri/7/image 800w');
+    expect(photoSrcset({ id: 7, width: 480, height: 200 })).toBeUndefined();
+    expect(photoSizes({ width: 1200, height: 1800 })).toContain('1200px, 53.3vh');
   });
 });

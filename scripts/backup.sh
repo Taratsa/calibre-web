@@ -25,7 +25,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 LIBRARY="${LIBRARY:-$ROOT/library}"
 DATA="${DATA:-$ROOT/data}"
-CONTAINER="${CONTAINER:-calibre-web-automated}"
+BACKEND_SERVICE="${BACKEND_SERVICE:-calibre-web-backend}"
+# Optional override; normally resolved from the Compose service so a rolling deploy does not leave this pointing at
+# the stable gateway container instead of the Rust backend.
+CONTAINER="${CONTAINER:-}"
 BACKUP_TOOL="${BACKUP_TOOL:-}"
 # data/ belongs to the container's user, not necessarily the one running this script, so the confirmed list and the
 # timestamps are written THROUGH the container (/config/backup == data/backup, where the backend's gate reads them).
@@ -37,8 +40,15 @@ KEPT_ORIGINALS="${KEPT_ORIGINALS:-$DATA/processed_books/pdf_compression}"
 KEPT=(); [ -d "$KEPT_ORIGINALS" ] && KEPT=("$KEPT_ORIGINALS")
 LOG() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
-backend() { docker exec "$CONTAINER" /usr/local/bin/taratsa_backend "$@"; }
-in_container() { docker exec -i "$CONTAINER" sh -c "$1"; }
+backend_container() {
+  if [ -n "$CONTAINER" ]; then echo "$CONTAINER"; return; fi
+  local name
+  name="$(docker ps --filter "label=com.docker.compose.service=$BACKEND_SERVICE" --filter status=running --format '{{.Names}}' | head -n1)"
+  [ -n "$name" ] || { echo "no running $BACKEND_SERVICE container" >&2; return 1; }
+  echo "$name"
+}
+backend() { docker exec "$(backend_container)" /usr/local/bin/taratsa_backend "$@"; }
+in_container() { docker exec -i "$(backend_container)" sh -c "$1"; }
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1" >&2; exit 2; }; }
 

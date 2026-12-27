@@ -369,7 +369,9 @@ fn write_cover(
 ) -> bool {
     let target = folder.join("cover.jpg");
     let written = if let Some(cover) = embedded {
-        if cover.extension == "jpg" || cover.extension == "jpeg" {
+        if crate::rasters::oversized(&cover.bytes) {
+            false
+        } else if cover.extension == "jpg" || cover.extension == "jpeg" {
             std::fs::write(&target, &cover.bytes).is_ok()
         } else {
             crate::rasters::from_bytes(&cover.bytes)
@@ -404,7 +406,17 @@ fn write_cover(
 /// when Poppler fails or produces a uniform page. A uniform result from both is treated as
 /// failure, so a genuinely blank page gets the generic card and `has_cover` stays 0 instead of a white cover.
 fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
-    let dpi = cover_dpi(first_page_long_edge(file));
+    render_pdf_cover(file, folder, target, first_page_long_edge(file))
+}
+
+fn render_pdf_cover(file: &Path, folder: &Path, target: &Path, long_edge: Option<f64>) -> bool {
+    let dpi = cover_dpi(long_edge);
+    // Without a page size no resolution is known to stay within the cap, so Poppler scales to it directly.
+    let max_edge = format!("{COVER_MAX_EDGE:.0}");
+    let size = match long_edge {
+        Some(_) => ["-r", &dpi],
+        None => ["-scale-to", &max_edge],
+    };
     let prefix = folder.join(".cover-first-page");
     let rendered = folder.join(".cover-first-page.jpg");
     let _ = std::fs::remove_file(&rendered);
@@ -418,9 +430,8 @@ fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
             "-jpeg",
             "-jpegopt",
             "quality=88",
-            "-r",
-            &dpi,
         ])
+        .args(size)
         .arg(file)
         .arg(&prefix)
         .status()
@@ -451,7 +462,7 @@ fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
         .status()
         .map(|status| status.success() && target.is_file())
         .unwrap_or(false);
-    if converted && !cover_is_blank(target) {
+    if converted && !cover_is_blank(target) && (long_edge.is_some() || cap_cover(target)) {
         return true;
     }
     let _ = std::fs::remove_file(target);
@@ -466,7 +477,23 @@ const COVER_MAX_EDGE: f64 = 2000.0;
 /// (`None`) gets 72 dpi, which keeps even the largest legal page (14400 pt) to 14400 px instead of 30000.
 fn cover_dpi(long_edge_points: Option<f64>) -> String {
     let dpi = long_edge_points.map_or(72.0, |points| (COVER_MAX_EDGE * 72.0 / points).min(150.0));
-    format!("{dpi:.3}")
+    // Rounded down: rounding up renders 2001 pixels on some page sizes.
+    format!("{:.3}", (dpi * 1000.0).floor() / 1000.0)
+}
+
+/// Downscale a Ghostscript render that was made without knowing the page size.
+fn cap_cover(path: &Path) -> bool {
+    let Ok(rgb) = crate::rasters::open(path) else {
+        return false;
+    };
+    let edge = COVER_MAX_EDGE as u32;
+    if rgb.width().max(rgb.height()) <= edge {
+        return true;
+    }
+    let scaled = image::DynamicImage::ImageRgb8(rgb)
+        .resize(edge, edge, image::imageops::FilterType::Lanczos3)
+        .into_rgb8();
+    crate::rasters::jpeg(&scaled, path).is_ok()
 }
 
 /// Longer side of page 1 in points, from the MediaBox Poppler renders.
@@ -573,6 +600,9 @@ mod tests {
                 "{page:?} rendered {width}x{height}"
             );
         }
+        // The last page is huge: with no readable size both renderers must still stay within the cap.
+        assert!(render_pdf_cover(&file, dir.path(), &target, None));
+        assert_eq!(image::image_dimensions(&target).unwrap(), (2000, 1000));
         std::fs::write(&file, b"not a pdf").unwrap();
         assert_eq!(first_page_long_edge(&file), None);
         assert!(!pdf_cover(&file, dir.path(), &target));

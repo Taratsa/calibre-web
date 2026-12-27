@@ -338,19 +338,13 @@ async fn handle_as(
             .join("thumbnails")
             .join(format!("{stem}.{extension}"));
         if !image_path.is_file() {
-            let source = cover_jpg.clone();
-            let source_for_log = source.clone();
-            let target = image_path.clone();
             let format = if accept_webp { "webp" } else { "jpeg" };
-            let result = tokio::task::spawn_blocking(move || {
-                generate_thumbnail(&source, &target, resolution, format)
+            let made = convert_once(&cover_jpg, &image_path, move |source, target| {
+                crate::thumbnail_job::write_thumbnail(source, target, i64::from(resolution), format)
             })
             .await;
-            if !matches!(result, Ok(Ok(()))) {
-                tracing::warn!(
-                    "thumbnail generation failed for {}",
-                    source_for_log.display()
-                );
+            if !made {
+                tracing::warn!("thumbnail generation failed for {}", cover_jpg.display());
             }
         }
         if image_path.is_file() {
@@ -371,40 +365,32 @@ async fn handle_as(
         if cover_webp.is_file() {
             return send_image(&cover_webp, "cover.webp", route, true, &method, &headers).await;
         }
-        let target = cover_webp.clone();
-        let source = cover_jpg.clone();
-        let result_target = target.clone();
-        let result =
-            tokio::task::spawn_blocking(move || convert_webp_cached(&source, &target)).await;
-        if matches!(result, Ok(Ok(()))) && result_target.is_file() {
-            return send_image(&result_target, "cover.webp", route, true, &method, &headers).await;
+        if convert_once(&cover_jpg, &cover_webp, crate::thumbnail_job::convert_webp).await {
+            return send_image(&cover_webp, "cover.webp", route, true, &method, &headers).await;
         }
     }
     send_image(&cover_jpg, "cover.jpg", route, false, &method, &headers).await
 }
 
-fn generate_thumbnail(
+/// Produce `target` from `source` unless a concurrent request already did; returns whether `target` exists.
+async fn convert_once(
     source: &FsPath,
     target: &FsPath,
-    resolution: u8,
-    format: &str,
-) -> Result<(), String> {
-    let result =
-        crate::thumbnail_job::write_thumbnail(source, target, i64::from(resolution), format);
-    if result.is_ok() && format == "webp" {
-        // write_thumbnail emits the requested format. Keep the cache path parent contract explicit for callers.
-        if !target.is_file() {
-            return Err(format!(
-                "thumbnail writer did not create {}",
-                target.display()
-            ));
-        }
+    work: impl FnOnce(&FsPath, &FsPath) -> Result<(), String> + Send + 'static,
+) -> bool {
+    let flight = crate::rasters::single_flight(target).await;
+    if target.is_file() {
+        return true;
     }
-    result
-}
-
-fn convert_webp_cached(source: &FsPath, target: &FsPath) -> Result<(), String> {
-    crate::thumbnail_job::convert_webp(source, target)
+    let permit = crate::rasters::cover_permit(source).await;
+    let (source, output) = (source.to_owned(), target.to_owned());
+    // The guards travel with the work, so a dropped request cannot start a second conversion beside a running one.
+    let result = tokio::task::spawn_blocking(move || {
+        let _held = (flight, permit);
+        work(&source, &output)
+    })
+    .await;
+    matches!(result, Ok(Ok(()))) && target.is_file()
 }
 
 fn placeholder_response(data: Vec<u8>, fmt: &str, route: CoverRoute, method: &Method) -> Response {
@@ -437,7 +423,7 @@ fn placeholder_response(data: Vec<u8>, fmt: &str, route: CoverRoute, method: &Me
     headers.insert(
         header::VARY,
         HeaderValue::from_static(if matches!(route, CoverRoute::Thumbnail) {
-            "Accept-Encoding, Cookie"
+            "Accept, Accept-Encoding, Cookie"
         } else {
             "Accept, Cookie"
         }),
@@ -725,14 +711,14 @@ async fn send_image(
     } else {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
-    // Flask accesses its session on all paths; /cover_thumb overwrites Vary with Accept-Encoding.
+    // The format is negotiated from Accept; Flask accesses its session on all paths.
     headers.insert(
         header::VARY,
         HeaderValue::from_static(
             if matches!(route, CoverRoute::Thumbnail) || existing_original_webp {
-                "Accept-Encoding, Cookie"
+                "Accept, Accept-Encoding, Cookie"
             } else {
-                "Cookie"
+                "Accept, Cookie"
             },
         ),
     );
@@ -784,9 +770,9 @@ fn response_with_cover_headers(
     headers.insert(
         header::VARY,
         HeaderValue::from_static(if matches!(route, CoverRoute::Thumbnail) || original_webp {
-            "Accept-Encoding, Cookie"
+            "Accept, Accept-Encoding, Cookie"
         } else {
-            "Cookie"
+            "Accept, Cookie"
         }),
     );
     response
@@ -968,6 +954,31 @@ mod tests {
                 "{title}/{publisher}/{height}/{fmt}"
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_misses_convert_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cover.jpg");
+        let target = dir.path().join("thumb.webp");
+        let runs = Arc::new(AtomicUsize::new(0));
+        let calls = (0..8).map(|_| {
+            let (source, target, runs) = (source.clone(), target.clone(), runs.clone());
+            tokio::spawn(async move {
+                super::convert_once(&source, &target, move |_, target| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    std::fs::write(target, b"x").map_err(|e| e.to_string())
+                })
+                .await
+            })
+        });
+        for call in calls.collect::<Vec<_>>() {
+            assert!(call.await.unwrap());
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 
     #[test]

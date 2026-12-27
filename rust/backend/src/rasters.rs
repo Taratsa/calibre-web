@@ -1,8 +1,57 @@
 //! Raster processing shared by book covers and gallery crops.
 use anyhow::{Context, Result, ensure};
 use image::{ImageReader, RgbImage, codecs::jpeg::JpegEncoder};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufWriter, Cursor, Seek, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+
+/// Largest image accepted from an upload or from a newly added book file. Covers already in the library may be larger.
+const NEW_IMAGE_MAX_PIXELS: u64 = 40_000_000;
+const COVER_CONVERSIONS: u32 = 2;
+static COVERS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(COVER_CONVERSIONS as usize)));
+static IN_FLIGHT: Mutex<BTreeMap<PathBuf, Weak<tokio::sync::Mutex<()>>>> =
+    Mutex::new(BTreeMap::new());
+
+/// Hold this while producing `target`, and check for the file again once it is granted: concurrent cache misses then
+/// decode the source once.
+pub(crate) async fn single_flight(target: &Path) -> OwnedMutexGuard<()> {
+    let lock = {
+        let mut map = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        match map.get(target).and_then(Weak::upgrade) {
+            Some(lock) => lock,
+            None => {
+                map.retain(|_, lock| lock.strong_count() > 0);
+                let lock = Arc::default();
+                map.insert(target.to_owned(), Arc::downgrade(&lock));
+                lock
+            }
+        }
+    };
+    lock.lock_owned().await
+}
+
+/// A slot for decoding a cover. An oversized source takes every slot, so only one is in memory at a time.
+pub(crate) async fn cover_permit(source: &Path) -> OwnedSemaphorePermit {
+    let large = image::image_dimensions(source)
+        .is_ok_and(|(w, h)| u64::from(w) * u64::from(h) > NEW_IMAGE_MAX_PIXELS);
+    let slots = if large { COVER_CONVERSIONS } else { 1 };
+    Arc::clone(&COVERS)
+        .acquire_many_owned(slots)
+        .await
+        .expect("the cover semaphore is never closed")
+}
+
+/// Whether a new image's header declares more than [`NEW_IMAGE_MAX_PIXELS`]. Nothing is decoded.
+pub(crate) fn oversized(bytes: &[u8]) -> bool {
+    ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(w, h)| u64::from(w) * u64::from(h) > NEW_IMAGE_MAX_PIXELS)
+}
 
 /// Allow existing oversized scans (including 8667 × 13000) but reject extreme dimensions before decoding.
 fn decode(reader: impl BufRead + Seek) -> Result<RgbImage> {
@@ -55,6 +104,25 @@ pub(crate) fn webp(rgb: &[u8], width: u32, height: u32, quality: f32) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_images_over_the_pixel_budget_are_oversized() {
+        // A PNG header is enough: the check must not need pixel data.
+        let header = |width: u32, height: u32| {
+            let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            bytes.extend(width.to_be_bytes());
+            bytes.extend(height.to_be_bytes());
+            bytes.extend([8, 2, 0, 0, 0]);
+            let mut crc = flate2::Crc::new();
+            crc.update(&bytes[12..]);
+            bytes.extend(crc.sum().to_be_bytes());
+            bytes.extend(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
+            bytes
+        };
+        assert!(oversized(&header(8000, 5001)));
+        assert!(!oversized(&header(8000, 5000)));
+        assert!(!oversized(b"not an image"));
+    }
 
     #[test]
     fn transparent_cover_pixels_are_composited_on_white() {

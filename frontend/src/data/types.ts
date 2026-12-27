@@ -22,6 +22,8 @@ export interface BookSummary {
   identifiers: Identifier[];
   formats: string[];
   cover_url: string;
+  /** Pixel size of `cover.jpg`; absent for generated cards (2:3) and unreadable files. */
+  cover_size?: [number, number];
   cover_og_url: string;
   has_cover: boolean;
   rating: { avg: number; count: number } | null;

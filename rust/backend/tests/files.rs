@@ -397,7 +397,7 @@ async fn cover_original_serves_cached_jpeg_or_prebuilt_webp() {
         "inline; filename=cover.jpg"
     );
     assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-    assert_eq!(headers[header::VARY], "Cookie");
+    assert_eq!(headers[header::VARY], "Accept, Cookie");
 
     let request = Request::builder()
         .uri("/cover/7")
@@ -416,7 +416,10 @@ async fn cover_original_serves_cached_jpeg_or_prebuilt_webp() {
         response.headers()[header::CACHE_CONTROL],
         "public, max-age=604800"
     );
-    assert_eq!(response.headers()[header::VARY], "Accept-Encoding, Cookie");
+    assert_eq!(
+        response.headers()[header::VARY],
+        "Accept, Accept-Encoding, Cookie"
+    );
     assert_eq!(
         response.into_body().collect().await.unwrap().to_bytes(),
         &b"webp-fixture"[..]
@@ -1816,7 +1819,7 @@ async fn a_rendered_placeholder_card_is_served_with_flasks_headers() {
             "card-255-webp",
             "image/webp",
             "public, max-age=604800",
-            "Accept-Encoding, Cookie",
+            "Accept, Accept-Encoding, Cookie",
         ),
         (
             "/cover_thumb/8/lg",
@@ -1824,7 +1827,7 @@ async fn a_rendered_placeholder_card_is_served_with_flasks_headers() {
             "card-1020-webp",
             "image/webp",
             "public, max-age=604800",
-            "Accept-Encoding, Cookie",
+            "Accept, Accept-Encoding, Cookie",
         ),
     ] {
         let (status, headers, got) = fetch_image(&f, uri, Some(wanted), "GET").await;
@@ -2004,7 +2007,7 @@ async fn opds_covers_are_the_original_jpeg_whatever_the_client_accepts() {
                 "inline; filename=cover.jpg"
             );
             assert_eq!(headers[header::CACHE_CONTROL], "no-cache", "{uri}");
-            assert_eq!(headers[header::VARY], "Cookie", "{uri}");
+            assert_eq!(headers[header::VARY], "Accept, Cookie", "{uri}");
         }
     }
     let (status, headers, body) = fetch_image(&f, "/opds/cover/7", None, "HEAD").await;

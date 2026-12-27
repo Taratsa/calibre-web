@@ -21,6 +21,13 @@ async fn main() {
     // recovery codes. It needs shell access to the host, which is the authority that already holds the database.
     let mut args = std::env::args().skip(1);
     let subcommand = args.next();
+    if subcommand.as_deref() == Some("gateway") {
+        if let Err(error) = taratsa_backend::gateway::run().await {
+            eprintln!("gateway failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if subcommand.as_deref() == Some("export") {
         let (Some(library), Some(id), Some(format), Some(output), None) = (
             args.next(),
@@ -565,9 +572,7 @@ async fn main() {
         }
     };
     tracing::info!("listening on {listen}");
-    let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+    let shutdown = shutdown_signal();
     if let Err(error) = axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -577,5 +582,28 @@ async fn main() {
     {
         eprintln!("server error: {error}");
         std::process::exit(1);
+    }
+    tracing::info!("HTTP server drained; exiting");
+    // Background queue jobs run on spawn_blocking threads that the Tokio runtime would wait for on drop. A rolling
+    // deploy needs the old HTTP replica to exit once its connections are drained; unfinished jobs are marked
+    // "Interrupted by backend restart" by the next replica, exactly as after any other restart.
+    std::process::exit(0);
+}
+
+/// SIGINT (Ctrl-C) and SIGTERM (Docker stop) both start a graceful HTTP drain: stop accepting connections, finish
+/// in-flight requests, then exit. Docker's stop timeout bounds the drain for very long transfers.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }

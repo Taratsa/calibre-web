@@ -259,8 +259,10 @@ pub(crate) fn write_thumbnail(
     let (width, source_height) = identify_size(source)?;
     let jpeg = format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg");
     if source_height <= height && jpeg {
-        fs::copy(source, target).map_err(|error| error.to_string())?;
-        return Ok(());
+        return atomically(target, |temporary| {
+            fs::copy(source, temporary)?;
+            Ok(())
+        });
     }
     let mut rgb = crate::rasters::open(source).map_err(|error| error.to_string())?;
     if source_height > height {
@@ -284,14 +286,23 @@ pub(crate) fn convert_webp(source: &Path, target: &Path) -> Result<(), String> {
 }
 
 fn publish(rgb: &image::RgbImage, target: &Path, jpeg: bool) -> Result<(), String> {
+    atomically(target, |temporary| {
+        if jpeg {
+            crate::rasters::jpeg(rgb, temporary)
+        } else {
+            let bytes = crate::rasters::webp(rgb, rgb.width(), rgb.height(), WEBP_QUALITY)?;
+            Ok(fs::write(temporary, &*bytes)?)
+        }
+    })
+}
+
+/// Write beside `target` and rename, so a reader never sees a partial file.
+fn atomically(
+    target: &Path,
+    write: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> Result<(), String> {
     let temporary = target.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
-    let result = if jpeg {
-        crate::rasters::jpeg(rgb, &temporary)
-    } else {
-        crate::rasters::webp(rgb, rgb.width(), rgb.height(), WEBP_QUALITY)
-            .and_then(|bytes| Ok(fs::write(&temporary, &*bytes)?))
-    }
-    .and_then(|()| Ok(fs::rename(&temporary, target)?));
+    let result = write(&temporary).and_then(|()| Ok(fs::rename(&temporary, target)?));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

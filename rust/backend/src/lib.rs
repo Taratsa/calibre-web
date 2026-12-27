@@ -54,6 +54,7 @@ pub mod gallery;
 pub mod gallery_engines;
 pub mod gallery_scan;
 pub mod gallery_stats;
+pub mod gateway;
 pub mod health;
 pub mod jobs;
 pub mod legacy;

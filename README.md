@@ -43,7 +43,7 @@ flowchart TB
         nginx["nginx :80/:443<br/>path routing, cache headers"]
         rebuildd["rebuildd<br/>seed + image rebuild + recreate"]
         subgraph net["Docker: caddy_net + search_net"]
-            rust["calibre-web-automated<br/>Rust axum :8084<br/>auth, admin, downloads, OPDS, readers, OCR, jobs"]
+            rust["calibre-web-automated gateway :8084<br/>calibre-web-backend (Rust axum)<br/>auth, downloads, OPDS, OCR, jobs"]
             astro["pustaka-astro<br/>Astro SSR on Bun :4321<br/>catalog and public pages"]
             luxir["luxir 0.2.0-dev<br/>text_chunks + video_chunks"]
         end

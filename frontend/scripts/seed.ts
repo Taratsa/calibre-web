@@ -38,6 +38,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { jpegSize } from "./jpeg-size";
 import { seedClippings } from "./seed-clippings";
 import { buildEntityIndex, buildEntityRelated, storeIsUsable } from "./entity-index";
 import { buildCollectionAnalytics } from "./collection-analytics";
@@ -134,6 +135,7 @@ type BookSummary = {
   cover_url: string;
   cover_og_url: string;
   has_cover: boolean;
+  cover_size?: [number, number];
   rating: { avg: number | null; count: number } | null;
 };
 type BookDetail = BookSummary & {
@@ -804,6 +806,7 @@ async function loadBooks(
       // True only for a real cover file; false means Flask serves the generated text card. The sitemap lists images
       // for real covers only (Google advises against indexing generic or text-only images).
       has_cover: book.has_cover === 1,
+      cover_size: book.has_cover === 1 ? jpegSize(join(libraryRoot, book.path, "cover.jpg")) : undefined,
       rating: rating ? { avg: rating.avg, count: rating.count } : null,
     };
 

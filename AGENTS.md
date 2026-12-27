@@ -8,9 +8,14 @@
 ## Deployment Pipeline
 
 ### Docker stack (`docker-compose.yml`)
-- `calibre-web-automated` — Rust backend on `:8084` (`Dockerfile`: Rust 1.101.0 builder (rustup inside `rust:1.100.1-trixie`; no 1.101.0 image published yet) compiled with Forge →
-  `debian:trixie-slim`; Python only in the model-export stage baking ONNX tone/emotion/NER models); host toolchain
-  pinned **1.101.0** by `rust-toolchain.toml` (upgraded from 1.100.1, which fixed the 1.100.0 `Iterator` regression).
+- `calibre-web-automated` — stable TCP gateway on `:8084` (same `calibre-web:local` image, `taratsa_backend gateway`);
+  nginx and Astro keep this address while the Rust backend (`calibre-web-backend` service, no fixed container name)
+  rolls to a replacement replica. `scripts/deploy-backend.sh` pins the gateway to the old replica, scales the
+  backend to 2, waits for the new replica healthy, atomically switches `docker/gateway/backend-target`, then sends SIGTERM to
+  the old replica (graceful HTTP drain, `stop_grace_period: 300s`). See `DEPLOY.md`.
+- Backend image: `Dockerfile` Rust 1.101.0 builder (rustup inside `rust:1.100.1-trixie`; no 1.101.0 image published
+  yet) compiled with Forge → `debian:trixie-slim`; Python only in the model-export stage baking ONNX tone/emotion/NER
+  models. Host toolchain pinned **1.101.0** by `rust-toolchain.toml`.
 - `astro-frontend` — Astro SSR (`frontend/`), public site; nginx proxies to it.
 - **Web server is nginx** (container `nginx`, replaced Caddy): config `/home/wibi/apps/nginx/conf/`
   (`pustaka/pustaka.conf`, `pustaka/pustaka-main.inc` routes, `to-calibre.inc`/`to-astro.inc` with restart retry via
@@ -258,7 +263,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   format MIME types, `/book/<id>/` URL, ISBN/ISSN/DOI, languages, series + index.
 - `OAI_BASE_URL` overrides advertised base (else `X-Forwarded-Proto` + `Host`); `OAI_ADMIN_EMAIL` default
   `redaksi@taratsa.id`. Responses `text/xml; charset=utf-8`, `private, no-store`; XML-illegal control chars removed.
-  Caddy must route `/oai /oai/*` to `calibre-web-automated:8084` before the Astro catch-all. Tests: `tests/oai.rs`.
+  nginx must route `/oai /oai/*` to `calibre-web-automated:8084` before the Astro catch-all. Tests: `tests/oai.rs`.
 ## Search
 
 ### Frontend `/search` (Astro SSR - the site's search)
@@ -412,7 +417,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   `previous_sha256`. Writers/replacers MUST call `record_path`; deletes MUST call `fixity::forget` (or add the table to
   `books_delete::forget_in_app_db`).
 - **Run**: `/admin/fixity` "Verify now" (job "Checksum Verification") or
-  `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity [all|new] [limit]` (exit 1 on corrupt,
+  `docker compose exec calibre-web-backend /usr/local/bin/taratsa_backend fixity [all|new] [limit]` (exit 1 on corrupt,
   changed or LOST; `fixity-manifest` prints `sha256sum -c`). LOST = baseline exists, file gone; absent at first pass is
   `missing` (stderr warning only). Detached as `abc`, never root.
 - **Backup**: `scripts/backup.sh run|status|restore-test` (restic/rclone, `~/.config/pustaka/backup.env`): fixity
@@ -442,7 +447,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   `<app.db dir>/processed_books/duplicate_resolutions/`, writes one `action="duplicate_resolution"` audit row.
   `/duplicates/invalidate-cache` is CSRF-exempt.
 - Repair stale index:
-  `docker exec calibre-web-automated /usr/local/bin/taratsa_backend rebuild-duplicates`; test
+  `docker compose exec calibre-web-backend /usr/local/bin/taratsa_backend rebuild-duplicates`; test
   `duplicate_index::tests::a_full_scan_finishes_and_records_the_library_high_water_mark`.
 
 ### EPUB Reader (Readium ts-toolkit)
@@ -614,7 +619,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Enrolment** `/me/2fa` (`/start`, `/confirm`, `/disable`): QR (`qrcodegen-image`) + manual secret; secret saved only
   after code proves app; 10 recovery codes shown once; disable needs TOTP or unused recovery; enable/disable audit.
   Profile `plain_user_edit.html` links `<a href="/me/2fa">`.
-- **Lost app + codes**: no web path. Host: `docker exec calibre-web-automated
+- **Lost app + codes**: no web path. Host: `docker compose exec calibre-web-backend
   /usr/local/bin/taratsa_backend reset-2fa <username>` (case-insensitive; clears secret/codes/replay; audit `2fa_reset`;
   password login, re-enrol `/me/2fa`). Image built after 2026-11-30 only.
 - **Turnstile** (`turnstile.rs`): login form only; `TURNSTILE_SITE_KEY`/`TURNSTILE_SECRET_KEY` both required; login CSP
@@ -825,7 +830,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   check outside it (test `parallel_basic_auth_guesses_cannot_outrun_the_limit`).
 - Production Caddy (backup `/home/devuser/backups/Caddyfile.pre-security.2026-12-23`): the pustaka hosts `abort` peers
   outside Cloudflare's ranges (needs global `order abort first`), overwrite `Cf-Connecting-Ip` for them and answer
-  `/metrics` 404 (scrape `calibre-web-automated:8084` inside Docker). A new Cloudflare range must be added to the list.
+  `/metrics` 404 (scrape `calibre-web-backend:8084` or `calibre-web-automated:8084` inside Docker). A new Cloudflare range must be added to the list.
   The onion site is HTTP from the Docker network and is not IP-filtered.
 - The repo directory is mode 750: `data/.key` and `app.db` are 644 and owned by the app user, so keep it that way.
 
@@ -848,7 +853,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Galeri on Beranda**: `pages/index.astro` 12 photos sideways row (`components/HomeGallery.astro`); `GET /api/gallery?per_book=1` ONE photo/book (highest score; EPUB NULL loses), newest first; 2.5 s timeout, failure hides. Test `rust/backend/tests/gallery_seo.rs`.
 - **Do not run two photo scans at once**: `gallery::scan` no lock; queue task and `docker exec gallery-scan` share `scans` checkpoint; after any run `select count(*) from (select 1 from photos group by book,format,page,width,height,score,length(image) having count(*)>1)` = 0. Restart kills both; CLI resumed by hand.
 - **Gallery SEO**: all public photo pages indexable + in image sitemaps; guest visibility applies.
-  - **Sitemaps**: `/sitemap.xml` index lists `/sitemaps/<n>.xml` + `/sitemaps/galeri/<n>.xml` per 10,000 photos (`GET /api/gallery/sitemap?page=N` oldest id first; `GET /api/gallery/books` count); `<image:image>` entries; live; backend down → catalogue alone.
+  - **Sitemaps**: `/sitemap.xml` index lists `/sitemaps/<n>.xml` + `/sitemaps/galeri/<n>.xml` per 10,000 photos (`GET /api/gallery/sitemap?page=N` oldest id first; `GET /api/gallery/books` count); `<image:image>` entries; live; backend down → catalogue alone. Backend serializes typed structs (not per-row JSON Value maps); Astro caches rendered XML in `utils/gallery-sitemap-cache.ts` (full pages 1 h, filling page 60 s, 64 entries).
   - **Caching**: 200 pages `Cache-Control: public, max-age=0, s-maxage=120, must-revalidate` + ETag (SHA-1 body, `middleware.ts`), `If-None-Match` 304, non-200 `no-store`. `/galeri/<id>/image[?size=sm]` `ETag: "g<id>[-sm]"`, 304 only AFTER visible check (hidden → 404); `Cloudflare-CDN-Cache-Control` no longer `no-store`.
   - **Text**: `photoDescription` adds trusted year; "Terbit" row; JSON-LD `encodingFormat`+`datePublished`; authors/publisher NOT named; book page links `Galeri (N gambar)` from backend counts.
 - **EPUB images**: `gallery.db` v2 (`PRAGMA user_version`; `gallery::migrate` one tx, KEEPS photo ids). `scans` keyed `(book, format)`; `photos` has `format` (`pdf|epub`), nullable `score`, `alt`; PDF/EPUB scanned/dropped independently (`gallery::forget`). EPUB unit = reading-order image (`ocr_epub::epub_images`: spine docs, `<img src>`, SVG `<image href>`, each once, covers excluded); `photos.page` = position. Author text `alt`, else `<figure>` caption, else `title`; file names dropped; API `alt` may be empty, `photoAlt` builds description. Ornament skipped if short side <240 px, area <100,000 px or aspect >5x; large mostly paper-white → detector (score); other kept WHOLE (score `null`, ≤1800 px). Figures not sent to detector.
@@ -1024,7 +1029,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   17326,17813,28274,28643`. Not verified above 2,000 pages. `PDF_RENDER_FAILED` on previously working books = degraded
   renderer, restart. Still open: 8365 streams 110/296 p; `PDF_RENDER_FAILED` 28549, 28731, 28853, 28855, 28856, 28857
 - **`ocr-scan` subcommand**: `run_scan` scan loop with callbacks (newest ID first, formats descending), used by `OcrScan`
-  and `docker exec calibre-web-automated /usr/local/bin/taratsa_backend ocr-scan [ids]` (comma-separated; omit = whole
+  and `docker compose exec calibre-web-backend /usr/local/bin/taratsa_backend ocr-scan [ids]` (comma-separated; omit = whole
   library). Retries outage-skipped books. Not a queue task (`/tasks` shows nothing); pushes to Luxir via running server;
   one "Scanning ..." line per file + summary
 - **Scan message reports NEW**: `scan_book_ocr` returns `Scanned { source: Cached | Extracted, page_count,

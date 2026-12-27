@@ -117,7 +117,7 @@ const hasPanels = related.length > 0 || datedCount > 0;
   {books.length === 0 ? (
     <p>Buku untuk nama ini tidak ada di katalog saat ini.</p>
   ) : (
-    <BookGrid books={books} level={3} />
+    <BookGrid books={books} level={3} primary />
   )}
 
   <Pagination page={page} totalPages={totalPages} hrefFor={hrefFor} label="Halaman buku" />

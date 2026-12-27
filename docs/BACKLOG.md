@@ -19,7 +19,7 @@ space, or object storage). Prefer `restic` (dedup, `restic check --read-data-sub
 2. Write `~/.config/pustaka/backup.env`: `BACKUP_TOOL=restic`, `RESTIC_REPOSITORY=...`, `RESTIC_PASSWORD_FILE=...` (see the
    header of `scripts/backup.sh`). Keep a copy of the repository password somewhere other than this host: lose it and the backup is unreadable.
 3. The first checksum pass ran on 2026-12-16 (baselines exist; details in `AGENTS.md`). Before the first backup, run
-   `docker exec calibre-web-automated /usr/local/bin/taratsa_backend fixity all 0` once more: this is the first real
+   `docker compose exec calibre-web-backend /usr/local/bin/taratsa_backend fixity all 0` once more: this is the first real
    verification (every file is compared with its baseline), expect 0 corrupt/changed and the same 4 never-recorded
    `missing` files (2074, 2101, 2160, 24648). Five files are damaged and were baselined as they are (6966, 8365,
    7501-7503); replace or remove them first, or the backup will faithfully copy damage.

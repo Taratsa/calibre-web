@@ -1,13 +1,47 @@
 services:
+  # Stable TCP address for nginx and Astro (`calibre-web-automated:8084`). The Rust backend runs as the
+  # `calibre-web-backend` service and can be rolled to a second replica without changing this name or dropping
+  # client connections. `scripts/deploy-backend.sh` switches the `./docker/gateway/backend-target` file and drains the old replica.
   calibre-web-automated:
+    image: calibre-web:local
+    container_name: calibre-web-automated
+    entrypoint: ["/usr/bin/tini", "--", "/usr/local/bin/taratsa_backend", "gateway"]
+    environment:
+      - GATEWAY_LISTEN=0.0.0.0:8084
+      - GATEWAY_TARGET_FILE=/gateway/backend-target
+      - GATEWAY_DEFAULT_TARGET=calibre-web-backend:8084
+      - RUST_LOG=info
+    volumes:
+      - ./docker/gateway:/gateway:ro
+    restart: unless-stopped
+    networks:
+      - caddy_net
+    depends_on:
+      calibre-web-backend:
+        condition: service_healthy
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    healthcheck:
+      # The gateway is transparent; the live probe is answered by whichever backend the target file selects.
+      test: ["CMD-SHELL", "curl -fsS --max-time 10 http://localhost:8084/healthz/live || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 4
+      start_period: 30s
+
+  calibre-web-backend:
     build:
       context: .
       dockerfile: Dockerfile
     image: calibre-web:local
-    container_name: calibre-web-automated
+    # No container_name: scripts/deploy-backend.sh scales this service to 2 and removes the old replica after the
+    # gateway switches. A single container keeps the service DNS name `calibre-web-backend` as the default target.
     # A single 189 MB PDF export peaks ~375 MB (lopdf loads the document); observed process RSS reached 1.96 GB with
     # the photo scan. Cap runaway growth without constraining normal work; the host has 15.6 GB.
     mem_limit: 4g
+    stop_grace_period: 300s
     env_file:
       - .env
     environment:
@@ -35,7 +69,7 @@ services:
       - LUXIR_URL=http://luxir:9400
       - LUXIR_ADMIN_URL=http://luxir:9402
       - BOOK_SLUGS_PATH=/app/calibre-web/seed-data/book-slugs.json
-      # Rust backend listens directly; nginx reaches it on caddy_net. Never expose this port beyond localhost.
+      # Rust backend listens on 8084 inside its container; never expose this port beyond Docker networks.
       - LISTEN=${RUST_BACKEND_LISTEN:-0.0.0.0:8084}
       # Remote NER (required): the entity model runs on the TurboOCR host, not in this stack. Unset, the job would fall
       # back to the old int8 model still baked into this image and write a store (ENTITY_VERSION 4) with the wrong

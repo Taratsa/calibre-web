@@ -70,10 +70,14 @@ type TextProfile = {
 let textProfile: TextProfile | null = null;
 // Cover from the same seeded file, only when the book has one (a placeholder card is not a cover).
 let coverImage: string | null = null;
+let coverSize: [number, number] | undefined;
 try {
   const profile = JSON.parse(readFileSync(join(process.cwd(), 'src', 'data', 'books', `${bookId}.json`), 'utf8'));
   textProfile = profile.text ?? null;
-  if (profile.has_cover && profile.cover_url) coverImage = String(profile.cover_url);
+  if (profile.has_cover && profile.cover_url) {
+    coverImage = String(profile.cover_url);
+    coverSize = profile.cover_size;
+  }
 } catch {}
 const topWords = (textProfile?.top ?? []).slice(0, 12);
 const entityGroups = [
@@ -247,7 +251,7 @@ const citations = citationBook
           <h2 class="rdPanelTitle">{title}</h2>
           {coverImage && (
             <div class="rdCover">
-              <Cover image={coverImage} alt={viewer.title} width={160} height={240} loading="eager" />
+              <Cover image={coverImage} size={coverSize} sizes="160px" alt={viewer.title} width={160} height={240} loading="eager" />
             </div>
           )}
           {authorNames.length > 0 && (

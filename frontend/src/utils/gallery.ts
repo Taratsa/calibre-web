@@ -155,16 +155,39 @@ export function parsePageParam(value: string | null): number {
   return Number.isSafeInteger(page) ? page : 1;
 }
 
-/** Pixel size of the `?size=sm` thumbnail: the crop scaled down to THUMB_EDGE on its longest side, never up. */
-export function thumbSize(photo: Pick<Photo, 'width' | 'height'>): { width: number; height: number } {
+/** Longest side of the backend's `?size=` variants (rust/backend/src/gallery.rs). */
+const MEDIUM_EDGE = 960;
+
+function scaledSize(photo: Pick<Photo, 'width' | 'height'>, edge: number): { width: number; height: number } {
   const longest = Math.max(photo.width, photo.height);
-  if (longest <= THUMB_EDGE) return { width: photo.width, height: photo.height };
-  const scale = THUMB_EDGE / longest;
+  if (longest <= edge) return { width: photo.width, height: photo.height };
+  const scale = edge / longest;
   return { width: Math.max(1, Math.round(photo.width * scale)), height: Math.max(1, Math.round(photo.height * scale)) };
 }
 
+/** Pixel size of the `?size=sm` thumbnail: the crop scaled down to THUMB_EDGE on its longest side, never up. */
+export function thumbSize(photo: Pick<Photo, 'width' | 'height'>): { width: number; height: number } {
+  return scaledSize(photo, THUMB_EDGE);
+}
+
 export const photoPath = (id: number): string => `/galeri/${id}/`;
-export const photoImagePath = (id: number, size?: 'sm'): string => `/galeri/${id}/image${size ? `?size=${size}` : ''}`;
+export const photoImagePath = (id: number, size?: 'sm' | 'md'): string =>
+  `/galeri/${id}/image${size ? `?size=${size}` : ''}`;
+
+/** Responsive candidates for the detail page, or nothing when the original is already the smallest variant. */
+export function photoSrcset(photo: Pick<Photo, 'id' | 'width' | 'height'>): string | undefined {
+  const longest = Math.max(photo.width, photo.height);
+  const variants = ([['sm', THUMB_EDGE], ['md', MEDIUM_EDGE]] as const)
+    .filter(([, edge]) => edge < longest)
+    .map(([size, edge]) => `${photoImagePath(photo.id, size)} ${scaledSize(photo, edge).width}w`);
+  return variants.length ? [...variants, `${photoImagePath(photo.id)} ${photo.width}w`].join(', ') : undefined;
+}
+
+/** The slot the detail image occupies: never wider than the file, the column, or what 80vh of height allows. */
+export function photoSizes(photo: Pick<Photo, 'width' | 'height'>): string {
+  const limit = `${photo.width}px, ${((80 * photo.width) / photo.height).toFixed(1)}vh`;
+  return `(max-width: 900px) min(${limit}, calc(100vw - 3.5rem)), min(${limit}, calc(100vw - 26rem))`;
+}
 
 async function getJson<T>(path: string, parse: (raw: unknown) => T | null, timeoutMs: number): Promise<Fetched<T>> {
   try {

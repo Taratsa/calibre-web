@@ -79,6 +79,8 @@ rust/text_html/Cargo.lock
 
 # Sentence-tone model, downloaded and checksum-pinned by the Dockerfile
 run/
+docker/gateway/backend-target
+docker/gateway/backend-target.tmp
 
 # pdf.js runtime assets copied from node_modules by frontend/scripts/pdfjs-assets.ts (prebuild).
 frontend/public/pdfjs/

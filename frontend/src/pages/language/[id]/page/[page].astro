@@ -26,6 +26,6 @@ if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
   <p>{total} buku dalam bahasa ini.</p>
 
   <Pagination page={p} totalPages={totalPages} baseUrl={`/language/${language.lang_code}`} position="top" />
-  <BookGrid books={items} />
+  <BookGrid books={items} primary />
   <Pagination page={p} totalPages={totalPages} baseUrl={`/language/${language.lang_code}`} />
 </BaseLayout>

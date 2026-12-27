@@ -15,6 +15,8 @@ import {
   photoCreators,
   photoDescription,
   photoImagePath,
+  photoSizes,
+  photoSrcset,
   photoPath,
 } from '~/utils/gallery';
 
@@ -116,6 +118,8 @@ if (photo) {
       <figure class="photo-figure">
         <img
           src={photoImagePath(photo.id)}
+          srcset={photoSrcset(photo)}
+          sizes={photoSrcset(photo) && photoSizes(photo)}
           alt={imageAlt}
           width={photo.width}
           height={photo.height}
@@ -132,6 +136,7 @@ if (photo) {
             {isEpub ? 'Buka di pembaca EPUB' : `Buka halaman ${numberFormat.format(photo.page)} di pembaca PDF`}
           </a>
           <a class="photo-button" href={bookHref}>Lihat halaman buku</a>
+          <a class="photo-button" href={photoImagePath(photo.id)}>Lihat gambar ukuran penuh</a>
         </p>
         <dl class="photo-facts">
           <div><dt>Buku</dt><dd><a href={bookHref}>{photo.title}</a></dd></div>

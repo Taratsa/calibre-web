@@ -26,7 +26,8 @@ numeric redirects, the legacy host, and API routes.
 
 | Service | Description | Port |
 |---------|-------------|------|
-| `calibre-web-automated` | Rust backend | 8084 |
+| `calibre-web-automated` | Stable TCP gateway (nginx/Astro upstream) | 8084 |
+| `calibre-web-backend` | Rust backend (rolling replicas) | 8084 (internal) |
 | `astro-frontend` | Astro SSR frontend on Bun | 4321 (internal) |
 | `nginx` | Reverse proxy (not in this compose file) | 80/443 |
 
@@ -117,7 +118,7 @@ docker compose up -d
 The production nginx configuration (`/home/wibi/apps/nginx/conf/pustaka/`) proxies
 `pustaka.taratsa.id` to `pustaka-astro:4321` for canonical Astro pages and routes
 backend paths (downloads, OPDS, APIs, numeric redirects) to
-`calibre-web-automated:8084`.
+`calibre-web-automated:8084` (the stable TCP gateway in front of the Rust backend).
 
 ## Refresh Frontend Metadata
 
@@ -135,16 +136,35 @@ The seed step reads the mounted Calibre and app databases and updates
 by the SSR deployment. This rebuild is on-demand; there is no live database
 watcher.
 
+## Rolling Backend Deployment
+
+`calibre-web-automated` is a stable TCP gateway (`taratsa_backend gateway`) shared by nginx and Astro. The Rust backend
+runs as the `calibre-web-backend` Compose service. `scripts/deploy-backend.sh` builds the image, pins the gateway to
+the old replica, scales the service to two replicas, waits for the new one to be healthy, switches new connections at
+the gateway, then sends SIGTERM to the old replica so its HTTP requests drain (up to 300 s) before it is removed.
+Existing uploads and downloads continue on the replica where they opened. Background queue jobs on the old replica are
+interrupted at exit, the same as after a normal restart. The first rollout from the old single-container layout needs
+one `docker compose up -d --build`; after that use the rolling script.
+
 ## Manual Commands
 
 ```bash
-# Refresh frontend snapshots, build both images, and deploy
+# Refresh frontend snapshots, build both images, and deploy (one-time/fresh install; stops services)
 ./build-frontend.sh
 docker compose build
 docker compose up -d
 
+# Rolling zero-downtime backend deploy (builds, scales, switches gateway, drains old replica)
+./scripts/deploy-backend.sh
+
+# One-time migration from a single backend container to the gateway topology:
+# docker compose up -d --build
+
 # Watch logs
-docker compose logs -f calibre-web-automated astro-frontend
+docker compose logs -f calibre-web-automated calibre-web-backend astro-frontend
+
+# Backend commands (the backend container has no fixed name)
+docker compose exec calibre-web-backend /usr/local/bin/taratsa_backend ocr-scan 1234
 
 # Stop
 docker compose down

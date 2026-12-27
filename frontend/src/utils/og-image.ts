@@ -284,6 +284,8 @@ const CACHE_BYTES = Math.max(0, Number(process.env.OG_CACHE_MB ?? 64) || 0) * 10
 const CACHE_ENTRIES = 1024;
 const cache = new Map<string, Buffer>();
 let cacheBytes = 0;
+// Renders still running, so concurrent misses for one key share a single render and are counted once.
+const pending = new Map<string, Promise<Buffer>>();
 
 function hashKey(parts: unknown[]): string {
   return createHash('sha1').update(JSON.stringify(parts)).digest('hex');
@@ -301,21 +303,28 @@ function evict() {
   }
 }
 
-async function cached(key: string, render: () => Promise<Buffer>): Promise<Buffer> {
-  if (CACHE_BYTES === 0) return render();
+export async function cached(key: string, render: () => Promise<Buffer>): Promise<Buffer> {
   const hit = cache.get(key);
   if (hit) {
     cache.delete(key);
     cache.set(key, hit);
     return hit;
   }
-  const image = await render();
-  if (image.length <= CACHE_BYTES) {
-    cache.set(key, image);
-    cacheBytes += image.length;
-    evict();
+  let running = pending.get(key);
+  if (!running) {
+    running = render()
+      .then((image) => {
+        if (image.length <= CACHE_BYTES) {
+          cache.set(key, image);
+          cacheBytes += image.length;
+          evict();
+        }
+        return image;
+      })
+      .finally(() => pending.delete(key));
+    pending.set(key, running);
   }
-  return image;
+  return running;
 }
 
 export function renderBookOgImageCached(book: BookSummary, loadCover: () => Promise<string | null>): Promise<Buffer> {

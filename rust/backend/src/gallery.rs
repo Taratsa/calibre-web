@@ -179,6 +179,7 @@ pub const WEBP_QUALITY: f32 = 75.0;
 pub const PAGE_SIZE: i64 = 24;
 /// Longest side of the grid thumbnail (`?size=sm`).
 const THUMB_EDGE: u32 = 480;
+const MEDIUM_EDGE: u32 = 960;
 static THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const JOB_NAME: &str = "Photo Gallery Scan";
 /// How long the serialized gallery API responses are kept (same window as their `Cache-Control: max-age=60`).
@@ -736,6 +737,27 @@ async fn list(
 /// Photos of a sitemap page: a few MB of JSON and XML per request, and far under Google's 50,000-URL cap.
 const SITEMAP_PAGE: i64 = 10_000;
 
+/// One photo in the sitemap JSON. Serialized through a typed struct, avoiding 10,000 allocated JSON object maps and
+/// their string keys per page.
+#[derive(serde::Serialize)]
+struct SitemapPhoto {
+    id: i64,
+    book: i64,
+    page: i64,
+    format: String,
+    width: i64,
+    height: i64,
+    alt: String,
+    title: String,
+}
+
+#[derive(serde::Serialize)]
+struct SitemapJson {
+    total: i64,
+    page_size: i64,
+    items: Vec<SitemapPhoto>,
+}
+
 /// `GET /api/gallery/sitemap?page=N`: every guest-visible photo, oldest id first, without image bytes.
 async fn sitemap(
     State(state): State<Arc<AppState>>,
@@ -755,38 +777,63 @@ async fn sitemap(
         return json_bytes_ok(body);
     }
     let app_db = state.app_db.clone();
-    let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
-        let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
-            return Ok(json!({"total": 0, "items": []}));
+    let result = tokio::task::spawn_blocking(move || -> Result<bytes::Bytes, String> {
+        let Some(conn) = reader(&app_db, &settings.metadata_db()).map_err(|error| error.to_string())? else {
+            return serde_json::to_vec(&SitemapJson {
+                total: 0,
+                page_size: SITEMAP_PAGE,
+                items: Vec::new(),
+            })
+            .map(bytes::Bytes::from)
+            .map_err(|error| error.to_string());
         };
         let from = " FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE 1 = 1";
-        let total: i64 = conn.query_row(
-            &format!("SELECT count(*){from}{filter}"),
-            rusqlite::params_from_iter(values.iter()),
-            |row| row.get(0),
-        )?;
-        let mut params = values;
-        params.push(SITEMAP_PAGE.into());
-        params.push(((page - 1).saturating_mul(SITEMAP_PAGE)).into());
-        let mut statement = conn.prepare(&format!(
-            "SELECT p.id, p.book, p.page, p.format, p.width, p.height, p.alt, b.title{from}{filter} ORDER BY p.id LIMIT ? OFFSET ?"
-        ))?;
-        let items = statement
-            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                Ok(json!({
-                    "id": row.get::<_, i64>(0)?, "book": row.get::<_, i64>(1)?, "page": row.get::<_, i64>(2)?,
-                    "format": row.get::<_, String>(3)?, "width": row.get::<_, i64>(4)?,
-                    "height": row.get::<_, i64>(5)?, "alt": row.get::<_, String>(6)?,
-                    "title": row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                }))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"total": total, "page_size": SITEMAP_PAGE, "items": items}))
+        let total: i64 = conn
+            .query_row(
+                &format!("SELECT count(*){from}{filter}"),
+                rusqlite::params_from_iter(values.iter()),
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let offset = (page - 1).saturating_mul(SITEMAP_PAGE);
+        let mut items = Vec::new();
+        if offset < total {
+            let mut params = values;
+            params.push(SITEMAP_PAGE.into());
+            params.push(offset.into());
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT p.id, p.book, p.page, p.format, p.width, p.height, p.alt, b.title{from}{filter} ORDER BY p.id LIMIT ? OFFSET ?"
+                ))
+                .map_err(|error| error.to_string())?;
+            items = statement
+                .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                    Ok(SitemapPhoto {
+                        id: row.get(0)?,
+                        book: row.get(1)?,
+                        page: row.get(2)?,
+                        format: row.get(3)?,
+                        width: row.get(4)?,
+                        height: row.get(5)?,
+                        alt: row.get(6)?,
+                        title: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                    })
+                })
+                .map_err(|error| error.to_string())?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|error| error.to_string())?;
+        }
+        serde_json::to_vec(&SitemapJson {
+            total,
+            page_size: SITEMAP_PAGE,
+            items,
+        })
+        .map(bytes::Bytes::from)
+        .map_err(|error| error.to_string())
     })
     .await;
     match result {
-        Ok(Ok(value)) => {
-            let body = bytes::Bytes::from(value.to_string());
+        Ok(Ok(body)) => {
             state.gallery_cache.insert(key, body.clone());
             json_bytes_ok(body)
         }
@@ -915,113 +962,134 @@ async fn image(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let small = query.get("size").is_some_and(|size| size == "sm");
+    let (edge, suffix) = match query.get("size").map(String::as_str) {
+        Some("sm") => (Some(THUMB_EDGE), "-sm"),
+        Some("md") => (Some(MEDIUM_EDGE), "-md"),
+        _ => (None, ""),
+    };
     // A row never changes for an id, so the id and the size name the bytes. The validator only saves the transfer: the
     // photo is still looked up (without its blob) so a book hidden since the first fetch answers 404, not 304.
-    let etag = format!("\"g{id}{}\"", if small { "-sm" } else { "" });
+    let etag = format!("\"g{id}{suffix}\"");
     let unchanged = crate::cover::conditional_not_modified(&request_headers, &etag, None).is_some();
     let app_db = state.app_db.clone();
-    let cache = state.cache_directory.join("gallery");
-    // Bound concurrent thumbnail decodes and resizes on cache misses.
-    let _turn = if small && !unchanged {
-        THUMBNAILS.acquire().await.ok()
-    } else {
-        None
-    };
-    let result = tokio::task::spawn_blocking(move || -> Result<Option<Vec<u8>>, String> {
-        let Some(conn) = reader(&app_db, &settings.metadata_db()).map_err(|e| e.to_string())? else {
-            return Ok(None);
-        };
-        let mut params: Vec<rusqlite::types::Value> = vec![id.into()];
-        params.extend(values);
-        // An empty body stands for "visible, and the client already has it".
-        let column = if unchanged { "x''" } else { "p.image" };
-        let bytes: Option<Vec<u8>> = conn
-            .query_row(
+    let metadata_db = settings.metadata_db();
+    // Visibility and size come first; the blob is read only when its bytes are needed.
+    let size = {
+        let (app_db, metadata_db) = (app_db.clone(), metadata_db.clone());
+        tokio::task::spawn_blocking(move || -> Result<Option<(u32, u32)>, String> {
+            let Some(conn) = reader(&app_db, &metadata_db).map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            let mut params: Vec<rusqlite::types::Value> = vec![id.into()];
+            params.extend(values);
+            conn.query_row(
                 &format!(
-                    "SELECT {column} FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE p.id = ?{filter} LIMIT 1"
+                    "SELECT p.width, p.height FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE p.id = ?{filter} LIMIT 1"
                 ),
                 rusqlite::params_from_iter(params.iter()),
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
+            .map_err(|e| e.to_string())
+        })
+        .await
+    };
+    let (width, height) = match size {
+        Ok(Ok(Some(size))) => size,
+        Ok(Ok(None)) => return plain(StatusCode::NOT_FOUND, "not found"),
+        _ => return plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    };
+    if unchanged {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        let headers = response.headers_mut();
+        headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=86400, s-maxage=86400"),
+        );
+        return response;
+    }
+    let resize = edge.filter(|&edge| width.max(height) > edge).map(|edge| {
+        let file = state
+            .cache_directory
+            .join("gallery")
+            .join(format!("{id}{suffix}.webp"));
+        (file, edge)
+    });
+    let mut flight = None;
+    let mut permit = None;
+    if let Some((file, _)) = &resize {
+        if let Ok(cached) = tokio::fs::read(file).await {
+            return webp_response(cached, &etag);
+        }
+        // Bound concurrent decodes and resizes, and make one per missing file.
+        flight = Some(crate::rasters::single_flight(file).await);
+        if let Ok(cached) = tokio::fs::read(file).await {
+            return webp_response(cached, &etag);
+        }
+        permit = THUMBNAILS.acquire().await.ok();
+    }
+    let result = tokio::task::spawn_blocking(move || -> Result<Option<Vec<u8>>, String> {
+        let _held = (flight, permit);
+        let Some(conn) = reader(&app_db, &metadata_db).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let bytes: Option<Vec<u8>> = conn
+            .query_row("SELECT image FROM main.photos WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
             .map_err(|e| e.to_string())?;
-        match bytes {
-            Some(bytes) if small && !unchanged => thumbnail(&cache, id, &bytes).map(Some),
-            other => Ok(other),
+        match (bytes, resize) {
+            (Some(bytes), Some((file, edge))) => thumbnail(&file, &bytes, edge).map(Some),
+            (bytes, _) => Ok(bytes),
         }
     })
     .await;
     match result {
-        Ok(Ok(Some(_))) if unchanged => {
-            let mut response = StatusCode::NOT_MODIFIED.into_response();
-            let headers = response.headers_mut();
-            headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
-            headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=86400, s-maxage=86400"),
-            );
-            response
-        }
-        Ok(Ok(Some(bytes))) => {
-            let mut response = (StatusCode::OK, bytes).into_response();
-            let headers = response.headers_mut();
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
-            headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
-            // The row never changes for an id (a rescan inserts new ids), so the bytes are immutable.
-            headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=86400, s-maxage=86400"),
-            );
-            headers.insert(
-                header::HeaderName::from_static("x-content-type-options"),
-                HeaderValue::from_static("nosniff"),
-            );
-            response
-        }
+        Ok(Ok(Some(bytes))) => webp_response(bytes, &etag),
         Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "not found"),
         _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }
 
-/// Cache downscaled crops on disk; serve smaller originals without re-encoding.
-fn thumbnail(cache: &Path, id: i64, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| error.to_string())?
-        .into_dimensions()
-        .map_err(|error| error.to_string())?;
-    if width.max(height) <= THUMB_EDGE {
-        return Ok(bytes.to_vec());
-    }
-    let file = cache.join(format!("{id}-sm.webp"));
-    if let Ok(cached) = std::fs::read(&file) {
-        return Ok(cached);
-    }
-    let made = resize_webp(bytes)?;
+fn webp_response(bytes: Vec<u8>, etag: &str) -> Response {
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+    headers.insert(header::ETAG, HeaderValue::from_str(etag).unwrap());
+    // The row never changes for an id (a rescan inserts new ids), so the bytes are immutable.
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400, s-maxage=86400"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// Downscale a stored photo to `edge` on its longest side and cache it at `file`.
+fn thumbnail(file: &Path, bytes: &[u8], edge: u32) -> Result<Vec<u8>, String> {
+    let rgb = crate::rasters::from_bytes(bytes).map_err(|e| e.to_string())?;
+    let scaled = image::DynamicImage::ImageRgb8(rgb)
+        .resize(edge, edge, image::imageops::FilterType::Lanczos3)
+        .into_rgb8();
+    let made = crate::rasters::webp(&scaled, scaled.width(), scaled.height(), WEBP_QUALITY)
+        .map_err(|e| e.to_string())?
+        .to_vec();
     // A failed cache write only costs the next request another resize.
-    if std::fs::create_dir_all(cache).is_ok() {
+    if file
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+    {
         let temporary = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
-        if std::fs::write(&temporary, &made).is_ok() && std::fs::rename(&temporary, &file).is_err()
-        {
+        if std::fs::write(&temporary, &made).is_ok() && std::fs::rename(&temporary, file).is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
     }
     Ok(made)
-}
-
-fn resize_webp(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let rgb = crate::rasters::from_bytes(bytes).map_err(|e| e.to_string())?;
-    let scaled = image::DynamicImage::ImageRgb8(rgb)
-        .resize(
-            THUMB_EDGE,
-            THUMB_EDGE,
-            image::imageops::FilterType::Lanczos3,
-        )
-        .into_rgb8();
-    crate::rasters::webp(&scaled, scaled.width(), scaled.height(), WEBP_QUALITY)
-        .map(|encoded| encoded.to_vec())
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1168,24 +1236,15 @@ mod tests {
     }
 
     #[test]
-    fn a_thumbnail_keeps_the_aspect_stays_within_the_edge_and_is_cached() {
+    fn a_thumbnail_keeps_the_aspect_and_stays_within_the_edge() {
         let cache = tempfile::tempdir().unwrap();
-        let big = webp(1200, 600);
-        let small = thumbnail(cache.path(), 5, &big).unwrap();
-        assert_eq!(&small[8..12], b"WEBP");
-        let (w, h) = image::ImageReader::new(std::io::Cursor::new(&small))
-            .with_guessed_format()
-            .unwrap()
-            .into_dimensions()
-            .unwrap();
-        assert_eq!((w, h), (480, 240));
-        assert!(cache.path().join("5-sm.webp").is_file());
-        // A second call is answered from the file, whatever bytes it is given.
-        assert_eq!(thumbnail(cache.path(), 5, &big).unwrap(), small);
-        // A crop within the edge is served untouched and nothing is cached for it.
-        let tiny = webp(100, 50);
-        assert_eq!(thumbnail(cache.path(), 6, &tiny).unwrap(), tiny);
-        assert!(!cache.path().join("6-sm.webp").exists());
+        for (edge, expected) in [(THUMB_EDGE, (480, 240)), (MEDIUM_EDGE, (960, 480))] {
+            let file = cache.path().join(format!("{edge}.webp"));
+            let made = thumbnail(&file, &webp(1200, 600), edge).unwrap();
+            assert_eq!(&made[8..12], b"WEBP");
+            assert_eq!(image::image_dimensions(&file).unwrap(), expected);
+            assert_eq!(std::fs::read(&file).unwrap(), made);
+        }
     }
 
     #[test]

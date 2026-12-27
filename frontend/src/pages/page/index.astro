@@ -50,7 +50,7 @@ const datedCount = getDatedBookCount();
     </p>
 
     <Pagination page={page} totalPages={totalPages} baseUrl="/page" hrefFor={(target) => koleksiHref(sort, target)} position="top" />
-    <BookGrid books={items} />
+    <BookGrid books={items} primary />
 
     <Pagination page={page} totalPages={totalPages} baseUrl="/page" hrefFor={(target) => koleksiHref(sort, target)} />
   </BrowseLayout>

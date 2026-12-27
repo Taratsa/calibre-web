@@ -1,6 +1,10 @@
 ---
+import { coverSrcset } from '~/utils/cover-srcset';
+
 export interface Props {
   image: string;
+  /** Pixel size of the source cover, for the srcset widths. */
+  size?: [number, number];
   alt: string;
   width?: number;
   height?: number;
@@ -10,32 +14,21 @@ export interface Props {
   sizes?: string;
 }
 
-const { image, alt, width, height, loading = 'lazy', fetchpriority = 'auto', class: cls, sizes = '(max-width: 600px) 45vw, 200px' } = Astro.props;
+const { image, size, alt, width, height, loading = 'lazy', fetchpriority = 'auto', class: cls, sizes = '(max-width: 600px) 45vw, 200px' } = Astro.props;
 
-// /cover_thumb/<id> serves pre-generated WebP thumbnails via the Thumbnail system
-// (resolutions: sm ~165px, md ~510px, lg ~1020px tall). Use srcset for responsive sizing.
+// /cover_thumb/<id> serves WebP thumbnails at three heights (sm 255px, md 510px, lg 1020px), listed by their real widths.
 // /cover/<id> uses Accept header negotiation; only WebP is offered via <picture>.
 const isCoverThumbPath = image.startsWith('/cover_thumb/');
 const isCoverPath = image.startsWith('/cover/');
 
-// Strip any existing query string so we can append our own size suffixes cleanly.
+// The size goes on the path, before any query string.
 const [basePath, existingQuery = ''] = image.split('?');
-
-function withSize(path: string, suffix: string): string {
-  return `${path}${suffix}${existingQuery ? `?${existingQuery}` : ''}`;
-}
-
-// Resolution targets: sm=255h (~165w), md=510h (~340w), lg=1020h (~680w)
-const srcsetSm = withSize(basePath, '/sm');
-const srcsetMd = withSize(basePath, '/md');
-const srcsetLg = withSize(basePath, '/lg');
-const fallbackSrc = withSize(basePath, '');
 ---
 
 {isCoverThumbPath ? (
   <img
-    src={fallbackSrc}
-    srcset={`${srcsetSm} 165w, ${srcsetMd} 340w, ${srcsetLg} 680w`}
+    src={image}
+    srcset={coverSrcset(basePath!, existingQuery, size)}
     sizes={sizes}
     alt={alt}
     width={width}

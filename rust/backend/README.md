@@ -94,7 +94,7 @@ MIME types, the canonical book URL, ISBN/ISSN/DOI identifiers, languages and ser
 `ListRecords`/`ListIdentifiers` page at 100 records with a stateless `v1.<offset>.<from>.<until>` resumption token.
 `OAI_BASE_URL` overrides the advertised base URL (otherwise `X-Forwarded-Proto` + `Host`), and `OAI_ADMIN_EMAIL`
 defaults to `redaksi@taratsa.id`. Responses are `text/xml; charset=utf-8` and `private, no-store`; XML-illegal control
-characters are removed. Caddy must route `/oai` and `/oai/*` to `calibre-web-automated:8084` before the Astro
+characters are removed. nginx must route `/oai` and `/oai/*` to `calibre-web-automated:8084` before the Astro
 catch-all. Tests: `tests/oai.rs`.
 
 ### MCP server (`POST /mcp`)
@@ -127,6 +127,12 @@ at the same time. `PHOTO_THREADS` controls CPU inference threads (default a quar
 nice +10 (restored when the job ends), so its ONNX threads and `pdftoppm` children yield to request threads. The public
 gallery API (`/api/gallery`, `/sitemap`, `/books`, `/decades`) keeps serialized JSON for 60 s in a bounded in-process
 cache (256 entries / 64 MiB, keyed by query, library and guest filter), matching its `Cache-Control: max-age=60`.
+`/api/gallery/sitemap` serializes typed structs in one pass; Astro's sitemap route caches rendered XML per page (full
+pages 1 h, filling page 60 s).
+
+Backend replicas (`calibre-web-backend`) are deployed through the stable `calibre-web-automated` TCP gateway
+(`taratsa_backend gateway`, target in `./docker/gateway/backend-target`) with `scripts/deploy-backend.sh`. SIGTERM drains in-flight
+HTTP connections before exit, so a rolling deploy keeps long downloads and uploads alive on the old replica.
 
 Engines (`gallery_engines.rs`): the in-process RF-DETR model and any number of remote `rfdetr_server`s
 (`rust/rfdetr_photo/src/bin/rfdetr_server.rs`) share ONE queue of pages, each on its own thread, so faster hardware
@@ -159,7 +165,7 @@ the variable every route is 404. Reads are GET only (other methods on read route
 database is opened read-only, no secret is returned (no hashes, 2FA data, sessions, keys or token hashes), 60 failed
 attempts a minute per client address lock that address out (429; `Cf-Connecting-Ip`/`X-Forwarded-For`, else the socket
 peer). The host Caddy routes `/api/admin/v1` and `/api/admin/v1/*` to the backend (`@rust_admin_api`); lists take
-`?limit=` (cap 500). While editing, call it on the Docker network or with `docker exec calibre-web-automated curl -H
+`?limit=` (cap 500). While editing, call it on the Docker network or with `docker compose exec calibre-web-backend curl -H
 "Authorization: Bearer $ADMIN_API_TOKEN" http://127.0.0.1:8084/api/admin/v1/tasks?status=running`.
 
 Agents can also read and propose metadata changes (`src/agent_changes.rs`): `GET /api/admin/v1/books?q=` and
@@ -399,7 +405,7 @@ Measured (2026-11-27, against copies of the live `app.db`, never the live file):
   `data.name` + format); `DNT: 1` sends nothing in both.
 
 Deployment: `.env` sets `RUST_BACKEND_LISTEN=0.0.0.0:8084` (reachable only over `caddy_net` as
-`calibre-web-automated:8084`; never publish it, it has no authentication). Caddy sends `/download/*`, `/cover*`,
+`calibre-web-automated:8084`; never publish it, it has no authentication). nginx sends `/download/*`, `/cover*`,
 `/series_cover/*` and `/files/*` there; the cover `handle_response` blocks (2xx cached for a day, errors `no-store`)
 stay in Caddy. The entrypoint restarts Rust 2 s after it exits. A request Rust cannot answer is an explicit error,
 never a fallback.
@@ -412,7 +418,7 @@ differences. Baseline before the switch: `/download` ~292 requests per 22 minute
 
 Rollback: restore the previous Caddyfile (`/home/devuser/backups/Caddyfile.pre-rust-files-v2.2026-11-27` is the
 state before `/files`, `Caddyfile.pre-rust-covers.2026-11-27` the `/download`-only state, `Caddyfile.pre-rust-download.2026-11-27` the original) and `caddy reload`; or set
-`RUST_BACKEND_ENABLED=false` and `docker compose up -d calibre-web-automated`. Previous images: `calibre-web:pre-rust-files3`, `calibre-web:pre-rust-covers`,
+`RUST_BACKEND_ENABLED=false` and `docker compose up -d calibre-web-backend`. Previous images: `calibre-web:pre-rust-files3`, `calibre-web:pre-rust-covers`,
 `calibre-web:pre-rust-download`. Rust logs to `/config/rust-backend.log` (errors only unless `RUST_LOG=info`).
 
 ### Native exports
@@ -499,3 +505,11 @@ cargo fmt --check && cargo clippy --release --all-targets && cargo test --releas
 For a targeted edit/test loop without `--release`, use `scripts/fast-rust.sh test --test <name>` (or `check`); it runs
 Forge in a Debian 13 container and adds `forge test --fast` by default (each test in its own process, parallel). Pass
 `--no-fast` or set `FAST_RUST_NO_FAST=1` to use the plain test harness.
+
+## Image conversion and delivery
+
+Cover thumbnails, `cover.webp` and gallery variants are generated once per missing file (`rasters::single_flight`); at
+most two cover and four gallery conversions run at once, and a cover over 40 MP runs alone. New images over 40 MP
+(admin cover upload, embedded EPUB cover) are refused. PDF covers stay within 2000 px even when `pdfinfo` cannot read
+the page size. `/api/gallery/<id>/image` takes `?size=sm` (480 px) or `md` (960 px); a cached variant is served without
+reading the stored photo. Cover responses vary on `Accept` (WebP or JPEG).

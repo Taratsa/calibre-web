@@ -8,16 +8,18 @@ export interface Props {
   level?: 2 | 3 | 4;
   /** Show publication dates on cards (search results). */
   showPublished?: boolean;
+  /** The page's main grid: its first row loads eagerly and only the first cover with high priority. */
+  primary?: boolean;
 }
 
-const { books, level = 2, showPublished = false } = Astro.props;
+const { books, level = 2, showPublished = false, primary = false } = Astro.props;
 ---
 
 {books.length > 0 ? (
   <ul class="book-grid">
     {books.map((book, index) => (
       <li>
-        <BookCard book={book} priority={index < 6} level={level} showPublished={showPublished} />
+        <BookCard book={book} priority={!primary || index >= 6 ? 'lazy' : index === 0 ? 'high' : 'eager'} level={level} showPublished={showPublished} />
       </li>
     ))}
   </ul>

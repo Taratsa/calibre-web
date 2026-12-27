@@ -48,7 +48,7 @@ const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOM
       </div>
       <p class="section-desc">Buku yang paling sering diunduh dari situs ini.</p>
       <div class="popular-scroll" role="group" aria-labelledby="home-populer" tabindex="0">
-        <BookGrid books={topPopular} level={3} />
+        <BookGrid books={topPopular} level={3} primary />
       </div>
     </section>
   )}
@@ -60,7 +60,7 @@ const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOM
     </div>
     <p class="section-desc">Buku yang terakhir ditambahkan ke koleksi, dari yang paling baru.</p>
     <div class="popular-scroll" role="group" aria-labelledby="home-terbaru" tabindex="0">
-      <BookGrid books={items} level={3} />
+      <BookGrid books={items} level={3} primary={topPopular.length === 0} />
     </div>
   </section>
 

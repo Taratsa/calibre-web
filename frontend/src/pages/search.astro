@@ -537,7 +537,7 @@ const nothingFound =
         </aside>
         <div class="search-result-column">
           <div id="search-results" class="search-results">
-            <BookGrid books={shown} showPublished level={sectionLinks.length > 1 ? 3 : 2} />
+            <BookGrid books={shown} primary showPublished level={sectionLinks.length > 1 ? 3 : 2} />
           </div>
           {totalPages > 1 && (
             <nav class="search-pager" aria-label="Halaman hasil">
@@ -580,6 +580,8 @@ const nothingFound =
               >
                 <Cover
                   image={book.cover_url}
+                  size={book.cover_size}
+                  sizes="72px"
                   alt=""
                   width={72}
                   height={108}

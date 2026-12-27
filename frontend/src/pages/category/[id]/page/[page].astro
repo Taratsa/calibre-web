@@ -32,7 +32,7 @@ const decadeBase = `/category/${category.id}/`;
     <p>{total} buku dalam kategori ini.</p>
 
     <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} position="top" />
-    <BookGrid books={items} />
+    <BookGrid books={items} primary />
 
     <Pagination page={p} totalPages={totalPages} baseUrl={`/category/${category.id}`} />
   </DecadeLayout>
