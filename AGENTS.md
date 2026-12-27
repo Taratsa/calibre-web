@@ -310,8 +310,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   7+ plain words require floor(60%). Zero hits with ≤6 terms (count phrase words): retry plain words with
   `fuzziness: "1"`, phrases stay exact. No stemming or OCR repair. `frontend/src/utils/fulltext-snippet.ts`
   (`highlight`, `where`, `buildSnippet`) cuts around first matched token/phrase including fuzzy one-edit variants.
-- **Luxir 0.2.0-dev** nightly `3a98c2b` (`docker/luxir/Dockerfile`: mutable URL, update SHA-256 with URL;
-  expect reindex on upgrade). Compose `luxir` / `pustaka-luxir:nightly`, container `pustaka-luxir`, `luxir_data`,
+- **Luxir 0.2.0-dev** nightly `f7532e9` (`docker/luxir/Dockerfile`: mutable URL, update SHA-256 with URL;
+  expect reindex on upgrade). `f7532e9` reads index format 40 only and `3a98c2b` wrote 37: NEVER recreate `luxir` from
+  a rebuilt image on the old `luxir_data` volume (every collection fails to load, search is down); index into a new
+  volume first (`taratsa_backend fulltext-reindex` with `LUXIR_URL`/`LUXIR_ADMIN_URL` at a side instance), then swap.
+  Compose `luxir` / `pustaka-luxir:nightly`, container `pustaka-luxir`, `luxir_data`,
   `mem_limit: 3g`, `cpus: 4`. NO auth: internal `search_net` only (backend, Astro, Luxir), NEVER publish ports.
   `LUXIR_URL=http://luxir:9400`; backend also `LUXIR_ADMIN_URL=http://luxir:9402` for creation/swap. BM25 lacks
   Manticore proximity boost; rankings differ. Rollback `calibre-web:pre-luxir-20261222`, `pustaka-astro:pre-luxir-20261222`;
