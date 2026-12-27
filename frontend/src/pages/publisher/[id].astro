@@ -5,7 +5,7 @@ import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import YearTimeline from '~/components/YearTimeline.astro';
 import { getAllPublishers, booksByPublisher, paginate } from '~/data';
-import { booksOfDecade, booksOfYear, decadeCounts, decadeHref, decadeLabel, parseDecadeParam, parseYearParam, yearHref, yearTimeline } from '~/utils/decades';
+import { decadeCounts, periodFilter, yearTimeline } from '~/utils/decades';
 import { parsePage } from '~/utils/koleksi';
 
 const { id } = Astro.params;
@@ -17,16 +17,9 @@ const all = booksByPublisher(publisher.id).sort((a, b) =>
 );
 
 const base = `/publisher/${publisher.id}/`;
-// A year is the narrower filter, so it wins over `?dekade=`.
-const year = parseYearParam(Astro.url.searchParams.get('tahun'));
-const decade = year === undefined ? parseDecadeParam(Astro.url.searchParams.get('dekade')) : undefined;
 const counts = decadeCounts(all);
-const shown = year !== undefined ? booksOfYear(all, year) : decade !== undefined ? booksOfDecade(all, decade) : all;
-const filtered = year !== undefined || decade !== undefined;
-const period = year !== undefined ? String(year) : decade !== undefined ? decadeLabel(decade) : '';
-const hrefFor = year !== undefined
-  ? (target: number) => yearHref(base, year, target)
-  : decade !== undefined ? (target: number) => decadeHref(base, decade, target) : undefined;
+const { year, decade, shown, label: period, sidebarDecade, hrefFor } = periodFilter(all, Astro.url.searchParams, base);
+const filtered = period !== undefined;
 const { items, page: p, totalPages, total } = paginate(shown, filtered ? parsePage(Astro.url.searchParams.get('page')) : 1);
 ---
 
@@ -38,7 +31,7 @@ const { items, page: p, totalPages, total } = paginate(shown, filtered ? parsePa
 >
   <p><a href="/publisher/">‹ Semua penerbit</a></p>
   <h1>{publisher.name}</h1>
-  <DecadeLayout counts={counts} base={base} current={year === undefined ? decade : Math.floor(year / 10) * 10}>
+  <DecadeLayout counts={counts} base={base} current={sidebarDecade}>
     <YearTimeline years={yearTimeline(all)} undated={counts.undated} base={base} year={year} decade={decade} />
     <p>
       {filtered ? (

@@ -89,6 +89,36 @@ export function decadeHref(base: string, decade: DecadeBucket | undefined, page 
   return `${base}?${params}`;
 }
 
+/**
+ * The publication-period filter of a list page, from `?tahun=` or `?dekade=`. A year is the narrower filter, so it wins.
+ * `label` and `hrefFor` are unset without a filter; `sidebarDecade` is the row the decade sidebar marks.
+ */
+export function periodFilter<T extends Pick<BookSummary, 'pubdate' | 'timestamp'>>(books: T[], params: URLSearchParams, base: string) {
+  const year = parseYearParam(params.get('tahun'));
+  const decade = year === undefined ? parseDecadeParam(params.get('dekade')) : undefined;
+  if (year !== undefined) {
+    return {
+      year,
+      decade,
+      shown: booksOfYear(books, year),
+      label: String(year),
+      sidebarDecade: Math.floor(year / 10) * 10,
+      hrefFor: (page: number) => yearHref(base, year, page),
+    };
+  }
+  if (decade !== undefined) {
+    return {
+      year,
+      decade,
+      shown: booksOfDecade(books, decade),
+      label: decadeLabel(decade),
+      sidebarDecade: decade,
+      hrefFor: (page: number) => decadeHref(base, decade, page),
+    };
+  }
+  return { year, decade, shown: books, label: undefined, sidebarDecade: undefined, hrefFor: undefined };
+}
+
 export function decadeLabel(decade: DecadeBucket): string {
   return decade === 'none' ? 'Tanpa tahun terbit pasti' : `${decade}–${decade + 9}`;
 }

@@ -4,9 +4,10 @@ import BookGrid from '~/components/BookGrid.astro';
 import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
 import AuthorCloud from '~/components/AuthorCloud.astro';
+import YearTimeline from '~/components/YearTimeline.astro';
 import { getAllAuthors, booksByAuthor, paginate, authorText } from '~/data';
 import { authorByPathSegment, authorPath } from '~/utils/author-url';
-import { booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam } from '~/utils/decades';
+import { decadeCounts, periodFilter, yearTimeline } from '~/utils/decades';
 import { jsonLdText } from '~/utils/jsonld';
 import { parsePage } from '~/utils/koleksi';
 import { authorLabel } from '~/utils/authors';
@@ -25,10 +26,10 @@ const all = booksByAuthor(author.id).sort((a, b) =>
   (b.timestamp || '').localeCompare(a.timestamp || '')
 );
 
-const decade = parseDecadeParam(Astro.url.searchParams.get('dekade'));
 const counts = decadeCounts(all);
-const shown = decade === undefined ? all : booksOfDecade(all, decade);
-const { items, page: currentPage, totalPages, total } = paginate(shown, decade === undefined ? 1 : parsePage(Astro.url.searchParams.get('page')));
+const { year, decade, shown, label: period, sidebarDecade, hrefFor } = periodFilter(all, Astro.url.searchParams, baseUrl);
+const filtered = period !== undefined;
+const { items, page: currentPage, totalPages, total } = paginate(shown, filtered ? parsePage(Astro.url.searchParams.get('page')) : 1);
 
 const siteUrl = 'https://pustaka.taratsa.id';
 const authorUrl = `${siteUrl}${baseUrl}`;
@@ -41,11 +42,11 @@ const jsonLd = {
 ---
 
 <BaseLayout
-  title={`Pengarang: ${authorName}${decade === undefined ? '' : `, terbit ${decadeLabel(decade)}${currentPage > 1 ? `, halaman ${currentPage}` : ''}`}`}
+  title={`Pengarang: ${authorName}${filtered ? `, terbit ${period}${currentPage > 1 ? `, halaman ${currentPage}` : ''}` : ''}`}
   description={`${authorName} — ${all.length} buku di Pustaka Taratsa`}
   canonical={baseUrl}
   ogType="profile"
-  noindex={decade !== undefined}
+  noindex={filtered}
 >
   <Fragment slot="head">
     <script type="application/ld+json" set:html={jsonLdText(jsonLd)} />
@@ -53,16 +54,19 @@ const jsonLd = {
 
   <p><a href="/author/">‹ Semua pengarang</a></p>
   <h1>{authorName}</h1>
-  <DecadeLayout counts={counts} base={baseUrl} current={decade}>
+  <DecadeLayout counts={counts} base={baseUrl} current={sidebarDecade}>
+    <YearTimeline years={yearTimeline(all)} undated={counts.undated} base={baseUrl} year={year} decade={decade} />
     <p>
-      {decade === undefined ? `${total} buku oleh pengarang ini.` : `${total} dari ${all.length} buku oleh pengarang ini, terbit ${decadeLabel(decade)}.`}
+      {filtered ? (
+        <Fragment>{total} dari {all.length} buku oleh pengarang ini, terbit {period}. <a href={baseUrl}>Tampilkan semua</a></Fragment>
+      ) : `${total} buku oleh pengarang ini.`}
     </p>
 
-    {decade === undefined && cloud && <AuthorCloud text={cloud} />}
+    {!filtered && cloud && <AuthorCloud text={cloud} />}
 
-    <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} hrefFor={decade === undefined ? undefined : (target) => decadeHref(baseUrl, decade, target)} position="top" />
+    <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} hrefFor={hrefFor} position="top" />
     {total === 0 ? <p role="status">Tidak ada buku untuk tahun terbit ini.</p> : <BookGrid books={items} />}
 
-    <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} hrefFor={decade === undefined ? undefined : (target) => decadeHref(baseUrl, decade, target)} />
+    <Pagination page={currentPage} totalPages={totalPages} baseUrl={baseUrl} hrefFor={hrefFor} />
   </DecadeLayout>
 </BaseLayout>
