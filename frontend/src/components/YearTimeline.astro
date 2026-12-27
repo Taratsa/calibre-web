@@ -1,0 +1,58 @@
+---
+import type { DecadeBucket } from '~/utils/decades';
+
+export interface Props {
+  /** `[year, books]` for consecutive years, from `yearTimeline`. */
+  years: [number, number][];
+  /** Books without a trusted publication year, which the timeline leaves out. */
+  undated: number;
+  /** The decade filter in force; its years are highlighted. */
+  current?: DecadeBucket;
+}
+
+const { years, undated, current } = Astro.props;
+const numberFormat = new Intl.NumberFormat('id-ID');
+const dated = years.filter(([, count]) => count > 0);
+const peak = dated.reduce((best, row) => (row[1] > best[1] ? row : best), dated[0]);
+const inCurrent = (year: number) => typeof current !== 'number' || (year >= current && year < current + 10);
+---
+
+{dated.length > 1 && (
+  <section class="year-timeline" aria-labelledby="year-timeline-title">
+    <h2 id="year-timeline-title">Linimasa tahun terbit</h2>
+    <p class="year-timeline__note">
+      Terbanyak {peak[0]} ({numberFormat.format(peak[1])} buku).
+      {undated > 0 && ` ${numberFormat.format(undated)} buku tanpa tahun terbit pasti tidak ditampilkan.`}
+    </p>
+    <div class="year-timeline__bars" aria-hidden="true">
+      {years.map(([year, count]) => (
+        <span class:list={['year-timeline__year', { 'is-dim': !inCurrent(year) }]} title={`${year}: ${numberFormat.format(count)} buku`}>
+          {count > 0 && <span style={`height:${(count / peak[1]) * 100}%`} />}
+        </span>
+      ))}
+    </div>
+    <p class="year-timeline__axis" aria-hidden="true"><span>{years[0][0]}</span><span>{years[years.length - 1][0]}</span></p>
+    <details>
+      <summary>Angka per tahun</summary>
+      <ul>
+        {dated.map(([year, count]) => <li><span>{year}</span> <span>{numberFormat.format(count)} buku</span></li>)}
+      </ul>
+    </details>
+  </section>
+)}
+
+<style>
+  .year-timeline { margin: 0 0 1.25rem; padding: 0.9rem; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--surface-2); }
+  .year-timeline h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+  .year-timeline__note { margin: 0.25rem 0 0.75rem; color: var(--muted); font-size: 0.8rem; }
+  .year-timeline__bars { display: flex; align-items: stretch; gap: 1px; height: 6rem; border-bottom: 1px solid var(--border); }
+  .year-timeline__year { display: flex; flex: 1 1 0; min-width: 0; max-width: 1.5rem; flex-direction: column; justify-content: flex-end; }
+  .year-timeline__year:hover { background: var(--surface-3); }
+  .year-timeline__year span { display: block; min-height: 2px; background: var(--fg); opacity: 0.65; }
+  .year-timeline__year.is-dim span { opacity: 0.2; }
+  .year-timeline__axis { display: flex; justify-content: space-between; margin: 0.25rem 0 0.5rem; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+  .year-timeline summary { min-height: 24px; cursor: pointer; font-size: 0.8rem; color: var(--muted-strong); }
+  .year-timeline summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .year-timeline ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 0.25rem 1rem; max-height: 14rem; margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+  .year-timeline li { display: flex; justify-content: space-between; gap: 0.5rem; }
+</style>

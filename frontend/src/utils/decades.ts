@@ -8,12 +8,28 @@ export type DecadeBucket = number | 'none';
 const FIRST_DECADE = 1800;
 const LAST_DECADE = 2020;
 
-/** The decade a book was published in, from `reliablePubdate` so Calibre's import-date placeholder is never a year. */
-export function bookDecade(book: Pick<BookSummary, 'pubdate' | 'timestamp'>): DecadeBucket {
+/** The trusted publication year within the shown decades, from `reliablePubdate` so Calibre's import-date placeholder is never a year. */
+function bookYear(book: Pick<BookSummary, 'pubdate' | 'timestamp'>): number | undefined {
   const year = Number(reliablePubdate(book)?.slice(0, 4));
-  if (!Number.isInteger(year)) return 'none';
-  const decade = Math.floor(year / 10) * 10;
-  return decade >= FIRST_DECADE && decade <= LAST_DECADE ? decade : 'none';
+  return Number.isInteger(year) && year >= FIRST_DECADE && year <= LAST_DECADE + 9 ? year : undefined;
+}
+
+export function bookDecade(book: Pick<BookSummary, 'pubdate' | 'timestamp'>): DecadeBucket {
+  const year = bookYear(book);
+  return year === undefined ? 'none' : Math.floor(year / 10) * 10;
+}
+
+/** `[year, books]` for every year from the first to the last dated book, oldest first; empty years count 0. */
+export function yearTimeline(books: Pick<BookSummary, 'pubdate' | 'timestamp'>[]): [number, number][] {
+  const byYear = new Map<number, number>();
+  for (const book of books) {
+    const year = bookYear(book);
+    if (year !== undefined) byYear.set(year, (byYear.get(year) ?? 0) + 1);
+  }
+  if (byYear.size === 0) return [];
+  const first = Math.min(...byYear.keys());
+  const length = Math.max(...byYear.keys()) - first + 1;
+  return Array.from({ length }, (_, offset) => [first + offset, byYear.get(first + offset) ?? 0]);
 }
 
 export interface DecadeCounts {

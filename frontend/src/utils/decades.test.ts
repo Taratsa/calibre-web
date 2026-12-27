@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { BookSummary } from '~/data/types';
-import { bookDecade, booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam } from './decades';
+import { bookDecade, booksOfDecade, decadeCounts, yearTimeline, decadeHref, decadeLabel, parseDecadeParam } from './decades';
 
 function book(id: number, pubdate: string | null, timestamp = '2026-12-01T00:00:00+00:00'): BookSummary {
   return { id, pubdate, timestamp } as BookSummary;
@@ -49,4 +49,10 @@ describe('booksOfDecade / decadeHref / decadeLabel', () => {
   test('labels', () => {
     expect([decadeLabel(1960), decadeLabel('none')]).toEqual(['1960–1969', 'Tanpa tahun terbit pasti']);
   });
+});
+
+test('the year timeline fills gap years and leaves out untrusted dates', () => {
+  const book = (pubdate: string | null) => ({ pubdate, timestamp: '2024-05-01' });
+  expect(yearTimeline([book('1960-01-01'), book('1958-03-02'), book('1960-07-07'), book(null), book('2024-04-30'), book('1700-01-01')])).toEqual([[1958, 1], [1959, 0], [1960, 2]]);
+  expect(yearTimeline([book(null)])).toEqual([]);
 });

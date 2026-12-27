@@ -3,8 +3,9 @@ import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import DecadeLayout from '~/components/DecadeLayout.astro';
 import Pagination from '~/components/Pagination.astro';
+import YearTimeline from '~/components/YearTimeline.astro';
 import { getAllPublishers, booksByPublisher, paginate } from '~/data';
-import { booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam } from '~/utils/decades';
+import { booksOfDecade, decadeCounts, decadeHref, decadeLabel, parseDecadeParam, yearTimeline } from '~/utils/decades';
 import { parsePage } from '~/utils/koleksi';
 
 const { id } = Astro.params;
@@ -31,6 +32,7 @@ const { items, page: p, totalPages, total } = paginate(shown, decade === undefin
   <p><a href="/publisher/">‹ Semua penerbit</a></p>
   <h1>{publisher.name}</h1>
   <DecadeLayout counts={counts} base={base} current={decade}>
+    <YearTimeline years={yearTimeline(all)} undated={counts.undated} current={decade} />
     <p>
       {decade === undefined ? `${total} buku dari penerbit ini.` : `${total} dari ${all.length} buku dari penerbit ini, terbit ${decadeLabel(decade)}.`}
     </p>
