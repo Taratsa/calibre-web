@@ -33,8 +33,6 @@ pub const FIELDS: [&str; 10] = [
 pub const MAX_NOTE_CHARS: usize = 500;
 /// Bounds on the JSON body of `POST /api/admin/v1/books/<id>/changes`.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
-/// At most this many proposals can wait for approval at once, so a run-away agent cannot grow `app.db` forever.
-pub const MAX_PENDING: i64 = 500;
 /// Statuses accepted by the proposal list endpoint.
 pub const STATUSES: [&str; 5] = ["pending", "applying", "applied", "rejected", "failed"];
 

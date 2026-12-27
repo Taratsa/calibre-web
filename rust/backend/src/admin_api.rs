@@ -569,7 +569,6 @@ async fn library(
 enum ProposeOutcome {
     Created(Value),
     NotFound,
-    TooMany,
 }
 
 async fn metadata_settings(state: &Arc<AppState>) -> Result<crate::settings::Settings, Response> {
@@ -725,9 +724,6 @@ async fn propose(
                 return Ok(ProposeOutcome::NotFound);
             }
             drop(conn);
-            if crate::agent_changes::pending_count(&app_db)? >= crate::agent_changes::MAX_PENDING {
-                return Ok(ProposeOutcome::TooMany);
-            }
             let proposal = crate::agent_changes::create(&app_db, id, &changes, &note)?;
             Ok(ProposeOutcome::Created(json!({
                 "id": proposal,
@@ -744,10 +740,6 @@ async fn propose(
             reply(StatusCode::CREATED, value)
         }
         Ok(Ok(ProposeOutcome::NotFound)) => error(StatusCode::NOT_FOUND, "Book not found"),
-        Ok(Ok(ProposeOutcome::TooMany)) => error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many pending change proposals; wait for an administrator to review them",
-        ),
         Ok(Err(failure)) => {
             tracing::warn!(%failure, "admin api proposal failed");
             error(

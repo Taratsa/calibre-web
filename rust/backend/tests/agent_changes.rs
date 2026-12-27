@@ -691,6 +691,15 @@ async fn agent_proposals_need_a_real_admin_to_change_metadata() {
     .await;
     assert_eq!(r.status, StatusCode::CREATED);
     let selected_id = agent_json(&r.body)["id"].as_i64().unwrap();
+    // The queue has no size limit: a backlog past 500 does not refuse the next proposal.
+    let backlog = Connection::open(&f.app_db).unwrap();
+    backlog
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+             INSERT INTO agent_change (id, book_id, changes, note, status, created_at)
+             SELECT 100000 + i, 10, '{}', '', 'pending', '2020-01-01' FROM n",
+        )
+        .unwrap();
     let r = call(
         &f,
         "POST",
@@ -701,6 +710,12 @@ async fn agent_proposals_need_a_real_admin_to_change_metadata() {
     )
     .await;
     assert_eq!(r.status, StatusCode::CREATED);
+    backlog
+        .execute(
+            "DELETE FROM agent_change WHERE id BETWEEN 100001 AND 100600",
+            [],
+        )
+        .unwrap();
     let other_id = agent_json(&r.body)["id"].as_i64().unwrap();
     // The pending list is paged and reports the real total (not just the rows returned): page 2 of 2 holds the
     // older proposal, an out-of-range page clamps to the last, and a form with a page keeps it on the redirect.
