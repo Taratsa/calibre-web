@@ -45,6 +45,34 @@ export type TorrentMutable = {
   fresh: boolean;
 };
 
+export type TorrentHealth = 'sehat' | 'belum lengkap' | 'diperiksa' | 'berhenti' | 'tidak diketahui';
+
+export type TorrentHealthRow = { label: string; health: TorrentHealth; peers: number | null };
+
+/**
+ * Health of every torrent the page offers, from the seeder's own state. Transmission reports `seeding` only when our
+ * copy is complete; `downloading` means some files are missing from it.
+ */
+export function torrentHealth(torrent: TorrentInfo): TorrentHealthRow[] {
+  const listed: [string, TorrentBatch | null][] = [
+    ['Seluruh koleksi', torrent.full],
+    ...(torrent.batches.length ? torrent.batches : [torrent]).map((batch): [string, TorrentBatch] => [batch.name, batch]),
+    ['Metadata katalog', torrent.metadata],
+    ['Teks hasil OCR', torrent.ocr],
+  ];
+  return listed.flatMap(([label, item]) => {
+    if (!item) return [];
+    const status = item.seederStatus;
+    const health: TorrentHealth =
+      status === 'seeding' || status === 'waiting to seed' ? 'sehat'
+      : status === 'downloading' || status === 'waiting to download' ? 'belum lengkap'
+      : status === 'verifying' || status === 'waiting to verify' ? 'diperiksa'
+      : status === 'stopped' ? 'berhenti'
+      : 'tidak diketahui';
+    return [{ label, health, peers: item.seederPeers }];
+  });
+}
+
 /** A batch name as the backend makes it: `pustaka-20261218`, or `pustaka-20261218-2` for a second build that day. */
 export const BATCH_NAME = /^pustaka-\d{8}(-\d+)?$/;
 const HASH = /^[0-9a-f]{40}$/;

@@ -1,6 +1,6 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
-import { formatBytes, formatDate, parseTorrent, type TorrentBatch, type TorrentInfo } from '~/utils/torrent';
+import { formatBytes, formatDate, parseTorrent, torrentHealth, type TorrentBatch, type TorrentInfo } from '~/utils/torrent';
 
 export const prerender = false;
 
@@ -24,6 +24,11 @@ const metadata = torrent?.metadata ?? null;
 const ocr = torrent?.ocr ?? null;
 // The link is only worth showing as "everything" when what it names is a complete torrent.
 const pointsAtFull = Boolean(mutable && full && mutable.infohash === full.infohash);
+const health = torrent ? torrentHealth(torrent) : [];
+const healthy = health.filter((row) => row.health === 'sehat').length;
+const unknown = health.every((row) => row.health === 'tidak diketahui');
+const linkOk = mutable ? mutable.fresh && (!full || pointsAtFull) : null;
+const allOk = healthy === health.length && linkOk !== false;
 Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxage=60' : 'no-store');
 ---
 
@@ -55,6 +60,37 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
 
     {torrent ? (
       <>
+        <section class="health mb-10" aria-labelledby="kesehatan">
+          <h2 id="kesehatan">Status kesehatan torrent</h2>
+          <p class:list={['health__summary', unknown ? '' : allOk ? 'is-ok' : 'is-warn']}>
+            {unknown
+              ? 'Status penyemai sedang tidak dapat dibaca.'
+              : allOk
+                ? `Sehat: semua ${health.length} torrent disemai lengkap.`
+                : `Perlu perhatian: ${healthy} dari ${health.length} torrent disemai lengkap${linkOk === false ? ', dan tautan tetap belum mutakhir' : ''}.`}
+          </p>
+          <ul>
+            {health.map((row) => (
+              <li>
+                <span class="health__name">{row.label}</span>
+                <span class:list={['health__state', row.health === 'sehat' ? 'is-ok' : row.health === 'tidak diketahui' ? '' : 'is-warn']}>
+                  {row.health}{row.peers !== null && ` · ${row.peers} koneksi`}
+                </span>
+              </li>
+            ))}
+            {linkOk !== null && (
+              <li>
+                <span class="health__name">Tautan tetap</span>
+                <span class:list={['health__state', linkOk ? 'is-ok' : 'is-warn']}>{linkOk ? 'mutakhir' : 'belum mutakhir'}</span>
+              </li>
+            )}
+          </ul>
+          <p class="text-sm text-[var(--muted)]">
+            Dari penyemai kami saat halaman dibuat. “Belum lengkap” berarti sebagian berkas di torrent itu tidak dapat
+            kami bagikan; koneksi dari penyemai lain mungkin masih menyediakannya.
+          </p>
+        </section>
+
         <section class="mb-10" aria-labelledby="tetap">
           <h2 id="tetap">Tautan tetap (magnet mutable)</h2>
           {mutable ? (
@@ -281,6 +317,15 @@ Astro.response.headers.set('Cache-Control', torrent ? 'public, max-age=0, s-maxa
 </BaseLayout>
 
 <style>
+  .health ul { margin: 0.75rem 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
+  .health li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 1rem; padding: 0.4rem 0; border-bottom: 1px solid var(--border-subtle); font-size: 0.9rem; }
+  .health__name { min-width: 0; overflow-wrap: anywhere; }
+  .health__summary { margin: 0.5rem 0 0; font-weight: 600; }
+  .health__state { color: var(--muted-strong); }
+  .health__summary::before, .health__state::before { content: '○ '; }
+  .is-ok::before { content: '● '; }
+  .is-warn::before { content: '▲ '; }
+  .health__state.is-warn { color: var(--fg); font-weight: 600; }
   /* Links that act as buttons: side by side with a gap, stacking when the line is too narrow. */
   .button {
     display: inline-flex;

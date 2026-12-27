@@ -1,4 +1,4 @@
-import { formatBytes, formatDate, parseTorrent } from "./torrent";
+import { formatBytes, formatDate, parseTorrent, torrentHealth, type TorrentInfo } from "./torrent";
 
 const HASH = "580689645ab4eacba3de0a9f01dd7fe27130adf7";
 const good = {
@@ -275,4 +275,17 @@ describe("parseTorrent full", () => {
     ])
       expect(parseTorrent({ ...good, full: bad })?.full).toBeNull();
   });
+});
+
+test("health maps the seeder state of every offered torrent and skips missing collections", () => {
+  const item = (name: string, seederStatus: string | null) => ({ name, seederStatus, seederPeers: null });
+  const health = torrentHealth({
+    batches: [item("a", "seeding"), item("b", "downloading"), item("c", "verifying"), item("d", "stopped"), item("e", null)],
+    full: item("f", "waiting to seed"),
+    metadata: null,
+    ocr: null,
+  } as unknown as TorrentInfo);
+  expect(health.map((row) => [row.label, row.health])).toEqual([
+    ["Seluruh koleksi", "sehat"], ["a", "sehat"], ["b", "belum lengkap"], ["c", "diperiksa"], ["d", "berhenti"], ["e", "tidak diketahui"],
+  ]);
 });
