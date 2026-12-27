@@ -363,8 +363,8 @@ impl Luxir {
             .text()
             .await
             .map_err(|error| LuxirError(error.to_string()))?;
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|_| LuxirError(format!("HTTP {status}: {}", short(&text))))?;
+        let value = parse_response(&text)
+            .ok_or_else(|| LuxirError(format!("HTTP {status}: {}", short(&text))))?;
         Ok((status, value))
     }
 
@@ -811,8 +811,42 @@ fn facet_values(answer: Option<&Value>, name: &str) -> HashSet<i64> {
         .unwrap_or_default()
 }
 
+/// Luxir streams a large result as several JSON objects, one per line (100 documents each): join their `docs`. An
+/// `error` in any of them is kept, so a failure part way through is not read as a short result.
+fn parse_response(text: &str) -> Option<Value> {
+    let mut parts = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+    let mut answer = parts.next()?.ok()?;
+    for part in parts {
+        let mut part = part.ok()?;
+        let object = answer.as_object_mut()?;
+        if let Some(Value::Array(more)) = part.get_mut("docs").map(Value::take) {
+            match object.entry("docs").or_insert_with(|| json!([])) {
+                Value::Array(docs) => docs.extend(more),
+                _ => return None,
+            }
+        }
+        if let Some(error) = part.get_mut("error").map(Value::take) {
+            object.insert("error".to_owned(), error);
+        }
+    }
+    Some(answer)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_streamed_result_keeps_every_part() {
+        let answer = super::parse_response(
+            "{\"found\":3,\"docs\":[{\"id\":\"1\"}]}\n{\"docs\":[{\"id\":\"2\"},{\"id\":\"3\"}]}\n",
+        )
+        .unwrap();
+        assert_eq!(answer["found"], 3);
+        assert_eq!(answer["docs"].as_array().unwrap().len(), 3);
+        let failed = super::parse_response("{\"docs\":[]}\n{\"error\":{\"code\":\"x\"}}").unwrap();
+        assert!(failed.get("error").is_some());
+        assert!(super::parse_response("{\"docs\":[]}\n{\"do").is_none());
+    }
+
     use super::*;
 
     fn parse(raw: &str) -> ParsedQuery {

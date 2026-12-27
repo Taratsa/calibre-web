@@ -312,7 +312,10 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   expect reindex on upgrade). `f7532e9` reads index format 40 only and `3a98c2b` wrote 37: NEVER recreate `luxir` from
   a rebuilt image on the old `luxir_data` volume (every collection fails to load, search is down); index into a new
   volume first (`taratsa_backend fulltext-reindex` with `LUXIR_URL`/`LUXIR_ADMIN_URL` at a side instance), then swap.
-  Compose `luxir` / `pustaka-luxir:nightly`, container `pustaka-luxir`, `luxir_data`,
+  `f7532e9` streams results over 100 documents as one JSON object per line (`luxir::parse_response` joins them).
+  The reindex skips books whose OCR cache this build cannot read (14 in 2026-12): copy their chunks from the old
+  instance (`_search` by `book`+`fmt`, `_update`) or they drop out of search.
+  Compose `luxir` / `pustaka-luxir:nightly`, container `pustaka-luxir`, `luxir_data_v40`,
   `mem_limit: 3g`, `cpus: 4`. NO auth: internal `search_net` only (backend, Astro, Luxir), NEVER publish ports.
   `LUXIR_URL=http://luxir:9400`; backend also `LUXIR_ADMIN_URL=http://luxir:9402` for creation/swap. BM25 lacks
   Manticore proximity boost; rankings differ. Rollback `calibre-web:pre-luxir-20261222`, `pustaka-astro:pre-luxir-20261222`;

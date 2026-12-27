@@ -151,7 +151,7 @@ services:
       - --server.workers=4
       - --server.http.threads=4
     volumes:
-      - luxir_data:/var/lib/luxir
+      - luxir_data_v40:/var/lib/luxir
     restart: unless-stopped
     mem_limit: 3g
     cpus: 4
@@ -243,4 +243,5 @@ networks:
     internal: true
 
 volumes:
-  luxir_data:
+  # Named after the index format: a Luxir that writes a new format gets a new volume (see AGENTS.md).
+  luxir_data_v40:

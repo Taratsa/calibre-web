@@ -18,6 +18,27 @@ fn article(words: &str, paragraphs: usize) -> String {
     paragraph.repeat(paragraphs)
 }
 
+/// Luxir splits results over 100 documents, so replacing a long book has to read every part of its old ids.
+#[tokio::test]
+#[ignore = "needs a scratch Luxir"]
+async fn a_long_book_is_replaced_and_deleted_completely() {
+    let luxir = Luxir::from_env().expect("LUXIR_URL");
+    for paragraphs in [250, 120] {
+        luxir
+            .replace_format(4200, "PDF", &article("ensiklopedia", paragraphs))
+            .await
+            .expect("replace long book");
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    }
+    luxir.delete_book(4200).await.expect("delete long book");
+    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    let page = luxir
+        .search_passages(&query("ensiklopedia"), 1, false)
+        .await
+        .expect("search");
+    assert_eq!(page.total_books, 0, "no old chunk survives");
+}
+
 #[tokio::test]
 #[ignore = "needs a scratch Luxir"]
 async fn a_book_is_replaced_searched_and_deleted() {
