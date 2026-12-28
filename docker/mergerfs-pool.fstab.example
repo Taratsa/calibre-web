@@ -1,6 +1,9 @@
 # Book pool for Calibre-Web: the existing library/ and the added volume. Append to /etc/fstab (one line), then
-# `sudo apt install mergerfs && sudo mkdir -p <pool> && sudo systemctl daemon-reload && sudo mount <pool>`.
+# `sudo apt install mergerfs && sudo mkdir -p /mnt/data/primary <pool> && sudo systemctl daemon-reload && sudo mount /mnt/data/primary && sudo mount <pool>`.
 # x-systemd.requires-mounts-for: no pool without the second disk. x-systemd.before=docker.service: a container that
 # started first would keep a dead view of the pool.
 # Type must be fuse.mergerfs: with type mergerfs, its mount helper passes nofail to FUSE and the mount fails.
-/home/devuser/workspaces/calibre-web/library:/mnt/data/books /mnt/data/pool fuse.mergerfs allow_other,category.create=mspmfs,ignorepponrename=true,cache.files=partial,moveonenospc=true,minfreespace=50G,fsname=books-pool,nofail,x-systemd.requires-mounts-for=/mnt/data,x-systemd.before=docker.service 0 0
+# mergerfs walks a branch path as the calling user, and the repo directory is closed (750) to the container user, so
+# library/ enters the pool through a bind mount at a path everyone can traverse.
+/home/devuser/workspaces/calibre-web/library /mnt/data/primary none bind,nofail 0 0
+/mnt/data/primary:/mnt/data/books /mnt/data/pool fuse.mergerfs allow_other,category.create=mspmfs,ignorepponrename=true,cache.files=partial,moveonenospc=true,minfreespace=50G,fsname=books-pool,nofail,x-systemd.requires-mounts-for=/mnt/data/primary,x-systemd.before=docker.service 0 0

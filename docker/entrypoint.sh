@@ -19,6 +19,12 @@ if [[ -n "${BOOKS_SENTINEL:-}" && ! -e "/calibre-books/$BOOKS_SENTINEL" ]]; then
     echo "[entrypoint] /calibre-books/$BOOKS_SENTINEL is missing (is the book pool mounted?)" >&2
     exit 1
 fi
+# Root can read every pool branch; the service user cannot if a parent of a branch is closed to it (mergerfs walks the
+# branch path as the caller) and would then see only the added disk. metadata.db lives on the primary branch.
+if [[ -n "${BOOKS_SENTINEL:-}" ]] && ! setpriv --reuid="$PUID" --regid="$PGID" --clear-groups test -r /calibre-books/metadata.db; then
+    echo "[entrypoint] user $PUID cannot see /calibre-books/metadata.db (primary pool branch unreadable)" >&2
+    exit 1
+fi
 
 mkdir -p /config/cache /config/ocr-cache/results
 chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null || true

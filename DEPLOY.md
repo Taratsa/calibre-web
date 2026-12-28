@@ -202,6 +202,8 @@ calibre-web/
 2. `.env`: `BOOKS_DIR=/mnt/data/pool`, `BOOKS_SENTINEL=.books-pool`.
 3. After the folders are in the pool, set "separate book files" to `/calibre-books` in `/admin/dbconfig`.
 
+- `library/` is pooled through the bind mount `/mnt/data/primary`: the pool must not name a branch under a directory the
+  container user cannot traverse, or that user sees only the added disk (root still sees both).
 - Restarting the pool breaks every running container's view of it: afterwards `docker compose restart`.
 - Containers refuse to start, and `build-frontend.sh` / `backup.sh` refuse to run, when the sentinel is missing.
 - A read that coincides with a file being replaced can fail once (`ESTALE`).
