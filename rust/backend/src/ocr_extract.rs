@@ -326,6 +326,9 @@ fn turboocr_mode() -> Result<String, OcrError> {
     }
 }
 
+#[path = "ocr_tesseract.rs"]
+mod tesseract;
+
 struct Streamed {
     content: String,
     page_count: i64,
@@ -546,7 +549,7 @@ fn extract_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed
         }
         Err(error) => return Err(OcrError::Unavailable(error.to_string())),
     }
-    match stream_pdf(pdf, on_progress) {
+    let remote = match stream_pdf(pdf, on_progress) {
         Err(OcrError::Unavailable(message))
             if DECODE_ERRORS.iter().any(|c| message.contains(c)) =>
         {
@@ -573,6 +576,21 @@ fn extract_pdf(pdf: &Path, on_progress: Option<Progress<'_>>) -> Result<Streamed
             };
             let _ = std::fs::remove_file(&copy);
             result
+        }
+        other => other,
+    };
+    match remote {
+        Err(error @ OcrError::Unavailable(_)) => {
+            let languages = std::env::var("TESSERACT_LANGS").unwrap_or_default();
+            if languages.trim().is_empty() {
+                return Err(error);
+            }
+            tracing::warn!(%error, "TurboOCR failed; trying local Tesseract");
+            tesseract::extract(pdf, &languages, on_progress).map_err(|local| {
+                // Preserve the remote failure class for the scan's retry/outage logic.
+                tracing::warn!(%local, "Local OCR failed; discarding partial text");
+                error
+            })
         }
         other => other,
     }

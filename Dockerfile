@@ -126,6 +126,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libstdc++6 \
     ghostscript \
     poppler-utils \
+    tesseract-ocr tesseract-ocr-ind tesseract-ocr-eng tesseract-ocr-nld \
     sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 

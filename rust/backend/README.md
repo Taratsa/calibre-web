@@ -226,6 +226,12 @@ The OCR cache key includes the book id, format, file name, size, modification ti
 (`src/ocr_status.rs`). Resolution and `TURBOOCR_MODE` are deliberately absent: changing either does not reprocess
 cached files. Replacing a PDF changes the source fingerprint, so the next scan extracts its text again.
 
+If TurboOCR fails (including outages), Compose tries local Tesseract with `TESSERACT_LANGS=ind+eng+nld`.
+Set `TESSERACT_LANGS=` to disable it. Outside Compose, opt in by setting the languages and installing
+Poppler utilities, GNU timeout, Tesseract and corresponding trained data. Each process handles one local
+book at a time, one CPU thread per page. Local text lacks TurboOCR's layout analysis and remains cached
+when the GPU returns. Failed or entirely blank local runs leave the original error and retry policy intact.
+
 PDF compression targets 300 dpi or, for oversized scans, a 3000 px long edge. Both modes raise the resolution when
 needed to preserve 2500 px on the long edge or the original size if smaller. This is not an OCR accuracy check.
 Use **Make a copy only** for review. **Compress and replace PDF** permanently replaces the original after checksum,
