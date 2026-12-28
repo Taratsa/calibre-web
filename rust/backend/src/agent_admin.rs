@@ -50,6 +50,7 @@ pub const FLASH_COOKIE: &str = "pustaka_agent_key";
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/admin/agent-changes", get(list))
+        .route("/admin/agent-changes/{id}/file", get(download_file))
         .route("/admin/agent-changes/{id}/approve", post(approve))
         .route("/admin/agent-changes/{id}/reject", post(reject))
         .route("/admin/agent-changes/apply", post(apply_many))
@@ -397,6 +398,46 @@ async fn access_revoke(
     }
 }
 
+async fn download_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    if let Err(response) = require_admin(&state, &headers, PAGE, FORBIDDEN).await {
+        return *response;
+    }
+    let db = state.app_db.clone();
+    let proposal = tokio::task::spawn_blocking(move || agent_changes::get(&db, id)).await;
+    let Ok(Ok(Some(row))) = proposal else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if row.status != "pending" || row.changes.get("replacement").is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(file) = tokio::fs::File::open(crate::agent_files::pending(&state.app_db, id)).await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let ext = if row.changes["replacement"]["format"] == "PDF" {
+        "pdf"
+    } else {
+        "epub"
+    };
+    (
+        [
+            ("content-type", "application/octet-stream".to_owned()),
+            (
+                "content-disposition",
+                format!("attachment; filename=proposal-{id}.{ext}"),
+            ),
+            ("cache-control", "private, no-store".to_owned()),
+            ("cloudflare-cdn-cache-control", "no-store".to_owned()),
+        ],
+        axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file)),
+    )
+        .into_response()
+}
+
 async fn approve(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -481,7 +522,7 @@ async fn apply_many(
     let outcome = tokio::task::spawn_blocking(move || {
         let mut outcome = BulkOutcome::default();
         for id in ids {
-            match agent_changes::approve(&app_db, &settings, id, admin_id, &ip) {
+            match agent_changes::approve(&app_db, &settings, id, admin_id, &ip, false) {
                 Ok(agent_changes::ApproveOutcome::Applied { .. }) => outcome.applied += 1,
                 Ok(agent_changes::ApproveOutcome::Failed(_)) => outcome.failed += 1,
                 Ok(
@@ -533,10 +574,18 @@ async fn decide(
     }
     let (app_db, settings) = (state.app_db.clone(), admin.settings.clone());
     let (admin_id, ip) = (admin.id, client_ip(&headers));
+    let confirmed = field(&form, "replace") == Some("yes");
     let outcome = tokio::task::spawn_blocking(move || -> Result<Outcome, rusqlite::Error> {
         if approve {
+            if !confirmed
+                && agent_changes::get(&app_db, id)?.is_some_and(|row| {
+                    row.status == "pending" && row.changes.get("replacement").is_some()
+                })
+            {
+                return Ok(Outcome::ConfirmFile);
+            }
             Ok(
-                match agent_changes::approve(&app_db, &settings, id, admin_id, &ip)? {
+                match agent_changes::approve(&app_db, &settings, id, admin_id, &ip, confirmed)? {
                     agent_changes::ApproveOutcome::Applied { .. } => Outcome::Applied,
                     agent_changes::ApproveOutcome::Failed(_) => Outcome::Failed,
                     agent_changes::ApproveOutcome::NotFound => Outcome::NotFound,
@@ -553,6 +602,7 @@ async fn decide(
     })
     .await;
     let location = match outcome {
+        Ok(Ok(Outcome::ConfirmFile)) => format!("{PAGE}?error=replace&id={id}{page}"),
         Ok(Ok(Outcome::Applied)) => format!("{PAGE}?done=approved&id={id}{page}"),
         Ok(Ok(Outcome::Rejected)) => format!("{PAGE}?done=rejected&id={id}{page}"),
         Ok(Ok(Outcome::Failed)) => format!("{PAGE}?error=failed&id={id}{page}"),
@@ -568,6 +618,7 @@ async fn decide(
 }
 
 enum Outcome {
+    ConfirmFile,
     Applied,
     Rejected,
     Failed,

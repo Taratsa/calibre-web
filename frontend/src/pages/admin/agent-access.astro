@@ -51,8 +51,8 @@ const completion = [
   <h1 class="plain-title">{t('Agent API keys', 'Kunci API agen')}</h1>
   <p class="plain-subtitle">
     {t(
-      'Bearer keys for the operator/agent API at /api/admin/v1/. Agents can read the library, submit metadata change proposals and follow them; nothing changes until an administrator approves it at Agent changes. Keys never allow deleting books, and revoking a key takes effect immediately.',
-      'Kunci bearer untuk API operator/agen di /api/admin/v1/. Agen dapat membaca katalog, mengusulkan perubahan metadata, dan memantau usulannya; tidak ada yang berubah sampai administrator menyetujuinya di Perubahan agen. Kunci tidak pernah mengizinkan penghapusan buku, dan pencabutan berlaku seketika.',
+      'Bearer keys for /api/admin/v1/ let agents read the library, propose metadata edits, upload proposed replacements for existing PDF or EPUB files, and track proposals. Only administrators can approve changes under Agent changes. Keys cannot delete books. Revocation takes effect immediately.',
+      'Kunci bearer untuk /api/admin/v1/ memungkinkan agen membaca katalog, mengusulkan perubahan metadata, mengunggah calon pengganti berkas PDF atau EPUB yang sudah ada, dan memantau usulan. Hanya administrator yang dapat menyetujui usulan di Perubahan agen. Kunci tidak dapat digunakan untuk menghapus buku. Pencabutan berlaku seketika.',
     )}
   </p>
 

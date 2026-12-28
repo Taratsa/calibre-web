@@ -164,7 +164,7 @@ static `ADMIN_API_TOKEN` environment variable (32+ characters) also works as an 
 the variable every route is 404. Reads are GET only (other methods on read routes: 405 once authenticated), every
 database is opened read-only, no secret is returned (no hashes, 2FA data, sessions, keys or token hashes), 60 failed
 attempts a minute per client address lock that address out (429; `Cf-Connecting-Ip`/`X-Forwarded-For`, else the socket
-peer). The host Caddy routes `/api/admin/v1` and `/api/admin/v1/*` to the backend (`@rust_admin_api`); lists take
+peer). nginx routes `/api/admin/v1` and `/api/admin/v1/*` to the backend; lists take
 `?limit=` (cap 500). While editing, call it on the Docker network or with `docker compose exec calibre-web-backend curl -H
 "Authorization: Bearer $ADMIN_API_TOKEN" http://127.0.0.1:8084/api/admin/v1/tasks?status=running`.
 
@@ -177,14 +177,47 @@ a proposal cannot clear a field (empty string/list, empty authors/tags/languages
 refused); the allowed fields and bounds are in `agent_changes::canonicalize`. Nothing touches `metadata.db` until a
 signed-in superadmin approves it at `/admin/agent-changes` (`src/agent_admin.rs` serves the session JSON
 `GET /api/admin/agent-changes?page=N` and the CSRF-protected form posts `POST /admin/agent-changes/<id>/approve|reject`;
-review 50 pending proposals per page, newest first. Select all on this page affects only those rows; Apply all pages includes every pending proposal.
-`POST /admin/agent-changes/apply` approves the ticked `ids` (`scope=selected`) or every pending proposal (`scope=all`) in
+review 50 pending proposals per page, newest first. Bulk actions never replace files.
+`POST /admin/agent-changes/apply` approves the ticked `ids` (`scope=selected`) or all pending metadata proposals (`scope=all`) in
 one request, applying each through the same `agent_changes::approve` path and redirecting with
 `?done=applied&count=N[&skipped=M]` or the single-decision error codes).
 Approval applies the edit through `bookedit::save_full` (one transaction, folder move for title/author edits, duplicate
 scan pending) and writes an `agent_change` audit row; the agent token cannot approve, and a non-admin session gets 403.
 The table is created by `authdb::ensure_schema`; a row caught in `applying` by a restart becomes `failed`.
 
+#### Propose a file replacement
+
+Set `AGENT_KEY` from `/admin/agent-access`. Send the file itself, not multipart or base64. For example:
+
+```bash
+api=https://pustaka.taratsa.id/api/admin/v1
+book=123
+auth="Authorization: Bearer $AGENT_KEY"
+curl -fsS -H "$auth" "$api/books/$book"
+curl --fail-with-body -H "$auth" -H 'Content-Type: application/pdf' \
+  --data-binary @corrected.pdf "$api/books/$book/replacements/pdf?note=Missing%20pages"
+# Replace 456 with the proposal id returned above (not the book id).
+curl -fsS -H "$auth" "$api/changes/456"
+```
+
+For EPUB use `/replacements/epub`, `application/epub+zip` and the `.epub` file. The JSON response has
+`id`, `book_id`, `status`, `note` and `changes.replacement` with `format`, `size`, `sha256`, `previous_size`
+and `previous_sha256`. Sizes are bytes. A `pending` proposal has not changed the book.
+
+`400` means invalid input or identical bytes; `404` can mean the book or format is missing. Notes allow up to
+500 characters without control characters. `413` means the body is too large (a proxy may impose a lower limit).
+`429` can mean both upload slots are busy or the shared 1,200 proposals/hour per client address limit was reached.
+`507` means pending storage is full; have an administrator review the backlog before retrying.
+
+For an existing format, `POST /api/admin/v1/books/<id>/replacements/pdf` (or `epub`) with the same bearer key,
+raw bytes (`curl --data-binary @book.pdf`), and optional URL-encoded `?note=...`. Limit 180 MiB per file, 2 GiB
+pending. A 201 returns the pending change ID, both sizes and SHA-256 digests. Only a signed-in administrator can
+download the pending attachment at `/admin/agent-changes/<id>/file`. Treat it as untrusted. Approval requires
+individual confirmation (`replace=yes`) and refuses changed bytes or a fixity mismatch. The previous file stays in
+`agent-files/<id>.original.<format>` beside `app.db` until manually removed. Rejection discards the staged upload.
+Run OCR and gallery scans to repopulate derived results for the new file.
+
+#### Manage keys
 Keys are managed at `/admin/agent-access` (Astro page `frontend/src/pages/admin/agent-access.astro`; `src/agent_keys.rs`
 owns the table): `GET /api/admin/agent-access` (session JSON: keys, `max_active`, `env_token`; never a token or hash),
 `POST /admin/agent-access/create` (form `name`, admin + CSRF) and `POST /admin/agent-access/<id>/revoke`. A created

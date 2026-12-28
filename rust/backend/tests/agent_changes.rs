@@ -7,9 +7,10 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use taratsa_backend::{AppState, router};
+use taratsa_backend::{AppState, fixity, router};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -18,7 +19,6 @@ const KEY: &[u8] = b"agent-changes-test-secret-key-012345";
 const PASSWORD_HASH: &str = "scrypt:32768:8:1$1yLzFeV2rbxMEaDC$948a24aa72cd2c4e8a079a0417a5140870e49c11175916e081f85da20862a206b2b8a881e821aa50c92e5d6405bdd39939e36c2ee9463a9f93cf6a8e474d0180";
 
 struct Fixture {
-    #[allow(dead_code)]
     dir: TempDir,
     app: axum::Router,
     app_db: std::path::PathBuf,
@@ -161,12 +161,7 @@ async fn call(
     cookie: Option<&str>,
     body: Option<String>,
 ) -> Reply {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::HOST, "pustaka.example")
-        .header(header::USER_AGENT, "agent-tests")
-        .header("x-forwarded-for", "203.0.113.9");
+    let mut builder = Request::builder().method(method).uri(uri);
     if let Some(token) = bearer {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -182,17 +177,31 @@ async fn call(
         }
         None => Body::empty(),
     };
-    let mut request = builder.body(body).unwrap();
+    let (parts, body) = send(f, builder, body).await;
+    Reply {
+        status: parts.status,
+        headers: parts.headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    }
+}
+
+async fn send(
+    f: &Fixture,
+    builder: axum::http::request::Builder,
+    body: Body,
+) -> (axum::http::response::Parts, axum::body::Bytes) {
+    let mut request = builder
+        .header(header::HOST, "pustaka.example")
+        .header(header::USER_AGENT, "agent-tests")
+        .header("x-forwarded-for", "203.0.113.9")
+        .body(body)
+        .unwrap();
     request
         .extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([10, 0, 1, 9], 4))));
     let response = f.app.clone().oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
-    Reply {
-        status: parts.status,
-        headers: parts.headers,
-        body: String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned(),
-    }
+    (parts, body.collect().await.unwrap().to_bytes())
 }
 
 async fn login(f: &Fixture, user: &str) -> String {
@@ -907,4 +916,243 @@ async fn agent_proposals_need_a_real_admin_to_change_metadata() {
     .await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert_eq!(r.location(), "/admin/agent-changes");
+
+    replacement_proposals().await;
+}
+
+fn pdf(width: i32) -> axum::body::Bytes {
+    use lopdf::{Document, dictionary};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "Resources" => dictionary! {},
+        "MediaBox" => vec![0.into(), 0.into(), width.into(), 100.into()]
+    });
+    doc.set_object(
+        pages,
+        dictionary! {"Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1},
+    );
+    let root = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+    doc.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes.into()
+}
+
+async fn upload_pdf(
+    f: &Fixture,
+    book: i64,
+    bytes: axum::body::Bytes,
+    expected: StatusCode,
+) -> serde_json::Value {
+    let request = Request::post(format!(
+        "/api/admin/v1/books/{book}/replacements/pdf?note=Corrected%20pages"
+    ))
+    .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+    .header(header::CONTENT_TYPE, "application/pdf");
+    let (parts, body) = send(f, request, Body::from(bytes)).await;
+    assert_eq!(parts.status, expected, "{}", String::from_utf8_lossy(&body));
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn replacement_proposals() {
+    let f = fixture();
+    let library = f.dir.path().join("library");
+    let path = library.join("Unknown/Book One (10)/Book One - Unknown.pdf");
+    let original = pdf(90);
+    let candidate = pdf(120);
+    let old_hash = hex::encode(Sha256::digest(&original));
+    let new_hash = hex::encode(Sha256::digest(&candidate));
+    std::fs::write(&path, &original).unwrap();
+    let meta = Connection::open(&f.metadata).unwrap();
+    meta.execute(
+        "UPDATE data SET uncompressed_size=? WHERE book=10",
+        [original.len() as i64],
+    )
+    .unwrap();
+    meta.execute("DELETE FROM data WHERE book=11", []).unwrap();
+    fixity::record_path(&f.app_db, &library, 10, "PDF", &path);
+    let db = fixity::open(&f.app_db).unwrap();
+    let baseline = || fixity::record_of(&db, 10, "PDF").unwrap().unwrap().sha256;
+    let status = |id: i64| {
+        db.query_row("SELECT status FROM agent_change WHERE id=?", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(baseline(), old_hash);
+    let (parts, _) = send(
+        &f,
+        Request::post("/api/admin/v1/books/10/replacements/pdf"),
+        Body::from(candidate.clone()),
+    )
+    .await;
+    assert_eq!(parts.status, StatusCode::UNAUTHORIZED);
+    upload_pdf(
+        &f,
+        10,
+        "%PDF-1.5\ninvalid\n%%EOF".into(),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    upload_pdf(&f, 10, original.clone(), StatusCode::BAD_REQUEST).await;
+    for book in [11, 999] {
+        upload_pdf(&f, book, candidate.clone(), StatusCode::NOT_FOUND).await;
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM agent_change", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    let admin = login(&f, "adminzxc").await;
+    let csrf = session_csrf(&f, &admin).await;
+    let editor = login(&f, "editor").await;
+    let review = async |action: &str, fields: &str| {
+        call(
+            &f,
+            "POST",
+            &format!("/admin/agent-changes/{action}"),
+            None,
+            Some(&admin),
+            Some(format!("csrf_token={csrf}{fields}")),
+        )
+        .await
+    };
+    let propose = async |bytes| {
+        upload_pdf(&f, 10, bytes, StatusCode::CREATED).await["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let files = f.dir.path().join("agent-files");
+    let rejected = propose(candidate.clone()).await;
+    review(&format!("{rejected}/reject"), "").await;
+    assert_eq!(status(rejected), "rejected");
+    assert!(!files.join(format!("{rejected}.pending")).exists());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(baseline(), old_hash);
+
+    let id = propose(candidate.clone()).await;
+    let (changes, note): (String, String) = db
+        .query_row(
+            "SELECT changes, note FROM agent_change WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(note, "Corrected pages");
+    assert_eq!(
+        agent_json(&changes)["replacement"],
+        serde_json::json!({
+            "format": "PDF", "size": candidate.len(), "sha256": new_hash,
+            "previous_size": original.len(), "previous_sha256": old_hash
+        })
+    );
+    let uri = format!("/admin/agent-changes/{id}/file");
+    let anonymous = call(&f, "GET", &uri, Some(TOKEN), None, None).await;
+    assert!(anonymous.location().starts_with("/login"));
+    let denied = call(&f, "GET", &uri, None, Some(&editor), None).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let request = Request::get(&uri).header(header::COOKIE, &admin);
+    let (parts, bytes) = send(&f, request, Body::empty()).await;
+    assert_eq!(parts.status, StatusCode::OK);
+    assert_eq!(
+        parts.headers[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert!(
+        parts.headers[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+    assert_eq!(bytes, candidate);
+
+    for scope in [format!("&scope=selected&ids={id}"), "&scope=all".to_owned()] {
+        let reply = review("apply", &scope).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER);
+        assert_eq!(status(id), "pending");
+    }
+    let approve = format!("{id}/approve");
+    let reply = review(&approve, "").await;
+    assert!(reply.location().contains("?error=replace"));
+    assert_eq!(status(id), "pending");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(baseline(), old_hash);
+    let reply = review(&approve, "&replace=yes").await;
+    assert_eq!(status(id), "applied", "{}", reply.location());
+    assert_eq!(std::fs::read(&path).unwrap(), candidate);
+    assert_eq!(baseline(), new_hash);
+    assert!(
+        std::fs::read_dir(&files).unwrap().any(|entry| {
+            std::fs::read(entry.unwrap().path()).is_ok_and(|bytes| bytes == original)
+        }),
+        "the original PDF must be retained"
+    );
+    let previous: String = db
+        .query_row(
+            "SELECT previous_sha256 FROM fixity_file WHERE book_id=10 AND format='PDF'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(previous, old_hash);
+    let size: i64 = meta
+        .query_row(
+            "SELECT uncompressed_size FROM data WHERE book=10 AND format='PDF'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(size, candidate.len() as i64);
+
+    // A legitimate, rebaselined edit of the same size still invalidates an earlier proposal.
+    let stale = propose(original).await;
+    let revised = pdf(130);
+    assert_eq!(revised.len(), candidate.len());
+    std::fs::write(&path, &revised).unwrap();
+    fixity::record_path(&f.app_db, &library, 10, "PDF", &path);
+    let reply = review(&format!("{stale}/approve"), "&replace=yes").await;
+    assert!(reply.location().contains("?error=failed"));
+    assert_eq!(status(stale), "failed");
+    assert_eq!(std::fs::read(&path).unwrap(), revised);
+    assert_eq!(baseline(), hex::encode(Sha256::digest(&revised)));
+
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, body) in [
+        ("mimetype", "application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        ),
+        (
+            "book.opf",
+            r#"<package><metadata/><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#,
+        ),
+        ("c.xhtml", "<html><body>Corrected</body></html>"),
+    ] {
+        zip.start_file(
+            name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    let epub = zip.finish().unwrap().into_inner();
+    let target = path.with_extension("epub");
+    std::fs::write(&target, b"old").unwrap();
+    meta.execute("INSERT INTO data (book, format, name, uncompressed_size) VALUES (10,'EPUB','Book One - Unknown',3)", []).unwrap();
+    let req = Request::post("/api/admin/v1/books/10/replacements/epub")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+    let (parts, body) = send(&f, req, Body::from(epub.clone())).await;
+    assert_eq!(parts.status, StatusCode::CREATED, "{:?}", body);
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    review(&format!("{id}/approve"), "&replace=yes").await;
+    assert_eq!(std::fs::read(target).unwrap(), epub);
+    assert_eq!(std::fs::read(path).unwrap(), revised);
 }

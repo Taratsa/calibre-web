@@ -16,7 +16,8 @@ and Docker sections at the end describe the original project, not this fork.*
 - **Deployment**: Docker Compose (Rust backend, Astro, Luxir), nginx in front of them, Cloudflare in front of nginx;
   `scripts/rebuildd.sh` reseeds and rebuilds the site when the library changes.
 
-Docs: [AGENTS.md](AGENTS.md) (operations, decisions, measurements) ·
+Docs: [Operator and agent API](rust/backend/README.md#operator-and-agent-api) (keys, metadata and file proposals) ·
+[AGENTS.md](AGENTS.md) (operations, decisions, measurements) ·
 [rust/backend/README.md](rust/backend/README.md) (routes, design, env vars) · [DEPLOY.md](DEPLOY.md) (deployment).
 
 ## Layout

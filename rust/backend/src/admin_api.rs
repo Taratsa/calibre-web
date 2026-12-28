@@ -7,8 +7,8 @@
 //!   hashes, revocable). The static `ADMIN_API_TOKEN` environment variable (32+ characters) still works as an ops
 //!   fallback. With neither a key nor the variable the API is off: every route answers 404 (not 401), so its
 //!   existence is not advertised.
-//! - Status reads are GET only and read-only. The only write is `POST /api/admin/v1/books/<id>/changes`, which stores a
-//!   PENDING metadata proposal in `app.db`; nothing in `metadata.db` changes until a signed-in administrator approves it
+//! - Status reads are GET only and read-only. Writes only stage metadata or file proposals;
+//!   nothing in `metadata.db` changes until a signed-in administrator approves it
 //!   at `/admin/agent-changes` (see `agent_changes.rs`). There is no delete endpoint, and a proposal cannot clear a field.
 //! - The token is compared in constant time for the environment token and by hash lookup for stored keys; wrong or
 //!   missing credentials are limited to 60 a minute per client address (the API is meant for internal tooling), after
@@ -72,6 +72,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/admin/v1/books/{id}/changes",
             post(propose).fallback(not_found),
+        )
+        .route(
+            "/api/admin/v1/books/{id}/replacements/{format}",
+            post(replace_file).fallback(not_found),
         )
         .route("/api/admin/v1/changes", read_only(changes))
         .route("/api/admin/v1/changes/{id}", read_only(change))
@@ -218,7 +222,7 @@ async fn index(
         StatusCode::OK,
         json!({
             "auth": "Authorization: Bearer <key from /admin/agent-access, or ADMIN_API_TOKEN>",
-            "writes": "metadata change proposals only; a superadmin must approve them at /admin/agent-changes",
+            "writes": "metadata and file replacement proposals only; a superadmin must approve them at /admin/agent-changes",
             "endpoints": {
                 "health": "uptime and workers",
                 "tasks": "?status=waiting|running|done|failed|cancelled&limit=N",
@@ -233,6 +237,7 @@ async fn index(
                 "books": "?q=<title|author|id>&limit=N — editable book metadata",
                 "book": "books/<id> — one book's metadata",
                 "propose": "POST books/<id>/changes {\"changes\":{field:value},\"note\":\"...\"} — pending superadmin approval; no delete or clear",
+                "replacement": "POST books/<id>/replacements/<pdf|epub>?note=... — raw file bytes, existing format only, max 180 MiB, individual approval required",
                 "changes": "?status=pending|applying|applied|rejected|failed&book_id=N&limit=N",
                 "change": "changes/<id>",
             }
@@ -647,9 +652,108 @@ async fn book(
     }
 }
 
-/// `POST /api/admin/v1/books/<id>/changes`: store a pending metadata proposal. The body is
-/// `{"changes": {"field": value, ...}, "note": "optional"}`; validated by `agent_changes::canonicalize`. Nothing is
-/// applied here — a signed-in superadmin approves or rejects it at `/admin/agent-changes`.
+/// Authenticate before reading the raw file; never buffer the whole request in memory.
+async fn replace_file(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    PathParam((book, format)): PathParam<(i64, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::body::Body,
+) -> Response {
+    use crate::agent_files::{self, Refusal};
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    gate!(state, peer, headers);
+    let format = format.to_ascii_uppercase();
+    if !matches!(format.as_str(), "PDF" | "EPUB") {
+        return error(StatusCode::BAD_REQUEST, "Only PDF and EPUB are supported");
+    }
+    let note = query.get("note").map_or("", |n| n.trim()).to_owned();
+    if note.chars().count() > crate::agent_changes::MAX_NOTE_CHARS
+        || note.chars().any(char::is_control)
+    {
+        return error(StatusCode::BAD_REQUEST, "Invalid note");
+    }
+    let rate_key = format!("admin-api-proposals:{}", client_key(peer, &headers));
+    if !state
+        .limits
+        .allow(&rate_key, PROPOSALS_PER_HOUR, Duration::from_secs(3600))
+    {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many change proposals; try again later",
+        );
+    }
+    let settings = match metadata_settings(&state).await {
+        Ok(settings) => settings,
+        Err(response) => return response,
+    };
+    static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let Ok(permit) = UPLOADS.try_acquire() else {
+        return error(StatusCode::TOO_MANY_REQUESTS, "Replacement uploads busy");
+    };
+    let db = state.app_db.clone();
+    let dir = agent_files::directory(&db);
+    let unavailable = || {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Replacement storage unavailable",
+        )
+    };
+    let Ok(Ok((file, mut writer))) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        std::fs::create_dir_all(&dir)?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        let writer = tokio::fs::File::from_std(file.reopen()?);
+        Ok((file, writer))
+    })
+    .await
+    else {
+        return unavailable();
+    };
+    let mut stream = body.into_data_stream();
+    let mut bytes = 0;
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return error(StatusCode::BAD_REQUEST, "Incomplete upload");
+        };
+        bytes += chunk.len();
+        if bytes > agent_files::MAX_BYTES {
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "Replacement exceeds 180 MiB");
+        }
+        if writer.write_all(&chunk).await.is_err() {
+            return unavailable();
+        }
+    }
+    if writer.flush().await.is_err() {
+        return unavailable();
+    }
+    drop(writer);
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        agent_files::stage(&db, &settings, book, &format, &note, file)
+    })
+    .await
+    {
+        Ok(Ok(value)) => reply(StatusCode::CREATED, value),
+        Ok(Err(e)) => match e.downcast_ref::<Refusal>() {
+            Some(reason) => error(
+                match reason {
+                    Refusal::Missing => StatusCode::NOT_FOUND,
+                    Refusal::Full => StatusCode::INSUFFICIENT_STORAGE,
+                    _ => StatusCode::BAD_REQUEST,
+                },
+                &reason.to_string(),
+            ),
+            None => {
+                tracing::warn!(%e, book, "replacement staging failed");
+                unavailable()
+            }
+        },
+        Err(_) => unavailable(),
+    }
+}
+
 async fn propose(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

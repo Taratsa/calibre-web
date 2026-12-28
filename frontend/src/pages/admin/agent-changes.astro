@@ -67,6 +67,8 @@ const lastShown = pending.length ? firstShown + pending.length - 1 : 0;
 const pageHref = (target: number) => (target > 1 ? `/admin/agent-changes?page=${target}` : '/admin/agent-changes');
 
 const pager = pageWindow(pageNumber, pageCount);
+const hasMetadata = pending.some((proposal) => !proposal.changes.replacement);
+const bytes = new Intl.NumberFormat(english ? 'en' : 'id');
 
 const notices: [string, string, string][] = [
   ['done', 'approved', t('Change approved and applied.', 'Perubahan disetujui dan diterapkan.')],
@@ -75,7 +77,8 @@ const notices: [string, string, string][] = [
   ['error', 'conflict', t('That proposal was already decided.', 'Usulan itu sudah diputuskan.')],
   ['error', 'notfound', t('That proposal no longer exists.', 'Usulan itu sudah tidak ada.')],
   ['error', 'failed', t('The change could not be applied; see the error in Recent decisions.', 'Perubahan tidak dapat diterapkan; lihat galat di Keputusan terbaru.')],
-  ['error', 'select', t('Tick at least one proposal, or use Apply all.', 'Centang minimal satu usulan, atau gunakan Terapkan semua.')],
+  ['error', 'select', t('Select at least one metadata proposal.', 'Pilih minimal satu usulan metadata.')],
+  ['error', 'replace', t('Confirm the file replacement before approving.', 'Konfirmasikan penggantian berkas sebelum menyetujui.')],
   ['error', 'db', t('The proposal could not be saved. Nothing was written.', 'Usulan tidak dapat disimpan. Tidak ada yang ditulis.')],
 ];
 const notice = notices.find(([name, value]) => query.get(name) === value);
@@ -89,7 +92,7 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
   {bulkApplied > 0 && (
     <p class="flash flash-success" role="status">
       {t(`${bulkApplied} proposal${bulkApplied === 1 ? '' : 's'} approved and applied.`, `${bulkApplied} usulan disetujui dan diterapkan.`)}
-      {bulkSkipped > 0 && ` ${t(`${bulkSkipped} skipped; see Recent decisions.`, `${bulkSkipped} dilewati; lihat Keputusan terbaru.`)}`}
+      {bulkSkipped > 0 && ` ${t(`${bulkSkipped} skipped.`, `${bulkSkipped} dilewati.`)}`}
     </p>
   )}
   {notice && (
@@ -100,8 +103,8 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
   <h1 class="plain-title">{t('Agent change requests', 'Permintaan perubahan agen')}</h1>
   <p class="plain-subtitle">
     {t(
-      'Book metadata edits proposed by bots/AI agents through the admin API. Nothing changes until a signed-in administrator approves it. Agents cannot delete books or clear metadata.',
-      'Ubah metadata buku yang diusulkan bot/agen AI melalui API admin. Tidak ada yang berubah sampai administrator yang masuk menyetujuinya. Agen tidak dapat menghapus buku atau mengosongkan metadata.',
+      'Agent proposals require administrator approval. Bulk actions apply only to metadata. Review and approve each PDF or EPUB replacement separately. Agents cannot delete books or clear metadata.',
+      'Usulan agen memerlukan persetujuan administrator. Tindakan massal hanya berlaku untuk metadata. Tinjau dan setujui setiap penggantian PDF atau EPUB satu per satu. Agen tidak dapat menghapus buku atau mengosongkan metadata.',
     )}
   </p>
 
@@ -133,30 +136,31 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
             {pageNumber < pageCount && <a href={pageHref(pageNumber + 1)} rel="next">{t('Next', 'Berikutnya')}</a>}
           </nav>
         )}
-        <form id="bulk-apply" method="post" action="/admin/agent-changes/apply" class="agent-bulk">
+        {(hasMetadata || pageCount > 1) && <form id="bulk-apply" method="post" action="/admin/agent-changes/apply" class="agent-bulk">
           <input type="hidden" name="csrf_token" value={csrf} />
           <input type="hidden" name="page" value={pageNumber} />
           <label class="agent-inline-check">
-            <input type="checkbox" id="select-all-proposals" />
-            {t('Select all on this page', 'Pilih semua di halaman ini')}
+            <input type="checkbox" id="select-all-proposals" disabled={!hasMetadata} />
+            {t('Select all metadata on this page', 'Pilih semua metadata di halaman ini')}
           </label>
           <span id="bulk-selected-count" class="plain-muted" data-message={t('{n} selected', '{n} dipilih')} role="status" aria-live="polite"></span>
-          <button type="submit" name="scope" value="selected">{t('Apply selected', 'Terapkan yang dipilih')}</button>
+          <button type="submit" name="scope" value="selected" disabled={!hasMetadata}>{t('Apply selected', 'Terapkan yang dipilih')}</button>
           <button type="submit" name="scope" value="all" class="agent-button-quiet"
-            data-confirm={t('Apply every pending proposal across all pages, including any new arrivals?', 'Terapkan semua usulan di seluruh halaman, termasuk yang baru masuk?')}>
-            {t('Apply all pages', 'Terapkan semua halaman')} ({totalPending})
+            data-confirm={t('Apply all pending metadata edits across all pages, including new arrivals? Files will not be replaced.', 'Terapkan semua usulan metadata di seluruh halaman, termasuk yang baru masuk? Berkas tidak akan diganti.')}>
+            {t('Apply metadata on all pages', 'Terapkan metadata di semua halaman')}
           </button>
-        </form>
+        </form>}
         <ol class="agent-list">
           {pending.map((proposal) => {
-            const fields = Object.entries(proposal.changes);
+            const { replacement } = proposal.changes;
+            const fields = replacement ? [] : Object.entries(proposal.changes);
             return (
               <li class="agent-item" id={`proposal-${proposal.id}`}>
                 <div class="agent-item-head">
-                  <label class="agent-select">
+                  {!replacement && <label class="agent-select">
                     <input type="checkbox" name="ids" value={proposal.id} form="bulk-apply"
                       aria-label={t(`Select proposal #${proposal.id}`, `Pilih usulan #${proposal.id}`)} />
-                  </label>
+                  </label>}
                   <div class="agent-item-main">
                     <p class="agent-title">
                       <span class="plain-badge">#{proposal.id}</span>{' '}
@@ -170,7 +174,15 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
                     <form method="post" action={`/admin/agent-changes/${proposal.id}/approve`}>
                       <input type="hidden" name="csrf_token" value={csrf} />
                       <input type="hidden" name="page" value={pageNumber} />
-                      <button type="submit">{t('Approve and apply', 'Setujui dan terapkan')}</button>
+                      {replacement ? (
+                        <>
+                          <label class="agent-inline-check">
+                            <input type="checkbox" name="replace" value="yes" required autocomplete="off" />
+                            {t(`Replace the ${replacement.format} for book #${proposal.book_id}`, `Ganti ${replacement.format} buku #${proposal.book_id}`)}
+                          </label>{' '}
+                          <button type="submit">{t('Approve replacement', 'Setujui penggantian')}</button>
+                        </>
+                      ) : <button type="submit">{t('Approve and apply', 'Setujui dan terapkan')}</button>}
                     </form>
                     <form method="post" action={`/admin/agent-changes/${proposal.id}/reject`}>
                       <input type="hidden" name="csrf_token" value={csrf} />
@@ -179,7 +191,33 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
                     </form>
                   </div>
                 </div>
-                <details class="agent-diff">
+                {replacement ? (
+                  <div class="agent-diff">
+                    <a href={`/admin/agent-changes/${proposal.id}/file`} download>
+                      {t(`Download proposed ${replacement.format}`, `Unduh usulan ${replacement.format}`)}
+                    </a>{' '}
+                    {t('The original file will be kept after replacement.', 'Berkas asli tetap disimpan setelah diganti.')}
+                    <div class="plain-table-wrap">
+                      <table>
+                        <thead>
+                          <tr><th>{t('File', 'Berkas')}</th><th>{t('Size (bytes)', 'Ukuran (bita)')}</th><th>SHA-256</th></tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <th scope="row">{t('At submission', 'Saat diajukan')}</th>
+                            <td>{bytes.format(replacement.previous_size)}</td>
+                            <td><code class="agent-value">{replacement.previous_sha256}</code></td>
+                          </tr>
+                          <tr>
+                            <th scope="row">{t('Proposed', 'Usulan')}</th>
+                            <td>{bytes.format(replacement.size)}</td>
+                            <td><code class="agent-value">{replacement.sha256}</code></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : <details class="agent-diff">
                   <summary>
                     <span class="agent-preview">
                       {fields.map(([field, proposed]) => (
@@ -206,7 +244,7 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
                       </tbody>
                     </table>
                   </div>
-                </details>
+                </details>}
               </li>
             );
           })}
@@ -252,7 +290,10 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
             {recent.map((proposal) => (
               <tr>
                 <td>{proposal.id}</td>
-                <td><a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a></td>
+                <td>
+                  <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
+                  {proposal.changes.replacement && ` · ${t('File replacement', 'Penggantian berkas')} (${proposal.changes.replacement.format})`}
+                </td>
                 <td><span class="plain-badge">{STATUS_LABELS[proposal.status] ?? proposal.status}</span></td>
                 <td>{proposal.decided_by_name || '—'}</td>
                 <td>{proposal.applied_at || proposal.decided_at || '—'}</td>

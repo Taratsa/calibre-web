@@ -361,6 +361,15 @@ const SELECT: &str = "SELECT id, book_id, changes, note, status, created_at, dec
 /// Insert a validated proposal. The caller checks that the book exists and canonicalizes `changes`.
 pub fn create(app_db: &Path, book_id: i64, changes: &Value, note: &str) -> rusqlite::Result<i64> {
     let conn = authdb::open(app_db)?;
+    insert(&conn, book_id, changes, note)
+}
+
+pub(crate) fn insert(
+    conn: &Connection,
+    book_id: i64,
+    changes: &Value,
+    note: &str,
+) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO agent_change (book_id, changes, note, status, created_at)
          VALUES (?1, ?2, ?3, 'pending', ?4)",
@@ -449,6 +458,7 @@ pub fn reject(app_db: &Path, id: i64, admin: i64) -> rusqlite::Result<Decision> 
         params![id, admin, stamp()],
     )?;
     if changed == 1 {
+        crate::agent_files::discard(app_db, id);
         return Ok(Decision::Done);
     }
     let exists: bool = conn.query_row(
@@ -481,12 +491,13 @@ pub fn approve(
     id: i64,
     admin: i64,
     ip: &str,
+    confirm_file: bool,
 ) -> rusqlite::Result<ApproveOutcome> {
     let claimed = authdb::open(app_db)?;
     let changed = claimed.execute(
         "UPDATE agent_change SET status = 'applying', decided_by = ?2, decided_at = ?3
-         WHERE id = ?1 AND status = 'pending'",
-        params![id, admin, stamp()],
+         WHERE id = ?1 AND status = 'pending' AND (?4 OR json_type(changes,'$.replacement') IS NULL)",
+        params![id, admin, stamp(), confirm_file],
     )?;
     if changed == 0 {
         let exists: bool = claimed.query_row(
@@ -525,24 +536,33 @@ pub fn approve(
         Ok(value) => value,
         Err(error) => return fail(format!("stored change is not valid JSON: {error}")),
     };
-    let edit = match full_edit(&changes) {
-        Ok(edit) => edit,
-        Err(message) => return fail(message),
+    let result = if let Some(file) = changes.get("replacement") {
+        let result = crate::agent_files::apply(app_db, settings, id, book_id, file);
+        crate::agent_files::discard(app_db, id);
+        result.map_err(|e| e.to_string())
+    } else {
+        let edit = match full_edit(&changes) {
+            Ok(edit) => edit,
+            Err(message) => return fail(message),
+        };
+        let mut conn = match crate::authors::open_library(
+            &settings.metadata_db(),
+            Some(bookedit::title_regex(app_db)),
+        ) {
+            Ok(conn) => conn,
+            Err(error) => return fail(format!("The catalogue could not be opened: {error}")),
+        };
+        let env = bookedit::Env {
+            library: settings.book_path(),
+            unicode: settings.unicode_filename,
+            locale: "en",
+        };
+        bookedit::save_full(&mut conn, &env, book_id, &edit)
+            .map(|_| ())
+            .map_err(|error| error.message())
     };
-    let mut conn = match crate::authors::open_library(
-        &settings.metadata_db(),
-        Some(bookedit::title_regex(app_db)),
-    ) {
-        Ok(conn) => conn,
-        Err(error) => return fail(format!("The catalogue could not be opened: {error}")),
-    };
-    let env = bookedit::Env {
-        library: settings.book_path(),
-        unicode: settings.unicode_filename,
-        locale: "en",
-    };
-    match bookedit::save_full(&mut conn, &env, book_id, &edit) {
-        Ok(_) => {
+    match result {
+        Ok(()) => {
             let fields: Vec<String> = changes
                 .as_object()
                 .map(|object| object.keys().cloned().collect())
@@ -557,7 +577,9 @@ pub fn approve(
                  ON CONFLICT(id) DO UPDATE SET scan_pending = 1",
                 [],
             );
-            crate::fulltext_index::description_changed(&settings.metadata_db(), book_id);
+            if changes.get("replacement").is_none() {
+                crate::fulltext_index::description_changed(&settings.metadata_db(), book_id);
+            }
             let details = format!("Approved agent change #{id}: {}", fields.join(", "));
             authdb::audit_resource(
                 app_db,
@@ -570,7 +592,7 @@ pub fn approve(
             );
             Ok(ApproveOutcome::Applied { book_id })
         }
-        Err(error) => fail(error.message()),
+        Err(error) => fail(error),
     }
 }
 

@@ -4,7 +4,15 @@ export interface AgentProposal {
   id: number;
   book_id: number;
   book_title: string;
-  changes: Record<string, unknown>;
+  changes: Record<string, unknown> & {
+    replacement?: {
+      format: 'PDF' | 'EPUB';
+      size: number;
+      sha256: string;
+      previous_size: number;
+      previous_sha256: string;
+    };
+  };
   current: Record<string, unknown> | null;
   note: string;
   status: string;
