@@ -14,7 +14,8 @@ import { bookByPathSegment, bookPath } from '~/utils/book-url';
 import { descriptionToPlain } from '~/utils/description';
 import { reliablePubdate } from '~/utils/pubdate';
 import { bookCitations } from '~/utils/citation';
-import { fetchBookCounts, galleryHref } from '~/utils/gallery';
+import GalleryGrid from '~/components/GalleryGrid.astro';
+import { fetchGalleryPage, galleryHref } from '~/utils/gallery';
 
 const { id } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
@@ -161,11 +162,9 @@ const emotionNames: Record<string, string> = {
 const measure = Boolean(sentenceTone);
 const modelEmotions = (sentenceTone?.emotions ?? []).map(([code, share]) => `${emotionNames[code] ?? code} ${Math.round(share * 100)}%`);
 
-// The book's own photographs. This page is edge-cached for minutes, so one short request to the backend (a few
-// thousand ids and counts, cached a minute there) is cheap, and a failure only hides the link.
-const galleryCounts = await fetchBookCounts(1500);
-const galleryPhotos = galleryCounts.status === 'ok' ? galleryCounts.value.counts.get(book.id) ?? 0 : 0;
-const galleryNumber = new Intl.NumberFormat('id-ID');
+const galleryPage = await fetchGalleryPage(1, { book: book.id }, 1500);
+const gallery = galleryPage.status === 'ok' && galleryPage.value.items.length ? galleryPage.value : null;
+const galleryCount = gallery?.total.toLocaleString('id-ID');
 
 // "Buku serupa": ids from the corpus rebuild, resolved against the live catalog (a book removed since is dropped).
 const booksById = new Map(getAllBooks().map(b => [b.id, b]));
@@ -196,8 +195,8 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
         {[...ocrUrls.entries()].map(([format, link]) => (
           <a href={link.href} target="_blank" rel="noopener noreferrer">{link.label}</a>
         ))}
-        {galleryPhotos > 0 && (
-          <a href={galleryHref(1, book.id)}>Galeri ({galleryNumber.format(galleryPhotos)} gambar)</a>
+        {gallery && (
+          <a href={galleryHref(1, book.id)}>Galeri ({galleryCount} gambar)</a>
         )}
         <a id="staff-edit" class="staff-edit" href={`/admin/book/${book.id}`} rel="nofollow" hidden>Sunting buku</a>
         <script is:inline>
@@ -269,6 +268,7 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
         <div class="book-tabs__buttons" role="tablist" aria-label="Informasi buku" hidden>
           {text && <button type="button" role="tab" id="text-tab" aria-controls="text-panel">Tentang teks</button>}
           <button type="button" role="tab" id="citation-tab" aria-controls="citation-panel">Sitasi</button>
+          {gallery && <button type="button" role="tab" id="gallery-tab" aria-controls="gallery-panel">Gambar ({galleryCount})</button>}
         </div>
       {text && (
         <section class="book-text" id="text-panel" aria-labelledby="text-heading">
@@ -378,6 +378,15 @@ const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(
           </ul>
         </section>
       </section>
+      {gallery && (
+        <section id="gallery-panel" aria-labelledby="gallery-heading">
+          <h2 class="shelves-heading" id="gallery-heading">Gambar dalam buku</h2>
+          <GalleryGrid photos={gallery.items} label="Gambar dalam buku" titles={false} eager={0} />
+          {gallery.total > gallery.items.length && (
+            <p><a href={galleryHref(1, book.id)}>Lihat semua {galleryCount} gambar di Galeri →</a></p>
+          )}
+        </section>
+      )}
       </div>
       <details class="book-report" id="lapor">
         <summary>Laporkan kekeliruan metadata atau lisensi</summary>
