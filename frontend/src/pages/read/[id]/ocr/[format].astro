@@ -130,7 +130,14 @@ const contentHtml = unwrapRelativeLinks(document?.markdown_html ?? '').replace(
     headingIds.set(baseId, occurrence);
     const id = occurrence === 1 ? baseId : `${baseId}-${occurrence}`;
     toc.push({ id, level, text });
-    return `<${outTag}${attributes} id="${id}">${content}</${outTag}>`;
+    // A heading keeps one id (browsers ignore a second one). The book's own id moves to an empty anchor, so links
+    // inside the text that point at it still work.
+    let anchor = '';
+    const rest = attributes.replace(/\sid=(["'])(.*?)\1/i, (_whole, _quote: string, own: string) => {
+      if (own !== id) anchor = `<span id="${own}"></span>`;
+      return '';
+    });
+    return `<${outTag}${rest} id="${id}">${anchor}${content}</${outTag}>`;
   },
 );
 // Unique per-page description (title, authors, start of the text) instead of the site-wide default.

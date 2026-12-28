@@ -226,6 +226,13 @@ The OCR cache key includes the book id, format, file name, size, modification ti
 (`src/ocr_status.rs`). Resolution and `TURBOOCR_MODE` are deliberately absent: changing either does not reprocess
 cached files. Replacing a PDF changes the source fingerprint, so the next scan extracts its text again.
 
+For sparse newspaper scans, run `docker compose exec -T calibre-web-backend curl -fsS --data '43994' http://127.0.0.1:8084/internal/ocr/recover`.
+Select 1–100 comma-separated book IDs in priority order. This loopback-only job retries cached PDFs below 100
+alphabetic words (at least three letters) per page using TurboOCR only. It requires the same page count, at least
+100 words per page, 100 distinct words and twice the old word count. These checks measure density, not accuracy.
+Accepted replacements refresh Luxir and queue one text analysis. Follow or cancel on `/tasks` between files;
+OpenObserve: `taratsa_task_progress{task="Sparse OCR recovery"}`. A failed index write needs a full-text rebuild.
+
 If TurboOCR fails (including outages), Compose tries local Tesseract with `TESSERACT_LANGS=ind+eng+nld`.
 Set `TESSERACT_LANGS=` to disable it. Outside Compose, opt in by setting the languages and installing
 Poppler utilities, GNU timeout, Tesseract and corresponding trained data. Each process handles one local
@@ -429,7 +436,7 @@ state before `/files`, `Caddyfile.pre-rust-covers.2026-11-27` the `/download`-on
 
 ### Native exports
 
-`taratsa_backend export <library-dir> <book-id> <pdf|epub> <new-output-file>` embeds catalogue metadata in one copy outside the library. The directory contains `metadata.db` and the book folders. The destination must not exist. No OPF sidecar, cover sidecar, template engine or Calibre plugins are involved.
+`taratsa_backend export <library-dir> <book-id> <pdf|epub> <new-output-file> [books-dir]` embeds catalogue metadata in one copy outside the library. `library-dir` holds `metadata.db`; give `books-dir` only when the book folders are elsewhere (Calibre "separate book files"). The destination must not exist. No OPF sidecar, cover sidecar, template engine or Calibre plugins are involved.
 
 With `config_embed_metadata` enabled, signed downloads and OPDS share these exports. `src/export.rs` reads a checked metadata/format snapshot through [`Taratsa/calibre`](https://github.com/Taratsa/calibre/tree/main), pinned at `781ae7743402c1676c8283013dc7ccf05461dcaa`; our writers (`src/export/epub.rs`, `src/export/pdf.rs`) produce the embedded copy. The crate has no metadata-embedding API, so the format writers stay in this backend. The backend and the crate share one `rusqlite`/`sqlite3` version (`0.41.1`).
 

@@ -128,6 +128,9 @@ fn document_path(config: &Config, book: &Book, format: &str) -> Result<PathBuf, 
     }
 }
 
+#[path = "ocr_recovery.rs"]
+pub(crate) mod recovery;
+
 /// An owned [`CacheKey`].
 struct OwnedKey {
     book_id: i64,

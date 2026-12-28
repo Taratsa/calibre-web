@@ -505,6 +505,32 @@ fn prepare_pending<'a>(
         .collect()
 }
 
+// A sparse OCR retry changes the contents without changing the source filename.
+// Don't let a concurrent rebuild repopulate the old token cache during publication.
+static CORPUS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn replace_ocr(
+    cache: &Path,
+    name: &str,
+    publish: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), String> {
+    let directory = analysis_directory(cache)?;
+    let _guard = CORPUS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for path in [
+        directory.join(INPUT_MANIFEST),
+        token_cache_path(&directory, name),
+    ] {
+        if let Err(e) = fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("{}: {e}", path.display()));
+        }
+    }
+    publish().map_err(|e| e.to_string())
+}
+
 /// Aggregate the cached text of `entries` into the stored statistics; returns the number of documents used.
 #[tracing::instrument(
     level = "debug",
@@ -517,6 +543,9 @@ pub(crate) fn build_corpus(
     cache_directory: &Path,
     ctx: Option<&Ctx>,
 ) -> Result<usize, String> {
+    let _guard = CORPUS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let directory = analysis_directory(cache_directory)?;
     let inputs = current_manifest(entries, book_path, cache_directory);
     if let Some(documents) = unchanged_document_count(&directory, &inputs) {
@@ -1194,6 +1223,24 @@ mod tests {
         let start = text.find("\"built_at\":\"").unwrap() + "\"built_at\":\"".len();
         let end = start + text[start..].find('"').unwrap();
         format!("{}{}{}", &text[..start], value, &text[end..])
+    }
+
+    #[test]
+    fn same_key_recovery_discards_stale_tokens_and_manifest() {
+        let books = fixture_books();
+        let fixture = Fixture::new(&books);
+        fixture.rebuild();
+        let before = fixture.output("book_text.json");
+        let book = &books[0];
+        let name = cache_file_name(&source_key(&fixture.book_path, &book.entry()).unwrap());
+        replace_ocr(&fixture.cache_directory, &name, || {
+            fixture.write_source(book, &"newspaper recovery tajuk berita ".repeat(500));
+            Ok(())
+        })
+        .unwrap();
+        fixture.rebuild();
+        assert!(!before.contains("newspaper"));
+        assert!(fixture.output("book_text.json").contains("newspaper"));
     }
 
     #[test]

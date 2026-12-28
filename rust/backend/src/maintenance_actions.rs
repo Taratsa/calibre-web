@@ -26,6 +26,10 @@ const RECONNECT_MESSAGE: &str =
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/ocr/scan", post(crate::ocr_job::scan_handler))
+        .route(
+            "/internal/ocr/recover",
+            post(crate::ocr_extract::recovery::queue),
+        )
         .route("/analysis/run", post(crate::analysis_job::run_handler))
         .route("/entities/run", post(crate::entity_job::run_handler))
         // The admin prefix is what Caddy's existing `@flask path /admin*` matcher forwards to this backend.
