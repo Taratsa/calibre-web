@@ -742,7 +742,8 @@ async function loadBooks(
   // the version. A cover is normally written within minutes of the row (21.8k of 26.8k are a few seconds to hours
   // newer), and bumping every one of those would invalidate every cover URL at the CDN for nothing.
   const COVER_REWRITE_GRACE_S = 86_400;
-  const libraryRoot = dirname(DB_PATH);
+  // Calibre's "separate book files" setting puts the book folders away from metadata.db.
+  const libraryRoot = process.env.LIBRARY_BOOKS_DIR || dirname(DB_PATH);
   function coverVersion(book: BookRow): number {
     let version = 0;
     const ts = book.last_modified || book.timestamp;

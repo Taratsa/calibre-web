@@ -29,21 +29,27 @@ async fn main() {
         return;
     }
     if subcommand.as_deref() == Some("export") {
-        let (Some(library), Some(id), Some(format), Some(output), None) = (
+        let (Some(library), Some(id), Some(format), Some(output), books, None) = (
             args.next(),
             args.next().and_then(|s| s.parse::<i64>().ok()),
             args.next(),
             args.next(),
             args.next(),
+            args.next(),
         ) else {
             eprintln!(
-                "usage: taratsa_backend export <library-dir> <book-id> <pdf|epub> <new-output-file>"
+                "usage: taratsa_backend export <library-dir> <book-id> <pdf|epub> <new-output-file> [books-dir]"
             );
             std::process::exit(2);
         };
-        if let Err(error) =
-            taratsa_backend::export::to_file(library.as_ref(), id, &format, output.as_ref())
-        {
+        let books = books.as_ref().unwrap_or(&library);
+        if let Err(error) = taratsa_backend::export::to_file(
+            library.as_ref(),
+            books.as_ref(),
+            id,
+            &format,
+            output.as_ref(),
+        ) {
             eprintln!("export failed: {error:#}");
             std::process::exit(1);
         }

@@ -29,10 +29,23 @@ if [ -z "$BUN_HAVE" ] || [ "$(printf '%s\n%s\n' "$BUN_MIN" "$BUN_HAVE" | sort -V
     exit 1
 fi
 
+# Same value Compose mounts; unset means the book folders sit beside metadata.db.
+LIBRARY_BOOKS_DIR="${LIBRARY_BOOKS_DIR:-$(sed -n 's/^BOOKS_DIR=//p' "$SCRIPT_DIR/.env" 2>/dev/null)}"
+if [ -n "$LIBRARY_BOOKS_DIR" ] && [ ! -d "$LIBRARY_BOOKS_DIR" ]; then
+    echo "BOOKS_DIR $LIBRARY_BOOKS_DIR is missing (volume not mounted?)" >&2
+    exit 1
+fi
+
+SENTINEL="$(sed -n 's/^BOOKS_SENTINEL=//p' "$SCRIPT_DIR/.env" 2>/dev/null)"
+if [ -n "$SENTINEL" ] && [ ! -e "${LIBRARY_BOOKS_DIR:-$SCRIPT_DIR/library}/$SENTINEL" ]; then
+    echo "${LIBRARY_BOOKS_DIR:-$SCRIPT_DIR/library}/$SENTINEL is missing (is the book pool mounted?)" >&2
+    exit 1
+fi
 echo "=== 1/3 Seeding frontend data from live DBs ==="
 cd "$SCRIPT_DIR/frontend"
 CALIBRE_DB_PATH="$CALIBRE_DB" APP_DB_PATH="$APP_DB" OCR_CACHE_DIR="$SCRIPT_DIR/data/ocr-cache/results" \
     CLIPPINGS_DIR="$SCRIPT_DIR/data/clippings" \
+    LIBRARY_BOOKS_DIR="$LIBRARY_BOOKS_DIR" \
     bun scripts/seed.ts "$CALIBRE_DB"
 
 echo "=== 2/3 Building frontend image (code only; cached when unchanged) ==="

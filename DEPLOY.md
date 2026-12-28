@@ -193,3 +193,16 @@ calibre-web/
 ├── rust/
 └── library/
 ```
+
+## Book folders on a second volume (mergerfs)
+
+`metadata.db` stays in `library/`; only the book folders move to a pool (`docker/mergerfs-pool.fstab.example`).
+
+1. Mount the pool, then create the sentinel on the added disk: `touch /mnt/data/books/.books-pool`.
+2. `.env`: `BOOKS_DIR=/mnt/data/pool`, `BOOKS_SENTINEL=.books-pool`.
+3. After the folders are in the pool, set "separate book files" to `/calibre-books` in `/admin/dbconfig`.
+
+- Restarting the pool breaks every running container's view of it: afterwards `docker compose restart`.
+- Containers refuse to start, and `build-frontend.sh` / `backup.sh` refuse to run, when the sentinel is missing.
+- A read that coincides with a file being replaced can fail once (`ESTALE`).
+

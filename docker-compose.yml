@@ -79,6 +79,14 @@ services:
     volumes:
       - ./data:/config
       - ./library:/calibre-library
+      # Book folders when they live apart from metadata.db (Calibre "separate book files", set in /admin/dbconfig to
+      # /calibre-books). BOOKS_DIR must already exist: an unmounted pool then stops the container from starting.
+      - type: bind
+        source: ${BOOKS_DIR:-./library}
+        target: /calibre-books
+        bind:
+          create_host_path: false
+          propagation: rslave
       # seed.ts rewrites book-slugs.json after each catalog rebuild. Mount the DIRECTORY, not the file: a
       # single-file bind mount follows the inode, so a git stash/checkout/pull (which replaces the file) strands the
       # container on a deleted copy and new books 404 on /book/<id>/ until a restart.
@@ -205,7 +213,13 @@ services:
       - ./data/torrents/seeder:/config
       - ./data/torrents/stage:/downloads/complete
       - ./data/torrents/watch:/watch
-      - ./library:/library:ro
+      - type: bind
+        source: ${BOOKS_DIR:-./library}
+        target: /library
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rslave
       - ./docker/seeder/10-rpc-bind.sh:/custom-cont-init.d/10-rpc-bind.sh:ro
       - ./docker/seeder/state.sh:/custom-services.d/state:ro
     restart: unless-stopped

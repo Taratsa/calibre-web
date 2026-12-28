@@ -118,8 +118,22 @@ fn fingerprint(metadata: &std::fs::Metadata) -> FileIdentity {
     )
 }
 
-fn snapshot(library: &Library, id: i64, format: &str) -> Result<Snapshot> {
-    let catalog = library.books().get(BookId::new(id))?;
+fn snapshot(
+    library: &Library,
+    metadata_dir: &Path,
+    files: &Path,
+    id: i64,
+    format: &str,
+) -> Result<Snapshot> {
+    let mut catalog = library.books().get(BookId::new(id))?;
+    // The crate resolves book files beside metadata.db; Calibre's "separate book files" setting puts them elsewhere.
+    if files != metadata_dir {
+        let root = metadata_dir.canonicalize()?;
+        let paths = catalog.formats.iter_mut().map(|entry| &mut entry.path);
+        for path in paths.chain(catalog.cover_path.iter_mut()) {
+            *path = files.join(path.strip_prefix(&root)?);
+        }
+    }
     let entry = catalog
         .formats
         .iter()
@@ -166,7 +180,10 @@ fn open(library: &Path) -> calibre::Result<Library> {
 }
 
 struct Input {
+    /// Holds `metadata.db`.
     library: PathBuf,
+    /// Holds the book folders; the same directory unless the split setting is on.
+    files: PathBuf,
     id: i64,
     format: String,
     version: Option<String>,
@@ -175,7 +192,7 @@ struct Input {
 impl Input {
     fn render(&self, target: &Path) -> Result<()> {
         let library = open(&self.library)?;
-        let before = snapshot(&library, self.id, &self.format)?;
+        let before = snapshot(&library, &self.library, &self.files, self.id, &self.format)?;
         if let Some(version) = &self.version {
             let size = i64::try_from(before.stored_size).ok();
             ensure!(
@@ -196,26 +213,34 @@ impl Input {
             )?,
             _ => bail!("expected pdf or epub"),
         }
-        let after = snapshot(&library, self.id, &self.format)?;
+        let after = snapshot(&library, &self.library, &self.files, self.id, &self.format)?;
         ensure!(before == after, "book changed during export");
         Ok(())
     }
 }
 
 /// Operator export; publish only complete output and never overwrite an existing file.
-pub fn to_file(library: &Path, id: i64, format: &str, destination: &Path) -> Result<()> {
+pub fn to_file(
+    library: &Path,
+    files: &Path,
+    id: i64,
+    format: &str,
+    destination: &Path,
+) -> Result<()> {
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     ensure!(
-        !parent.canonicalize()?.starts_with(library.canonicalize()?),
+        !parent.canonicalize()?.starts_with(library.canonicalize()?)
+            && !parent.canonicalize()?.starts_with(files.canonicalize()?),
         "choose a destination outside the library"
     );
     let tmp = TempDir::new_in(parent)?;
     let target = tmp.path().join("export");
     Input {
         library: library.into(),
+        files: files.into(),
         id,
         format: format.to_ascii_lowercase(),
         version: None,
@@ -291,7 +316,8 @@ pub(crate) async fn prepare(
         });
     }
     let input = Input {
-        library: settings.book_path().into(),
+        library: settings.calibre_dir.clone(),
+        files: settings.book_path().into(),
         id,
         format: format.to_owned(),
         version: version.map(str::to_owned),

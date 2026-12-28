@@ -2043,9 +2043,38 @@ async fn opds_cover_returns_not_found_for_odd_ids_and_handles_identity() {
 
 #[tokio::test]
 async fn native_export_is_shared_by_opds_and_signed_downloads() {
+    export_is_shared(false).await;
+}
+
+/// Calibre's "separate book files" setting: metadata.db in one directory, the book folders in another.
+#[tokio::test]
+async fn native_export_reads_split_book_files() {
+    export_is_shared(true).await;
+}
+
+async fn export_is_shared(split: bool) {
     use lopdf::{Document, dictionary};
     let f = fixture(true);
-    let library = f._dir.path().join("library");
+    let database_dir = f._dir.path().join("library");
+    let library = if split {
+        let books = f._dir.path().join("books");
+        std::fs::create_dir(&books).unwrap();
+        for folder in ["Author", "No Publisher"] {
+            if database_dir.join(folder).exists() {
+                std::fs::rename(database_dir.join(folder), books.join(folder)).unwrap();
+            }
+        }
+        Connection::open(f._dir.path().join("app.db"))
+            .unwrap()
+            .execute(
+                "UPDATE settings SET config_calibre_split = 1, config_calibre_split_dir = ?1",
+                [books.to_str().unwrap()],
+            )
+            .unwrap();
+        books
+    } else {
+        database_dir.clone()
+    };
     let source = library.join("Author/Cafe (7)/Cafe Muller.pdf");
     let mut doc = Document::with_version("1.5");
     let pages = doc.new_object_id();
@@ -2058,7 +2087,7 @@ async fn native_export_is_shared_by_opds_and_signed_downloads() {
     doc.trailer.set("Root", root);
     doc.save(&source).unwrap();
     let original = std::fs::read(&source).unwrap();
-    let db = Connection::open(library.join("metadata.db")).unwrap();
+    let db = Connection::open(database_dir.join("metadata.db")).unwrap();
     db.execute_batch(
         "INSERT INTO tags (id, name) VALUES (1, 'Arts & Letters');
         INSERT INTO books_tags_link (book, tag) VALUES (7, 1);

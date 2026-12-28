@@ -23,7 +23,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "${HOME}/.config/pustaka/backup.env" ] && . "${HOME}/.config/pustaka/backup.env"
 
-LIBRARY="${LIBRARY:-$ROOT/library}"
+LIBRARY="${LIBRARY:-$ROOT/library}"   # holds metadata.db
+# Book folders; BOOKS_DIR in .env when "separate book files" is on. A missing directory must fail, not mirror nothing.
+BOOKS="${BOOKS:-$(sed -n 's/^BOOKS_DIR=//p' "$ROOT/.env" 2>/dev/null)}"
+BOOKS="${BOOKS:-$LIBRARY}"
+SENTINEL="$(sed -n 's/^BOOKS_SENTINEL=//p' "$ROOT/.env" 2>/dev/null)"
+if [ -n "$SENTINEL" ] && [ ! -e "$BOOKS/$SENTINEL" ]; then
+    echo "$BOOKS/$SENTINEL is missing (is the book pool mounted?)" >&2
+    exit 1
+fi
+[ -d "$BOOKS" ] || { echo "book folders missing: $BOOKS" >&2; exit 1; }
 DATA="${DATA:-$ROOT/data}"
 BACKEND_SERVICE="${BACKEND_SERVICE:-calibre-web-backend}"
 # Optional override; normally resolved from the Compose service so a rolling deploy does not leave this pointing at
@@ -86,18 +95,18 @@ stage() {
 
 run_restic() {
   # metadata.db is backed up from the consistent snapshot in $STAGE, not live
-  restic backup --tag pustaka --one-file-system --exclude "$LIBRARY/metadata.db*" "$LIBRARY" "$STAGE" "${KEPT[@]}"
+  restic backup --tag pustaka --one-file-system --exclude "$BOOKS/metadata.db*" "$BOOKS" "$STAGE" "${KEPT[@]}"
   restic check --read-data-subset=2%      # re-reads a slice of the repository every run
   restic forget --tag pustaka --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --prune
 }
 
 run_rclone() {
-  rclone sync "$LIBRARY" "$RCLONE_DEST/library" --checksum --fast-list --transfers 4 --exclude 'metadata.db*'
+  rclone sync "$BOOKS" "$RCLONE_DEST/library" --checksum --fast-list --transfers 4 --exclude 'metadata.db*'
   rclone sync "$STAGE" "$RCLONE_DEST/stage" --checksum
   [ -d "$KEPT_ORIGINALS" ] && rclone sync "$KEPT_ORIGINALS" "$RCLONE_DEST/pdf_compression" --checksum
   # `check` compares hashes on both sides; a destination without hashes (e.g. plain sftp) falls back to size and can
   # not prove the bytes, so --download re-reads them.
-  rclone check "$LIBRARY" "$RCLONE_DEST/library" --one-way --exclude 'metadata.db*' ${RCLONE_CHECK_FLAGS:---download}
+  rclone check "$BOOKS" "$RCLONE_DEST/library" --one-way --exclude 'metadata.db*' ${RCLONE_CHECK_FLAGS:---download}
 }
 
 confirm() {
@@ -143,9 +152,9 @@ cmd_restore_test() {
   case "$BACKUP_TOOL" in
     restic)
       while read -r _ path; do
-        restic restore latest --tag pustaka --target "$work/r" --include "$LIBRARY/$path" >/dev/null
+        restic restore latest --tag pustaka --target "$work/r" --include "$BOOKS/$path" >/dev/null
       done < "$work/sample.sha256"
-      (cd "$work/r$LIBRARY" && sha256sum -c --quiet "$work/sample.sha256") ;;
+      (cd "$work/r$BOOKS" && sha256sum -c --quiet "$work/sample.sha256") ;;
     rclone)
       while read -r _ path; do
         mkdir -p "$work/library/$(dirname "$path")"

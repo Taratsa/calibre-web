@@ -384,6 +384,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 
 ## Important Notes
 
+### Split book files (second volume)
+- `metadata.db` lives in `config_calibre_dir`; book folders in `Settings::book_path()` (split setting). Never join a
+  book path onto the database directory. `export.rs` re-roots the pinned crate's paths; `seed.ts` uses
+  `LIBRARY_BOOKS_DIR`; Compose/`backup.sh` use `BOOKS_DIR` (+ `BOOKS_SENTINEL`). See `DEPLOY.md`.
+
 ### DO NOT Touch
 - **NEVER modify or delete files in `library/` folder** - these contain production book files
 
@@ -538,7 +543,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   settings, webhook uploads); never alters Calibre schema/password hashes; settings re-read ≤1/s; WAL
   (`appdb_init::ensure_wal`).
 - **Signed URLs:** `signing.rs` uses UTC last_modified, size and renderer generation (`-r1` for native exports); bump the generation for incompatible representation changes. Sitemap URLs are stable.
-- **Metadata embedding:** `export.rs` reads a checked snapshot through the pinned `Taratsa/calibre` crate (`781ae774`, `rusqlite` 0.41.1 aligned), our `export/{epub,pdf}.rs` write the native copy, and signed files + OPDS share the versioned cache (`MAX_EXPORTS` 1, `EXPORT_CACHE_MB` 2048). EPUB validates ZIP CRC/mimetype/OPF but tolerates duplicate manifest hrefs and stale spine itemrefs (1404/1405), refusing encryption. PDF supports owner-password-only (empty user password) encryption by implicit lopdf decrypt + incremental re-encrypt (7921/7925/7958/40747); user-password PDFs refused; damaged xref rewritten + page-count-verified (646); stray content dictionary tolerated (40778). `malloc_trim(0)` after fresh exports; compose `mem_limit: 4g`. Busy export → 503; other failures and crawlers use stored bytes `private, no-store`. CLI `taratsa_backend export <library-dir> <id> <pdf|epub> <new-output-file>`.
+- **Metadata embedding:** `export.rs` reads a checked snapshot through the pinned `Taratsa/calibre` crate (`781ae774`, `rusqlite` 0.41.1 aligned), our `export/{epub,pdf}.rs` write the native copy, and signed files + OPDS share the versioned cache (`MAX_EXPORTS` 1, `EXPORT_CACHE_MB` 2048). EPUB validates ZIP CRC/mimetype/OPF but tolerates duplicate manifest hrefs and stale spine itemrefs (1404/1405), refusing encryption. PDF supports owner-password-only (empty user password) encryption by implicit lopdf decrypt + incremental re-encrypt (7921/7925/7958/40747); user-password PDFs refused; damaged xref rewritten + page-count-verified (646); stray content dictionary tolerated (40778). `malloc_trim(0)` after fresh exports; compose `mem_limit: 4g`. Busy export → 503; other failures and crawlers use stored bytes `private, no-store`. CLI `taratsa_backend export <library-dir> <id> <pdf|epub> <new-output-file> [books-dir]`.
 - **Readers:** `/read/<id>/pdf` (pdf.js 6.5.438), Readium manifests/members, EPUB shell, `/api/read/<id>/ocr*` Rust;
   `read.html` compiled in (edit + rebuild). `locale_table.txt` (`tools/gen_locale_table.py`) maps `Accept-Language`;
   rerun on translation changes. Astro `BACKEND_URL=...:8084`.

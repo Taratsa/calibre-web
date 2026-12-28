@@ -13,6 +13,13 @@ if ! id "$ABC_USER" >/dev/null 2>&1; then
 fi
 
 
+# With the book folders on a pool, BOOKS_SENTINEL names a file that exists only on the added disk. Without it the pool or
+# that disk is not mounted, and running would report books missing or write new ones to the wrong disk.
+if [[ -n "${BOOKS_SENTINEL:-}" && ! -e "/calibre-books/$BOOKS_SENTINEL" ]]; then
+    echo "[entrypoint] /calibre-books/$BOOKS_SENTINEL is missing (is the book pool mounted?)" >&2
+    exit 1
+fi
+
 mkdir -p /config/cache /config/ocr-cache/results
 chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null || true
 
