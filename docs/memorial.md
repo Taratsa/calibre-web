@@ -1,8 +1,12 @@
 # Memorial mailing-list snapshots
 
-`/memorial/` reads `frontend/src/data/memorial/` from the existing read-only Astro data mount. Without a snapshot the directory shows an empty state. Do not commit the messages. Check publication scope before installing a snapshot: `noindex` is not access control.
+Astro reads the committed zstd snapshots (Bun only: run the dev server with `bun --bun run dev`) from `frontend/src/data/memorial/` via the existing read-only Compose mount. Run the frontend from `frontend/`. No external mail service or separate snapshot transfer is needed. A missing catalogue produces an empty directory. These records are public in Git: `noindex` is not access control. Never add raw mailboxes, sessions or private ledgers.
 
-From the companion pustaka-taratsa-scraper checkout run `.venv/bin/python -m sources.memorial /path/to/staging/memorial`. Review the snapshot and install the complete directory under the data mount. Keep the previous snapshot available for rollback. Refresh after uploading new EPUBs; the page does not scrape live sources.
+## Refresh
+
+1. In the companion `pustaka-taratsa-scraper` checkout, run `.venv/bin/python -m sources.memorial /path/to/empty-staging-directory` on the reviewed sources and verified EPUB ledgers. Keep staging outside this checkout.
+2. From this repository root, run `bun scripts/export-memorial.ts /path/to/empty-staging-directory`. It checks IDs, month totals and zstd round trips before installing the files. Each plain JSON file below is stored with a `.zst` suffix. Pass a second directory to test elsewhere.
+3. Review the changed files, counts, publication scope and source links before committing. Remove any obsolete tracked months separately. Deploy the checkout and frontend together. No automatic upstream refresh occurs. Linux-Programming is a partial snapshot; IndoWLI is an index only.
 
 - `lists.json`: array of `{slug,name,note,count,months,books}`. Use trusted lowercase slugs, month keys `YYYY-MM` mapped to positive counts, and numeric Pustaka book IDs in `books` keyed by month. Include single-message months.
 - `<slug>/headers.json`: newest-first array of `[id,date,subject,sender]` strings. IDs are stable within a list. Dates begin with `YYYY-MM`.
