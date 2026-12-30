@@ -28,6 +28,8 @@ export interface AgentChangeList {
   pending: AgentProposal[];
   recent: AgentProposal[];
   pending_count: number;
+  /** Id of the newest pending proposal: the limit for bulk file replacement on all pages. */
+  latest_pending?: number;
   page?: number;
   per_page?: number;
   pages?: number;

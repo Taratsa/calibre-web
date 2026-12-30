@@ -67,7 +67,6 @@ const lastShown = pending.length ? firstShown + pending.length - 1 : 0;
 const pageHref = (target: number) => (target > 1 ? `/admin/agent-changes?page=${target}` : '/admin/agent-changes');
 
 const pager = pageWindow(pageNumber, pageCount);
-const hasMetadata = pending.some((proposal) => !proposal.changes.replacement);
 const bytes = new Intl.NumberFormat(english ? 'en' : 'id');
 
 const notices: [string, string, string][] = [
@@ -77,7 +76,7 @@ const notices: [string, string, string][] = [
   ['error', 'conflict', t('That proposal was already decided.', 'Usulan itu sudah diputuskan.')],
   ['error', 'notfound', t('That proposal no longer exists.', 'Usulan itu sudah tidak ada.')],
   ['error', 'failed', t('The change could not be applied; see the error in Recent decisions.', 'Perubahan tidak dapat diterapkan; lihat galat di Keputusan terbaru.')],
-  ['error', 'select', t('Select at least one metadata proposal.', 'Pilih minimal satu usulan metadata.')],
+  ['error', 'select', t('Select at least one proposal.', 'Pilih minimal satu usulan.')],
   ['error', 'replace', t('Confirm the file replacement before approving.', 'Konfirmasikan penggantian berkas sebelum menyetujui.')],
   ['error', 'db', t('The proposal could not be saved. Nothing was written.', 'Usulan tidak dapat disimpan. Tidak ada yang ditulis.')],
 ];
@@ -103,8 +102,8 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
   <h1 class="plain-title">{t('Agent change requests', 'Permintaan perubahan agen')}</h1>
   <p class="plain-subtitle">
     {t(
-      'Agent proposals require administrator approval. Bulk actions apply only to metadata. Review and approve each PDF or EPUB replacement separately. Agents cannot delete books or clear metadata.',
-      'Usulan agen memerlukan persetujuan administrator. Tindakan massal hanya berlaku untuk metadata. Tinjau dan setujui setiap penggantian PDF atau EPUB satu per satu. Agen tidak dapat menghapus buku atau mengosongkan metadata.',
+      'Agent proposals require administrator approval. Bulk actions replace PDF or EPUB files only when you tick the file replacement box; review the files first. Agents cannot delete books or clear metadata.',
+      'Usulan agen memerlukan persetujuan administrator. Tindakan massal mengganti berkas PDF atau EPUB hanya jika kotak penggantian berkas dicentang; tinjau berkasnya dulu. Agen tidak dapat menghapus buku atau mengosongkan metadata.',
     )}
   </p>
 
@@ -136,20 +135,25 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
             {pageNumber < pageCount && <a href={pageHref(pageNumber + 1)} rel="next">{t('Next', 'Berikutnya')}</a>}
           </nav>
         )}
-        {(hasMetadata || pageCount > 1) && <form id="bulk-apply" method="post" action="/admin/agent-changes/apply" class="agent-bulk">
+        <form id="bulk-apply" method="post" action="/admin/agent-changes/apply" class="agent-bulk">
           <input type="hidden" name="csrf_token" value={csrf} />
           <input type="hidden" name="page" value={pageNumber} />
           <label class="agent-inline-check">
-            <input type="checkbox" id="select-all-proposals" disabled={!hasMetadata} />
-            {t('Select all metadata on this page', 'Pilih semua metadata di halaman ini')}
+            <input type="checkbox" id="select-all-proposals" />
+            {t('Select all on this page', 'Pilih semua di halaman ini')}
           </label>
           <span id="bulk-selected-count" class="plain-muted" data-message={t('{n} selected', '{n} dipilih')} role="status" aria-live="polite"></span>
-          <button type="submit" name="scope" value="selected" disabled={!hasMetadata}>{t('Apply selected', 'Terapkan yang dipilih')}</button>
+          <label class="agent-inline-check">
+            <input type="checkbox" name="replace" value="yes" autocomplete="off" />
+            {t('Also replace files', 'Ganti berkas juga')}
+          </label>
+          <input type="hidden" name="until" value={data.latest_pending ?? 0} />
+          <button type="submit" name="scope" value="selected">{t('Apply selected', 'Terapkan yang dipilih')}</button>
           <button type="submit" name="scope" value="all" class="agent-button-quiet"
-            data-confirm={t('Apply all pending metadata edits across all pages, including new arrivals? Files will not be replaced.', 'Terapkan semua usulan metadata di seluruh halaman, termasuk yang baru masuk? Berkas tidak akan diganti.')}>
-            {t('Apply metadata on all pages', 'Terapkan metadata di semua halaman')}
+            data-confirm={t('Apply all pending proposals across all pages? Files are replaced only if "Also replace files" is ticked, and only for proposals that existed when this page loaded.', 'Terapkan semua usulan di seluruh halaman? Berkas hanya diganti jika "Ganti berkas juga" dicentang, dan hanya untuk usulan yang sudah ada saat halaman ini dimuat.')}>
+            {t('Apply on all pages', 'Terapkan di semua halaman')}
           </button>
-        </form>}
+        </form>
         <ol class="agent-list">
           {pending.map((proposal) => {
             const { replacement } = proposal.changes;
@@ -157,10 +161,10 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
             return (
               <li class="agent-item" id={`proposal-${proposal.id}`}>
                 <div class="agent-item-head">
-                  {!replacement && <label class="agent-select">
+                  <label class="agent-select">
                     <input type="checkbox" name="ids" value={proposal.id} form="bulk-apply"
                       aria-label={t(`Select proposal #${proposal.id}`, `Pilih usulan #${proposal.id}`)} />
-                  </label>}
+                  </label>
                   <div class="agent-item-main">
                     <p class="agent-title">
                       <span class="plain-badge">#{proposal.id}</span>{' '}

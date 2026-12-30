@@ -201,7 +201,13 @@ async fn list(
             .iter()
             .map(|proposal| item(proposal, metadata.as_ref(), &names))
             .collect();
+        // Upper bound for a bulk "all pages" file replacement: nothing newer than what this page saw.
+        let latest = agent_changes::pending_ids(&app_db)?
+            .last()
+            .copied()
+            .unwrap_or(0);
         Ok(json!({
+            "latest_pending": latest,
             "pending": pending,
             "recent": recent,
             "pending_count": total,
@@ -473,7 +479,8 @@ fn page_suffix(form: &[(String, String)]) -> String {
 }
 
 /// `POST /admin/agent-changes/apply`: approves several pending proposals in one request (admin + CSRF). `scope=all`
-/// applies every pending proposal; otherwise only the ticked `ids`. Each proposal goes through the same
+/// applies every pending proposal; otherwise only the ticked `ids`. File replacements need `replace=yes`, and with
+/// `scope=all` only those up to id `until` (the newest one the admin's page knew about). Each proposal goes through the same
 /// `agent_changes::approve` claim/apply path as a single decision, so a proposal already decided elsewhere is skipped,
 /// not re-applied. A failure on one book does not stop the rest; the redirect reports applied and skipped counts.
 async fn apply_many(
@@ -519,10 +526,33 @@ async fn apply_many(
     }
     let (app_db, settings) = (state.app_db.clone(), admin.settings.clone());
     let (admin_id, ip) = (admin.id, client_ip(&headers));
+    let confirmed = field(&form, "replace") == Some("yes");
+    let until = field(&form, "until").and_then(|value| value.parse::<i64>().ok());
+    // Ticked file replacements without the confirmation: apply nothing, so the admin can tick it and resubmit.
+    if !apply_all && !confirmed {
+        let (app_db, ids) = (app_db.clone(), ids.clone());
+        let unconfirmed = tokio::task::spawn_blocking(move || -> rusqlite::Result<bool> {
+            for id in ids {
+                if agent_changes::get(&app_db, id)?.is_some_and(|row| {
+                    row.status == "pending" && row.changes.get("replacement").is_some()
+                }) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await;
+        match unconfirmed {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => return redirect_303(&format!("{PAGE}?error=replace{page}")),
+            _ => return redirect_303(&format!("{PAGE}?error=db{page}")),
+        }
+    }
     let outcome = tokio::task::spawn_blocking(move || {
         let mut outcome = BulkOutcome::default();
         for id in ids {
-            match agent_changes::approve(&app_db, &settings, id, admin_id, &ip, false) {
+            let replace = confirmed && (!apply_all || until.is_some_and(|until| id <= until));
+            match agent_changes::approve(&app_db, &settings, id, admin_id, &ip, replace) {
                 Ok(agent_changes::ApproveOutcome::Applied { .. }) => outcome.applied += 1,
                 Ok(agent_changes::ApproveOutcome::Failed(_)) => outcome.failed += 1,
                 Ok(

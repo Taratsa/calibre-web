@@ -213,7 +213,8 @@ For an existing format, `POST /api/admin/v1/books/<id>/replacements/pdf` (or `ep
 raw bytes (`curl --data-binary @book.pdf`), and optional URL-encoded `?note=...`. Limit 180 MiB per file, 2 GiB
 pending. A 201 returns the pending change ID, both sizes and SHA-256 digests. Only a signed-in administrator can
 download the pending attachment at `/admin/agent-changes/<id>/file`. Treat it as untrusted. Approval requires
-individual confirmation (`replace=yes`) and refuses changed bytes or a fixity mismatch. The previous file stays in
+confirmation (`replace=yes`), one at a time or in bulk (`POST /admin/agent-changes/apply`; with `scope=all` only
+proposals up to id `until`, the newest the review page listed), and refuses changed bytes or a fixity mismatch. The previous file stays in
 `agent-files/<id>.original.<format>` beside `app.db` until manually removed. Rejection discards the staged upload.
 Run OCR and gallery scans to repopulate derived results for the new file.
 

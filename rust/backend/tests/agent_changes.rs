@@ -1074,6 +1074,15 @@ async fn replacement_proposals() {
         assert_eq!(reply.status, StatusCode::SEE_OTHER);
         assert_eq!(status(id), "pending");
     }
+    // Bulk: ticked files without the confirmation change nothing; "all" skips anything newer than `until`.
+    let reply = review("apply", &format!("&scope=selected&ids={id}")).await;
+    assert!(reply.location().contains("?error=replace"));
+    let older = id - 1;
+    review("apply", &format!("&scope=all&replace=yes&until={older}")).await;
+    review("apply", "&scope=all&replace=yes").await;
+    assert_eq!(status(id), "pending");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
     let approve = format!("{id}/approve");
     let reply = review(&approve, "").await;
     assert!(reply.location().contains("?error=replace"));
@@ -1152,7 +1161,21 @@ async fn replacement_proposals() {
     let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
         .as_i64()
         .unwrap();
-    review(&format!("{id}/approve"), "&replace=yes").await;
-    assert_eq!(std::fs::read(target).unwrap(), epub);
+    review("apply", &format!("&scope=all&replace=yes&until={id}")).await;
+    assert_eq!(status(id), "applied");
+    assert_eq!(std::fs::read(&target).unwrap(), epub);
+    // And a ticked one with the confirmation.
+    std::fs::write(&target, b"old").unwrap();
+    fixity::record_path(&f.app_db, &library, 10, "EPUB", &target);
+    let req = Request::post("/api/admin/v1/books/10/replacements/epub")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+    let (parts, body) = send(&f, req, Body::from(epub.clone())).await;
+    assert_eq!(parts.status, StatusCode::CREATED, "{:?}", body);
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    review("apply", &format!("&scope=selected&ids={id}&replace=yes")).await;
+    assert_eq!(status(id), "applied");
+    assert_eq!(std::fs::read(&target).unwrap(), epub);
     assert_eq!(std::fs::read(path).unwrap(), revised);
 }
