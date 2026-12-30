@@ -73,7 +73,11 @@ const related = msg
 <BaseLayout title={`${title} · Arsip Milis`} noindex={true}>
   <section class="mail">
     <nav aria-label="Jejak halaman">
-      <a href="/memorial/">Memorial</a> / Arsip milis {list && <a href={base}> / {list.name}</a>}
+      <a href="/memorial/">Memorial</a>
+      <span aria-hidden="true">/</span>
+      <a href="/memorial/">Arsip milis</a>
+      {list && <span aria-hidden="true">/</span>}
+      {list && <a href={base}>{list.name}</a>}
     </nav>
     {!list ? (
       <>
