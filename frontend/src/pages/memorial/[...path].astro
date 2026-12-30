@@ -63,7 +63,7 @@ const ym = msg?.[1].slice(0, 7) || month;
 const [source, body] = msg
   ? (await load<Record<string, [string, string | null]>>(`${dir}/${ym}.json.zst`))[msg[0]]
   : [];
-const epub = list?.slug === "indowli" ? 55698 : list?.books[ym];
+const epub = list?.slug === "indowli" ? 56016 : list?.books[ym];
 const title = msg?.[2] || list?.name || "Memorial";
 const related = msg
   ? filtered.filter((x) => x !== msg && topic(x[2]) === topic(msg[2])).slice(0, 10)
