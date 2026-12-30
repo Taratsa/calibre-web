@@ -12,8 +12,8 @@
 //!   POST /detect?threshold=0.45           body = page image (JPEG/PNG/WebP/...)
 //!                                         -> {"width","height","threshold","detections":[{x1,y1,x2,y2,score}]}
 //!
-//! The bind address is refused unless it is an IPv4 address in the Tailscale CGNAT range
-//! (100.64.0.0/10), so the server cannot be exposed on a LAN or public interface by mistake.
+//! The bind address is refused unless it is IPv4 loopback (behind a local reverse proxy) or in the Tailscale CGNAT
+//! range (100.64.0.0/10), so the server cannot be exposed on a LAN or public interface by mistake.
 
 use anyhow::{bail, Context, Result};
 use rfdetr_photo::Detector;
@@ -52,8 +52,8 @@ fn parse_args() -> Result<Config> {
     let model = model.context("--model is required")?;
     let bind: SocketAddr = bind.context("--bind is required (e.g. 100.73.167.16:8090)")?.parse()?;
     match bind.ip() {
-        std::net::IpAddr::V4(ip) if is_tailscale(ip) => {}
-        ip => bail!("refusing to bind {ip}: only Tailscale addresses (100.64.0.0/10) are allowed"),
+        std::net::IpAddr::V4(ip) if ip.is_loopback() || is_tailscale(ip) => {}
+        ip => bail!("refusing to bind {ip}: only loopback and Tailscale (100.64.0.0/10) addresses are allowed"),
     }
     let threads = threads.unwrap_or_else(default_threads);
     if threads == 0 {
