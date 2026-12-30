@@ -1,4 +1,6 @@
 import { getEntityNames } from '~/data';
+import { readDataJson } from '~/data/load';
+import type { EntityPage } from '~/data/types';
 import { ENTITY_KINDS, ENTITY_KIND_LABELS, entityHref } from './entities';
 
 type Entry = { name: string; href: string; label: string };
@@ -29,6 +31,28 @@ function directory() {
   return root;
 }
 
+const byBook = new Map<number, [Entry, number][]>();
+
+export function extractedEntities(ids: number[]) {
+  if (!byBook.size) {
+    const pages = readDataJson<Record<string, EntityPage>>('entity-pages', false);
+    for (const [key, page] of Object.entries(pages)) {
+      const [category, slug] = key.split('/');
+      const entry = { name: page.name, href: entityHref(category, slug)!, label: ENTITY_KIND_LABELS[ENTITY_KINDS[category]] };
+      for (const [id, count] of page.books) {
+        let entries = byBook.get(id);
+        if (!entries) byBook.set(id, entries = []);
+        entries.push([entry, count]);
+      }
+    }
+  }
+  const counts = new Map<Entry, number>();
+  for (const id of new Set(ids)) {
+    for (const [entry, count] of byBook.get(id) ?? []) counts.set(entry, (counts.get(entry) ?? 0) + count);
+  }
+  return ranked(counts);
+}
+
 /** Prefer the longest directory name at each position. Never join separate fields. */
 export function memorialEntities(fields: string[]) {
   const root = index ??= directory();
@@ -51,6 +75,10 @@ export function memorialEntities(fields: string[]) {
       if (match) counts.set(match, (counts.get(match) ?? 0) + 1);
     }
   }
+  return ranked(counts);
+}
+
+function ranked(counts: Map<Entry, number>) {
   return Object.values(ENTITY_KIND_LABELS).map(label => ({
     label,
     entries: [...counts].filter(([entry]) => entry.label === label).sort((a, b) => b[1] - a[1]).slice(0, 5),

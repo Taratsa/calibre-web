@@ -1,6 +1,6 @@
 ---
 import BaseLayout from "~/layouts/BaseLayout.astro";
-import { memorialEntities } from "~/utils/memorial-entities";
+import { extractedEntities, memorialEntities } from "~/utils/memorial-entities";
 import { loadMemorial as load, memorialLists, memorialRoot as root, memorialTotal as total, type MemorialList as List } from "~/utils/memorial";
 export const prerender = false;
 type Row = [string, string, string, string];
@@ -52,7 +52,12 @@ const [source, body] = msg
 const epub = list?.slug === "indowli" ? 55698 : list?.books[ym];
 const title = msg?.[2] || list?.name || "Memorial";
 const visible = filtered.slice((pg - 1) * 40, pg * 40);
-const entities = list ? memorialEntities(msg ? [msg[2], msg[3], body ?? ""] : visible.flatMap(x => [x[2], x[3]])) : [];
+const extracted = list && !msg && !q && visible.length
+  ? extractedEntities(epub ? [epub] : Object.values(list.books))
+  : [];
+const entities = extracted.length || !visible.length ? extracted : memorialEntities(
+  msg ? [msg[2], msg[3], body ?? ""] : visible.flatMap(x => [x[2], x[3]]),
+);
 const related = msg
   ? filtered.filter((x) => x !== msg && topic(x[2]) === topic(msg[2])).slice(0, 10)
   : [];
@@ -133,7 +138,11 @@ const related = msg
         {entities.length > 0 && (
           <section class="entities">
             <h2>Entitas terkait</h2>
-            <p>Nama yang cocok dengan direktori entitas dalam {msg && body ? "subjek, pengirim, dan isi pesan" : "subjek dan pengirim di halaman ini"}.</p>
+            {extracted.length ? (
+              <p>Entitas direktori yang diekstrak otomatis dari {month && list.books[month] ? `EPUB ${label(month)}` : "koleksi EPUB milis ini"}. Angka menunjukkan jumlah sebutan yang tercatat.</p>
+            ) : (
+              <p>Nama yang cocok dengan direktori entitas dalam {msg && body ? "subjek, pengirim, dan isi pesan" : "subjek dan pengirim di halaman ini"}.</p>
+            )}
             {entities.map(({ label, entries }) => (
               <div><strong>{label}:</strong> {entries.map(([entry, count], i) => (
                 <>{i > 0 && " · "}<a href={entry.href}>{entry.name}</a>{count > 1 && ` (${num(count)})`}</>
