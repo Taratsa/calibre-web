@@ -12,7 +12,8 @@ const base = `/memorial/${slug}/`;
 const params = Astro.url.searchParams;
 const q = (params.get("q") || "").trim().slice(0, 100);
 const month = params.get("bulan") || "";
-const sort = params.get("urut") === "topik" ? "topik" : "tanggal";
+const order = params.get("urut");
+const sort = order === "topik" || order === "terlama" ? order : "tanggal";
 const num = (n: number) => n.toLocaleString("id-ID");
 const label = (m: string) =>
   new Date(m + "-01T12:00:00Z").toLocaleDateString("id-ID", { year: "numeric", month: "long" });
@@ -30,6 +31,7 @@ const filtered = rows.filter(
     r[1].startsWith(month) && (!q || `${r[2]} ${r[3]}`.toLowerCase().includes(q.toLowerCase())),
 );
 if (sort === "topik") filtered.sort((a, b) => topic(a[2]).localeCompare(topic(b[2])));
+else if (sort === "terlama") filtered.reverse();
 const pos = id ? filtered.findIndex((x) => x[0] === id) : -1;
 const msg = filtered[pos];
 if (id && !msg) return new Response("Pesan tidak ditemukan", { status: 404 });
@@ -106,6 +108,7 @@ const related = msg
           />
           <select name="urut" aria-label="Urutan">
             <option value="tanggal">Terbaru</option>
+            <option value="terlama" selected={sort === "terlama"}>Terlama</option>
             <option value="topik" selected={sort === "topik"}>
               Menurut subjek
             </option>
