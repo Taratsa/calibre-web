@@ -1,0 +1,299 @@
+---
+import BaseLayout from "~/layouts/BaseLayout.astro";
+import { readFileSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
+export const prerender = false;
+type List = {
+  slug: string;
+  name: string;
+  note: string;
+  count: number;
+  months: Record<string, number>;
+  books: Record<string, number>;
+};
+type Row = [string, string, string, string];
+const root = resolve("src/data/memorial");
+const file = root + "/lists.json";
+const lists: List[] = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+const [slug, id, extra] = (Astro.params.path || "").split("/");
+const list = lists.find((x) => x.slug === slug);
+if ((slug && !list) || extra !== undefined)
+  return new Response("Arsip tidak ditemukan", { status: 404 });
+const base = `/memorial/${slug}/`;
+const params = Astro.url.searchParams;
+const q = (params.get("q") || "").trim().slice(0, 100);
+const month = params.get("bulan") || "";
+const sort = params.get("urut") === "topik" ? "topik" : "tanggal";
+const num = (n: number) => n.toLocaleString("id-ID");
+const label = (m: string) =>
+  new Date(m + "-01T12:00:00Z").toLocaleDateString("id-ID", { year: "numeric", month: "long" });
+const months = (x: List) => Object.keys(x.months).filter((m) => x.months[m] > 0);
+const total = (x: List) => months(x).reduce((n, m) => n + x.months[m], 0);
+const span = (x: List) => [months(x).at(-1), months(x)[0]].map((m) => label(m!)).join(" – ");
+const dir = list ? `${root}/${list.slug}` : "";
+const rows: Row[] = list ? JSON.parse(readFileSync(dir + "/headers.json", "utf8")) : [];
+const topic = (x: string) =>
+  x
+    .replace(/^(?:(?:re|fwd?|aw):\s*|\[[^\]]+\]\s*)+/i, "")
+    .trim()
+    .toLowerCase();
+const filtered = rows.filter(
+  (r) =>
+    r[1].startsWith(month) && (!q || `${r[2]} ${r[3]}`.toLowerCase().includes(q.toLowerCase())),
+);
+if (sort === "topik") filtered.sort((a, b) => topic(a[2]).localeCompare(topic(b[2])));
+const pos = id ? filtered.findIndex((x) => x[0] === id) : -1;
+const msg = filtered[pos];
+if (id && !msg) return new Response("Pesan tidak ditemukan", { status: 404 });
+const pg = Math.min(
+  Math.max(1, Math.ceil(filtered.length / 40)),
+  Math.max(1, Math.floor(Number(params.get("p")) || 1)),
+);
+const href = (key = "", page = pg) =>
+  base +
+  (key ? key + "/" : "") +
+  "?" +
+  new URLSearchParams({ bulan: month, q, urut: sort, p: String(page) });
+const ym = msg?.[1].slice(0, 7) || month;
+const [source, body] = msg ? JSON.parse(readFileSync(`${dir}/${ym}.json`, "utf8"))[msg[0]] : [];
+const epub = list?.slug === "indowli" ? 55698 : list?.books[ym];
+const title = msg?.[2] || list?.name || "Memorial";
+const related = msg
+  ? filtered.filter((x) => x !== msg && topic(x[2]) === topic(msg[2])).slice(0, 10)
+  : [];
+---
+
+<BaseLayout title={`${title} · Arsip Milis`} noindex={true}>
+  <section class="mail">
+    <nav aria-label="Jejak halaman">
+      <a href="/memorial/">Memorial</a> / Arsip milis {list && <a href={base}> / {list.name}</a>}
+    </nav>
+    {!list ? (
+      <>
+        <h1>Memorial</h1>
+        <p>Arsip milis Indonesia · {num(lists.reduce((n, x) => n + total(x), 0))} entri.</p>
+        {!lists.length && <p>Data arsip belum tersedia.</p>}
+        {lists.map((x) => (
+          <a class="entry" href={`/memorial/${x.slug}/`}>
+            <strong>{x.name}</strong>
+            <span>
+              {span(x)} · {x.note}
+            </span>
+            <b>{num(total(x))} →</b>
+          </a>
+        ))}
+      </>
+    ) : (
+      <>
+        <h1>{list.name}</h1>
+        <p>
+          {span(list)} · {num(total(list))} entri · {list.note}
+        </p>
+        <form action={base}>
+          <select name="bulan" aria-label="Bulan">
+            <option value="">Semua bulan</option>
+            {months(list).map((m) => (
+              <option value={m} selected={m === month}>
+                {label(m)} ({list.months[m]})
+              </option>
+            ))}
+          </select>
+          <input
+            name="q"
+            type="search"
+            aria-label="Subjek atau pengirim"
+            placeholder="Subjek atau pengirim"
+            value={q}
+            maxlength="100"
+          />
+          <select name="urut" aria-label="Urutan">
+            <option value="tanggal">Terbaru</option>
+            <option value="topik" selected={sort === "topik"}>
+              Menurut subjek
+            </option>
+          </select>
+          <button>Cari</button>
+        </form>
+        <div class="bar">
+          <a href={msg ? href() : base}>{msg ? "← Daftar pesan" : "Hapus filter"}</a>
+          <a
+            href={
+              epub
+                ? `/book/${epub}/`
+                : `/search?query=${encodeURIComponent(list.name.split(" ·")[0])}`
+            }
+          >
+            {epub ? "Buka EPUB" : "Cari koleksi EPUB"} ↗
+          </a>
+        </div>
+        {msg ? (
+          <article>
+            <h2>{msg[2]}</h2>
+            <p>
+              Dari: {msg[3]}
+              <br />
+              Tanggal: {msg[1]} ·{" "}
+              <a href={source} rel="noreferrer">
+                Sumber asli ↗
+              </a>
+            </p>
+            <pre>{body??'Hanya entri indeks yang tersimpan. Isi pesan tidak tersedia.'}</pre>
+            <nav class="bar">
+              {pos > 0 && (
+                <a href={href(filtered[pos - 1][0], Math.floor((pos - 1) / 40) + 1)}>
+                  ← Sebelumnya
+                </a>
+              )}
+              {filtered[pos + 1] && (
+                <a href={href(filtered[pos + 1][0], Math.floor((pos + 1) / 40) + 1)}>
+                  Berikutnya →
+                </a>
+              )}
+            </nav>
+            {related.length > 0 && (
+              <>
+                <h3>Subjek serupa</h3>
+                {related.map((x) => (
+                  <a class="entry" href={href(x[0], 1)}>
+                    {x[2]} · {x[3]} · {x[1]}
+                  </a>
+                ))}
+              </>
+            )}
+          </article>
+        ) : (
+          <>
+            <div class="entry labels">
+              <b>Subjek</b>
+              <b>Pengirim</b>
+              <b>Tanggal</b>
+            </div>
+            {filtered.slice((pg - 1) * 40, pg * 40).map((x) => (
+              <a class="entry" href={href(x[0])}>
+                <strong>{x[2]}</strong>
+                <span>{x[3]}</span>
+                <time>{x[1]}</time>
+              </a>
+            ))}
+            <nav class="bar">
+              {pg > 1 && <a href={href("", pg - 1)}>← Sebelumnya</a>}
+              <span>
+                {num(filtered.length)} entri · Halaman {pg}
+              </span>
+              {pg * 40 < filtered.length && <a href={href("", pg + 1)}>Berikutnya →</a>}
+            </nav>
+          </>
+        )}
+      </>
+    )}
+  </section>
+</BaseLayout>
+<style>
+  .mail {
+    padding: 2rem 0;
+    overflow-wrap: anywhere;
+    --rule: color-mix(in srgb, currentColor 20%, transparent);
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: Georgia, serif;
+    line-height: 1.15;
+    margin: 1.3rem 0 0.6rem;
+    font-weight: bold;
+  }
+  h1 {
+    font-size: clamp(2rem, 5vw, 3.8rem);
+  }
+  h2 {
+    font-size: 1.7rem;
+  }
+  p {
+    margin-bottom: 1.3rem;
+  }
+  nav,
+  .bar,
+  form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    align-items: center;
+  }
+  .bar {
+    justify-content: space-between;
+    padding: 1rem 0;
+  }
+  a {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  input,
+  button,
+  select {
+    font: inherit;
+    background: Canvas;
+    color: CanvasText;
+    padding: 0.55rem;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    max-width: 100%;
+  }
+  input {
+    flex: 1 1 14rem;
+  }
+  button {
+    background: #175752;
+    color: white;
+    padding-inline: 1.5rem;
+    cursor: pointer;
+  }
+  .entry {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 25% 10rem;
+    gap: 0.75rem;
+    padding: 0.7rem 0.4rem;
+    border-top: 1px solid var(--rule);
+    text-decoration: none;
+    font-size: 0.93rem;
+  }
+  .entry strong {
+    font-weight: 550;
+  }
+  .entry:hover,
+  .labels {
+    background: color-mix(in srgb, currentColor 7%, transparent);
+  }
+  .entry:hover strong {
+    text-decoration: underline;
+  }
+  time,
+  .labels,
+  pre {
+    font-family: monospace;
+  }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border-block: 1px solid var(--rule);
+    padding: 1rem 0;
+    line-height: 1.6;
+    font-size: 1rem;
+    background: transparent;
+    color: inherit;
+  }
+  @media (max-width: 680px) {
+    .entry {
+      grid-template-columns: 1fr auto;
+      gap: 0.3rem;
+    }
+    .entry strong {
+      grid-column: 1/-1;
+    }
+    .labels {
+      display: none;
+    }
+    time {
+      font-size: 0.78rem;
+    }
+  }
+</style>

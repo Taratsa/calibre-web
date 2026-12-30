@@ -81,3 +81,4 @@ run/
 
 # pdf.js runtime assets copied from node_modules by frontend/scripts/pdfjs-assets.ts (prebuild).
 frontend/public/pdfjs/
+/frontend/src/data/memorial/
