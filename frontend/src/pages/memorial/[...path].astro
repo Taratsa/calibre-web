@@ -1,25 +1,9 @@
 ---
 import BaseLayout from "~/layouts/BaseLayout.astro";
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { loadMemorial as load, memorialLists, memorialRoot as root, memorialTotal as total, type MemorialList as List } from "~/utils/memorial";
 export const prerender = false;
-type List = {
-  slug: string;
-  name: string;
-  note: string;
-  count: number;
-  months: Record<string, number>;
-  books: Record<string, number>;
-};
 type Row = [string, string, string, string];
-const root = resolve("src/data/memorial");
-async function load<T>(file: string): Promise<T> {
-  const bytes = await Bun.zstdDecompress(await readFile(file));
-  return JSON.parse(bytes.toString("utf8"));
-}
-const file = root + "/lists.json.zst";
-const lists: List[] = existsSync(file) ? await load<List[]>(file) : [];
+const lists = await memorialLists();
 const [slug, id, extra] = (Astro.params.path || "").split("/");
 const list = lists.find((x) => x.slug === slug);
 if ((slug && !list) || extra !== undefined)
@@ -33,7 +17,6 @@ const num = (n: number) => n.toLocaleString("id-ID");
 const label = (m: string) =>
   new Date(m + "-01T12:00:00Z").toLocaleDateString("id-ID", { year: "numeric", month: "long" });
 const months = (x: List) => Object.keys(x.months).filter((m) => x.months[m] > 0);
-const total = (x: List) => months(x).reduce((n, m) => n + x.months[m], 0);
 const span = (x: List) => [months(x).at(-1), months(x)[0]].map((m) => label(m!)).join(" – ");
 const dir = list ? `${root}/${list.slug}` : "";
 const rows: Row[] = list ? await load<Row[]>(dir + "/headers.json.zst") : [];
@@ -70,7 +53,11 @@ const related = msg
   : [];
 ---
 
-<BaseLayout title={`${title} · Arsip Milis`} noindex={true}>
+<BaseLayout
+  title={`${title} · Arsip Milis`}
+  noindex={true}
+  ogImage={new URL(list ? `/og/memorial/${list.slug}.png` : "/og/memorial.png", Astro.site).href}
+>
   <section class="mail">
     <nav aria-label="Jejak halaman">
       <a href="/memorial/">Memorial</a>

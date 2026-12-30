@@ -81,6 +81,8 @@ rust/text_html/Cargo.lock
 run/
 docker/gateway/backend-target
 docker/gateway/backend-target.tmp
+docker/gateway/backend-target.lock
+docker/gateway/astro-target*
 
 # pdf.js runtime assets copied from node_modules by frontend/scripts/pdfjs-assets.ts (prebuild).
 frontend/public/pdfjs/

@@ -110,14 +110,42 @@ services:
       start_period: 30s
 
 
+  # Stable address for the public site (`pustaka-astro:4321`, what nginx uses). The `astro-frontend` replicas behind
+  # it are replaced one at a time by scripts/rollover.sh, so a reseed or rebuild drops no request.
+  astro-gateway:
+    image: calibre-web:local
+    container_name: pustaka-astro
+    entrypoint: ["/usr/bin/tini", "--", "/usr/local/bin/taratsa_backend", "gateway"]
+    environment:
+      - GATEWAY_LISTEN=0.0.0.0:4321
+      - GATEWAY_TARGET_FILE=/gateway/astro-target
+      - GATEWAY_DEFAULT_TARGET=astro-frontend:4321
+      - RUST_LOG=info
+    volumes:
+      - ./docker/gateway:/gateway:ro
+    restart: unless-stopped
+    networks:
+      - caddy_net
+    depends_on:
+      astro-frontend:
+        condition: service_healthy
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 10 -o /dev/null http://localhost:4321/robots.txt || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 4
+      start_period: 30s
+
   astro-frontend:
     build:
       context: ./frontend
     image: pustaka-astro:local
-    container_name: pustaka-astro
-    # The AOT server runs as PID 1 and ignores SIGTERM, so every recreate (rebuildd does one per reseed, ~13 a day while
-    # uploads arrive) waited the full 10 s stop grace period and answered 502 meanwhile. With an init process `docker stop`
-    # takes 0.7 s (measured: 10.5 s, exit 137, without it), leaving only the ~3 s start.
+    # The AOT server ignores SIGTERM as PID 1 (10.5 s `docker stop`, exit 137); with an init process it takes 0.7 s. It
+    # cannot drain, which is why the rollover waits before stopping the old replica.
     init: true
     environment:
       - HOST=0.0.0.0
@@ -142,6 +170,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+      start_interval: 2s
 
   # Full-text search over the OCR/EPUB text and video subtitles (see AGENTS.md "Full-text search"). The index is
   # derived data: it is rebuilt from data/ocr-cache by the "Rebuild Full-Text Index Now" admin button. Luxir has no
@@ -162,7 +191,7 @@ services:
     volumes:
       - luxir_data_v40:/var/lib/luxir
     restart: unless-stopped
-    mem_limit: 3g
+    mem_limit: 5g
     cpus: 4
     ulimits:
       nofile:

@@ -16,7 +16,13 @@
 - Backend image: `Dockerfile` Rust 1.101.0 builder (rustup inside `rust:1.100.1-trixie`; no 1.101.0 image published
   yet) compiled with Forge → `debian:trixie-slim`; Python only in the model-export stage baking ONNX tone/emotion/NER
   models. Host toolchain pinned **1.101.0** by `rust-toolchain.toml`.
-- `astro-frontend` — Astro SSR (`frontend/`), public site; nginx proxies to it.
+- `astro-frontend` — Astro SSR (`frontend/`), public site. No fixed container name: `pustaka-astro:4321` is the
+  `astro-gateway` service (`taratsa_backend gateway`, target file `docker/gateway/astro-target`) in front of it.
+  `scripts/rollover.sh` (also used by `deploy-backend.sh`) replaces a replica without dropping requests; Astro cannot
+  drain, so `build-frontend.sh` waits 30 s before stopping the old one and nginx `upstream astro` has
+  `keepalive_time 10s`. Restart the app with `./build-frontend.sh` or `docker compose restart astro-frontend` (brief
+  outage); `docker restart pustaka-astro` only restarts the gateway. Logs: `docker compose logs astro-frontend`.
+  `rebuildd` runs at most hourly (`~/.config/pustaka/rebuildd.env`), so new books can take an hour to appear.
 - **Web server is nginx** (container `nginx`, replaced Caddy): config `/home/wibi/apps/nginx/conf/`
   (`pustaka/pustaka.conf`, `pustaka/pustaka-main.inc` routes, `to-calibre.inc`/`to-astro.inc` with restart retry via
   `retry.js`, `upstreams.conf`). It reaches the apps on the `caddy_net` network. Every "Caddy"/Caddyfile/`@flask`
@@ -110,7 +116,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   both together), runs `bun run build`. **Server compiled ahead of time** (Bun 1.5 `bun compile`, experimental): `aot`
   stage runs `bun compile ./dist/server/entry.mjs --asset dist/client --outfile /app/server-aot`; runtime holds only
   that executable (no `node_modules`/`dist`); Bun base stays for the `bun -e` healthcheck. Type errors fail the build.
-  Warns on `@napi-rs/image` loader/non-constant `require()`; check `docker logs pustaka-astro` after deploy. Rollback:
+  Warns on `@napi-rs/image` loader/non-constant `require()`; check `docker compose logs astro-frontend` after deploy. Rollback:
   `pustaka-astro:pre-aot-20261220` or a runtime stage with `dist` + prod `node_modules` running
   `bun ./dist/server/entry.mjs`.
 - **Type check: `bun run check`** (`astro check` in `frontend/`; exit 1 on error, CI-usable). Type-checks `.astro`
@@ -170,7 +176,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   (labelled "Ringkasan dibuat otomatis"). No generator script in the repo: newly imported videos keep the fallback line.
 - **Unavailable videos**: `bun run check:video-availability` (`frontend/`) rewrites `video-unavailable.json` (thumbnail
   404 and oEmbed 403/404). Those pages keep their text but have no thumbnail, player, `VideoObject` or sitemap entry.
-  Rerun when GSC reports video sitemap errors, then restart `pustaka-astro`. The crawl artefact `videoseries` is
+  Rerun when GSC reports video sitemap errors, then `docker compose restart astro-frontend`. The crawl artefact `videoseries` is
   dropped in `videos.ts`.
 - Detail pages embed `youtube-nocookie.com` or `archive.org/embed/<id>`; non-embeddable YouTube (`embeddable: false`)
   links thumbnail to YouTube. YouTube descriptions:
@@ -316,7 +322,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   The reindex skips books whose OCR cache this build cannot read (14 in 2026-12): copy their chunks from the old
   instance (`_search` by `book`+`fmt`, `_update`) or they drop out of search.
   Compose `luxir` / `pustaka-luxir:nightly`, container `pustaka-luxir`, `luxir_data_v40`,
-  `mem_limit: 3g`, `cpus: 4`. NO auth: internal `search_net` only (backend, Astro, Luxir), NEVER publish ports.
+  `mem_limit: 5g`, `cpus: 4`. NO auth: internal `search_net` only (backend, Astro, Luxir), NEVER publish ports.
   `LUXIR_URL=http://luxir:9400`; backend also `LUXIR_ADMIN_URL=http://luxir:9402` for creation/swap. BM25 lacks
   Manticore proximity boost; rankings differ. Rollback `calibre-web:pre-luxir-20261222`, `pustaka-astro:pre-luxir-20261222`;
   keep `calibre-web_manticore_data` until rollback unnecessary.

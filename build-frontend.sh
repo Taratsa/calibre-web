@@ -52,8 +52,13 @@ echo "=== 2/3 Building frontend image (code only; cached when unchanged) ==="
 cd "$SCRIPT_DIR"
 docker compose build "$SERVICE"
 
-echo "=== 3/3 Recreating running container ==="
-docker compose up -d --force-recreate --no-deps "$SERVICE"
+echo "=== 3/3 Replacing the running replica ==="
+# Astro cannot drain on SIGTERM: give the old replica 30 s to finish its requests after the switch.
+if [ "$(docker inspect -f '{{.State.Running}}' pustaka-astro 2>/dev/null || true)" = "true" ]; then
+    SWITCH_WAIT=30 "$SCRIPT_DIR/scripts/rollover.sh" pustaka-astro "$SERVICE" 4321 astro-target
+else
+    docker compose up -d astro-gateway
+fi
 
-echo "=== Frontend rebuilt and recreated ==="
-docker compose ps "$SERVICE" --format '{{.Name}} {{.Status}}'
+echo "=== Frontend rebuilt and replaced ==="
+docker compose ps "$SERVICE" astro-gateway --format '{{.Name}} {{.Status}}'
