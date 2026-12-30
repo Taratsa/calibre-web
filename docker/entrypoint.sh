@@ -27,7 +27,12 @@ if [[ -n "${BOOKS_SENTINEL:-}" ]] && ! setpriv --reuid="$PUID" --regid="$PGID" -
 fi
 
 mkdir -p /config/cache /config/ocr-cache/results
-chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null || true
+# Only what startup itself needs; the full pass runs in the background below (568,000 files took minutes on a busy disk,
+# which failed the health check of a rolling deploy).
+own_top() {
+    chown "$ABC_USER":"$ABC_USER" /config /config/.[!.]* /config/* /config/ocr-cache/results 2>/dev/null || true
+}
+own_top
 
 # setpriv keeps the caller's HOME (/), which the service user cannot write.
 export HOME=/config
@@ -47,7 +52,9 @@ if [[ ! -f /config/app.db ]]; then
     echo "[entrypoint] app.db initialised."
 fi
 
-chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null || true
+own_top
+# Repair files left by root (`docker compose exec` CLI runs) without delaying the server.
+nice -n 19 chown -R "$ABC_USER":"$ABC_USER" /config 2>/dev/null &
 
 echo "[entrypoint] CACHE_DIRECTORY=$CACHE_DIRECTORY CALIBRE_DBPATH=$CALIBRE_DBPATH" >&2
 
