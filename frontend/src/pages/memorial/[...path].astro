@@ -1,6 +1,7 @@
 ---
 import BaseLayout from "~/layouts/BaseLayout.astro";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 export const prerender = false;
 type List = {
@@ -13,8 +14,12 @@ type List = {
 };
 type Row = [string, string, string, string];
 const root = resolve("src/data/memorial");
-const file = root + "/lists.json";
-const lists: List[] = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+async function load<T>(file: string): Promise<T> {
+  const bytes = await Bun.zstdDecompress(await readFile(file));
+  return JSON.parse(bytes.toString("utf8"));
+}
+const file = root + "/lists.json.zst";
+const lists: List[] = existsSync(file) ? await load<List[]>(file) : [];
 const [slug, id, extra] = (Astro.params.path || "").split("/");
 const list = lists.find((x) => x.slug === slug);
 if ((slug && !list) || extra !== undefined)
@@ -31,7 +36,7 @@ const months = (x: List) => Object.keys(x.months).filter((m) => x.months[m] > 0)
 const total = (x: List) => months(x).reduce((n, m) => n + x.months[m], 0);
 const span = (x: List) => [months(x).at(-1), months(x)[0]].map((m) => label(m!)).join(" – ");
 const dir = list ? `${root}/${list.slug}` : "";
-const rows: Row[] = list ? JSON.parse(readFileSync(dir + "/headers.json", "utf8")) : [];
+const rows: Row[] = list ? await load<Row[]>(dir + "/headers.json.zst") : [];
 const topic = (x: string) =>
   x
     .replace(/^(?:(?:re|fwd?|aw):\s*|\[[^\]]+\]\s*)+/i, "")
@@ -55,7 +60,9 @@ const href = (key = "", page = pg) =>
   "?" +
   new URLSearchParams({ bulan: month, q, urut: sort, p: String(page) });
 const ym = msg?.[1].slice(0, 7) || month;
-const [source, body] = msg ? JSON.parse(readFileSync(`${dir}/${ym}.json`, "utf8"))[msg[0]] : [];
+const [source, body] = msg
+  ? (await load<Record<string, [string, string | null]>>(`${dir}/${ym}.json.zst`))[msg[0]]
+  : [];
 const epub = list?.slug === "indowli" ? 55698 : list?.books[ym];
 const title = msg?.[2] || list?.name || "Memorial";
 const related = msg
