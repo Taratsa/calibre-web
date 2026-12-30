@@ -1,5 +1,6 @@
 ---
 import BaseLayout from "~/layouts/BaseLayout.astro";
+import { memorialEntities } from "~/utils/memorial-entities";
 import { loadMemorial as load, memorialLists, memorialRoot as root, memorialTotal as total, type MemorialList as List } from "~/utils/memorial";
 export const prerender = false;
 type Row = [string, string, string, string];
@@ -50,6 +51,8 @@ const [source, body] = msg
   : [];
 const epub = list?.slug === "indowli" ? 55698 : list?.books[ym];
 const title = msg?.[2] || list?.name || "Memorial";
+const visible = filtered.slice((pg - 1) * 40, pg * 40);
+const entities = list ? memorialEntities(msg ? [msg[2], msg[3], body ?? ""] : visible.flatMap(x => [x[2], x[3]])) : [];
 const related = msg
   ? filtered.filter((x) => x !== msg && topic(x[2]) === topic(msg[2])).slice(0, 10)
   : [];
@@ -127,6 +130,17 @@ const related = msg
             {epub ? "Buka EPUB" : "Cari koleksi EPUB"} ↗
           </a>
         </div>
+        {entities.length > 0 && (
+          <section class="entities">
+            <h2>Entitas terkait</h2>
+            <p>Nama yang cocok dengan direktori entitas dalam {msg && body ? "subjek, pengirim, dan isi pesan" : "subjek dan pengirim di halaman ini"}.</p>
+            {entities.map(({ label, entries }) => (
+              <div><strong>{label}:</strong> {entries.map(([entry, count], i) => (
+                <>{i > 0 && " · "}<a href={entry.href}>{entry.name}</a>{count > 1 && ` (${num(count)})`}</>
+              ))}</div>
+            ))}
+          </section>
+        )}
         {msg ? (
           <article>
             <h2>{msg[2]}</h2>
@@ -169,7 +183,7 @@ const related = msg
               <b>Pengirim</b>
               <b>Tanggal</b>
             </div>
-            {filtered.slice((pg - 1) * 40, pg * 40).map((x) => (
+            {visible.map((x) => (
               <a class="entry" href={href(x[0])}>
                 <strong>{x[2]}</strong>
                 <span>{x[3]}</span>
@@ -190,6 +204,13 @@ const related = msg
   </section>
 </BaseLayout>
 <style>
+  .entities {
+    border-block: 1px solid var(--rule);
+    padding: 1rem 0;
+    line-height: 1.65;
+  }
+  .entities h2 { margin: 0; font-size: 1.2rem; }
+  .entities p { margin: 0.25rem 0 0.5rem; color: var(--muted); }
   .mail {
     padding: 2rem 0;
     overflow-wrap: anywhere;
