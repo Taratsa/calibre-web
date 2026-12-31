@@ -120,6 +120,7 @@ The production nginx configuration (`/home/wibi/apps/nginx/conf/pustaka/`) proxi
 backend paths (downloads, OPDS, APIs, numeric redirects) to
 `calibre-web-automated:8084` (the stable TCP gateway in front of the Rust backend).
 
+Each Astro replica has a 3 GiB memory limit. At most six OCR reader pages and eight search pages render concurrently per replica. Excess requests receive a non-cacheable 503 with `Retry-After: 2`; clients can retry without losing the URL.
 ## Refresh Frontend Metadata
 
 After adding or removing books or changing metadata, refresh the read-only

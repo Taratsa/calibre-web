@@ -25,8 +25,8 @@ const search = q || undefined;
 const decade = book ? undefined : parseDecadeParam(Astro.url.searchParams.get('decade'));
 // The rail counts the whole gallery. A failure only hides it, the grid is the page.
 const [result, decadeResult] = await Promise.all([
-  fetchGalleryPage(requested, { book, decade, q: search }),
-  book ? Promise.resolve(null) : fetchDecades(),
+  fetchGalleryPage(requested, { book, decade, q: search }, undefined, Astro.request.signal),
+  book ? Promise.resolve(null) : fetchDecades(undefined, Astro.request.signal),
 ]);
 if (result.status === 'missing') return new Response(null, { status: 404 });
 if (result.status === 'unavailable') Astro.response.status = 503;

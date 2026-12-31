@@ -61,15 +61,17 @@ export function clampVideoPage(page: number): number {
     : 1;
 }
 
-async function luxirSearch(body: Record<string, unknown>): Promise<LuxirAnswer> {
+async function luxirSearch(signal: AbortSignal | undefined, body: Record<string, unknown>): Promise<LuxirAnswer> {
   if (!LUXIR_URL) throw new VideoFulltextUnavailable('LUXIR_URL is not set');
   let answer: LuxirAnswer;
   try {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const response = await fetch(`${LUXIR_URL}/collections/${TABLE}/_search`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     if (!response.ok) {
       const text = await response.text();
@@ -105,10 +107,11 @@ async function run(
   parsed: ParsedQuery,
   page: number,
   fuzzy: boolean,
+  signal?: AbortSignal,
 ): Promise<VideoFulltextResult> {
   const currentPage = clampVideoPage(page);
   const offset = (currentPage - 1) * PAGE_SIZE;
-  const answer = await luxirSearch({
+  const answer = await luxirSearch(signal, {
     query: buildLuxirQuery(parsed, fuzzy),
     collapse: { field: 'video_key', head_sort: ['score desc', 'kind asc'] },
     limit: PAGE_SIZE,
@@ -143,11 +146,12 @@ async function run(
 export async function searchVideoFulltext(
   raw: string,
   page: number,
+  signal?: AbortSignal,
 ): Promise<VideoFulltextResult | null> {
   const parsed = parseQuery(raw);
   if (parsed === null) return null;
-  const exact = await run(parsed, page, false);
+  const exact = await run(parsed, page, false, signal);
   if (exact.total > 0 || clampVideoPage(page) > 1 || !fuzzyEligible(parsed))
     return exact;
-  return run(parsed, page, true);
+  return run(parsed, page, true, signal);
 }

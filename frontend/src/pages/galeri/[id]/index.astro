@@ -27,13 +27,15 @@ export const prerender = false;
 const idParam = Astro.params.id ?? '';
 if (!/^[1-9]\d{0,15}$/.test(idParam)) return new Response(null, { status: 404 });
 
-const result = await fetchPhoto(Number(idParam));
+const result = await fetchPhoto(Number(idParam), undefined, Astro.request.signal);
 if (result.status === 'missing') return new Response(null, { status: 404 });
 if (result.status === 'unavailable') Astro.response.status = 503;
 const photo = result.status === 'ok' ? result.value : null;
 
 // The book's other photographs. A failure only hides the section: the photo itself is the page.
-const siblingResult = photo ? await fetchGalleryPage(1, { book: photo.book, exclude: photo.id }) : null;
+const siblingResult = photo
+  ? await fetchGalleryPage(1, { book: photo.book, exclude: photo.id }, undefined, Astro.request.signal)
+  : null;
 const siblings = siblingResult?.status === 'ok' ? siblingResult.value : null;
 const siblingTotal = siblings?.total ?? 0;
 

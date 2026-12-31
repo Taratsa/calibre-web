@@ -173,15 +173,17 @@ interface LuxirAnswer {
   ops?: Record<string, unknown>;
 }
 
-async function luxirSearch(collection: string, body: Record<string, unknown>): Promise<LuxirAnswer> {
+async function luxirSearch(signal: AbortSignal | undefined, collection: string, body: Record<string, unknown>): Promise<LuxirAnswer> {
   if (!LUXIR_URL) throw new FulltextUnavailable('LUXIR_URL is not set');
   let answer: LuxirAnswer;
   try {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const response = await fetch(`${LUXIR_URL}/collections/${collection}/_search`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     if (!response.ok) {
       const text = await response.text();
@@ -213,9 +215,9 @@ async function luxirSearch(collection: string, body: Record<string, unknown>): P
   return answer;
 }
 
-async function run(parsed: ParsedQuery, page: number, fuzzy: boolean): Promise<FulltextResult> {
+async function run(parsed: ParsedQuery, page: number, fuzzy: boolean, signal?: AbortSignal): Promise<FulltextResult> {
   const offset = (Math.max(1, page) - 1) * PAGE_SIZE;
-  const answer = await luxirSearch(TABLE, {
+  const answer = await luxirSearch(signal, TABLE, {
     query: buildLuxirQuery(parsed, fuzzy),
     collapse: 'book',
     limit: PAGE_SIZE,
@@ -253,18 +255,18 @@ async function run(parsed: ParsedQuery, page: number, fuzzy: boolean): Promise<F
  * tolerance, so "perburuhn" still finds "perburuhan"; OCR damage inside the book text cannot be repaired this way.
  * Longer queries skip the retry: their quorum already tolerates missing words.
  */
-export async function searchFulltext(raw: string, page: number): Promise<FulltextResult | null> {
+export async function searchFulltext(raw: string, page: number, signal?: AbortSignal): Promise<FulltextResult | null> {
   const parsed = parseQuery(raw);
   if (parsed === null) return null;
-  const exact = await run(parsed, page, false);
+  const exact = await run(parsed, page, false, signal);
   if (exact.total > 0 || page > 1 || !fuzzyEligible(parsed)) return exact;
-  return run(parsed, page, true);
+  return run(parsed, page, true, signal);
 }
 
 /** Number of books that can be searched; null when the index cannot be read (the caller just omits the number). */
-export async function searchableBooks(): Promise<number | null> {
+export async function searchableBooks(signal?: AbortSignal): Promise<number | null> {
   try {
-    const answer = await luxirSearch(TABLE, {
+    const answer = await luxirSearch(signal, TABLE, {
       query: { all: true },
       limit: 0,
       ops: { books: 'cardinality(book, 40000)' },

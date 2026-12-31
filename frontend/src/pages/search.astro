@@ -191,7 +191,7 @@ if (wantText && request.q) {
 const textJobs: Promise<void>[] = [];
 if (wantText && fulltextConfigured()) {
   textJobs.push(
-    searchFulltext(request.q!, 1).then(
+    searchFulltext(request.q!, 1, Astro.request.signal).then(
       (found) => {
         if (!found) return;
         textTotal = found.total;
@@ -204,6 +204,7 @@ if (wantText && fulltextConfigured()) {
           .slice(0, TEXT_HITS_SHOWN);
       },
       (error: unknown) => {
+        if (Astro.request.signal.aborted) return;
         if (!(error instanceof FulltextUnavailable)) throw error;
         console.error(`[fulltext] ${error.message}`);
         textDown = true;
@@ -213,7 +214,7 @@ if (wantText && fulltextConfigured()) {
 }
 if (wantText && videoFulltextConfigured()) {
   textJobs.push(
-    searchVideoFulltext(request.q!, 1).then(
+    searchVideoFulltext(request.q!, 1, Astro.request.signal).then(
       (found) => {
         if (!found) return;
         videoTotal = found.total;
@@ -226,6 +227,7 @@ if (wantText && videoFulltextConfigured()) {
           .slice(0, TEXT_HITS_SHOWN);
       },
       (error: unknown) => {
+        if (Astro.request.signal.aborted) return;
         if (!(error instanceof VideoFulltextUnavailable)) throw error;
         console.error(`[video-fulltext] ${error.message}`);
         videoDown = true;
@@ -235,8 +237,9 @@ if (wantText && videoFulltextConfigured()) {
 }
 if (wantText && galleryQuery) {
   textJobs.push(
-    fetchGalleryPage(1, { q: galleryQuery, perBook: true }, 2500).then(
+    fetchGalleryPage(1, { q: galleryQuery, perBook: true }, 2500, Astro.request.signal).then(
       (result) => {
+        if (Astro.request.signal.aborted) return;
         if (result.status === "ok") {
           galleryTotal = result.value.total;
           galleryHits = result.value.items.slice(0, GALLERY_HITS_SHOWN);
@@ -246,6 +249,7 @@ if (wantText && galleryQuery) {
         }
       },
       (error: unknown) => {
+        if (Astro.request.signal.aborted) return;
         console.error(`[gallery] ${error instanceof Error ? error.message : String(error)}`);
         galleryDown = true;
       },

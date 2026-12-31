@@ -47,11 +47,12 @@ if (q) {
   const jobs: Promise<void>[] = [];
   if (bookConfigured) {
     jobs.push(
-      searchFulltext(q, requestedBookPage).then(
+      searchFulltext(q, requestedBookPage, Astro.request.signal).then(
         (found) => {
           bookResult = found;
         },
         (error: unknown) => {
+          if (Astro.request.signal.aborted) return;
           if (!(error instanceof FulltextUnavailable)) throw error;
           console.error(`[fulltext] ${error.message}`);
           bookError = true;
@@ -61,11 +62,12 @@ if (q) {
   }
   if (videoConfigured) {
     jobs.push(
-      searchVideoFulltext(q, requestedVideoPage).then(
+      searchVideoFulltext(q, requestedVideoPage, Astro.request.signal).then(
         (found) => {
           videoResult = found;
         },
         (error: unknown) => {
+          if (Astro.request.signal.aborted) return;
           if (!(error instanceof VideoFulltextUnavailable)) throw error;
           console.error(`[video-fulltext] ${error.message}`);
           videoError = true;
@@ -87,7 +89,7 @@ const bookTotal = bookResult?.total ?? 0;
 const videoTotal = videoResult?.total ?? 0;
 const hasHits = bookTotal + videoTotal > 0;
 // Only the start page shows the size of the book collection; a result page does not need the extra query.
-const searchable = q || !bookConfigured ? null : await searchableBooks();
+const searchable = q || !bookConfigured ? null : await searchableBooks(Astro.request.signal);
 
 const booksById = new Map(getAllBooks().map((book) => [book.id, book]));
 // Books removed from the catalog since the last index rebuild are dropped here, not shown as dead links.

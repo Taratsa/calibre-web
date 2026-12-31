@@ -53,6 +53,7 @@ const readUrl = book.formats.find(f => readableExt.has(f.toLowerCase()));
 const ocrFormats = book.formats.filter(f => ['pdf', 'epub'].includes(f.toLowerCase()));
 const ocrUrls = new Map<string, { href: string; label: string }>();
 for (const format of ocrFormats) {
+  if (Astro.request.signal.aborted) break;
   try {
     const normalizedFormat = format.toLowerCase();
     const statusUrl = new URL(`/api/read/${book.id}/ocr/status/${normalizedFormat}`, process.env.BACKEND_URL || Astro.url.origin);
@@ -61,7 +62,11 @@ for (const format of ocrFormats) {
       const value = Astro.request.headers.get(headerName);
       if (value) statusHeaders.set(headerName, value);
     }
-    const statusResponse = await fetch(statusUrl, { headers: statusHeaders, redirect: 'manual' });
+    const statusResponse = await fetch(statusUrl, {
+      headers: statusHeaders,
+      redirect: 'manual',
+      signal: AbortSignal.any([AbortSignal.timeout(1500), Astro.request.signal]),
+    });
     if (statusResponse.ok) {
       const status = await statusResponse.json() as { available?: boolean; state?: { status?: string } | null };
       const upper = normalizedFormat.toUpperCase();
@@ -162,7 +167,7 @@ const emotionNames: Record<string, string> = {
 const measure = Boolean(sentenceTone);
 const modelEmotions = (sentenceTone?.emotions ?? []).map(([code, share]) => `${emotionNames[code] ?? code} ${Math.round(share * 100)}%`);
 
-const galleryPage = await fetchGalleryPage(1, { book: book.id }, 1500);
+const galleryPage = await fetchGalleryPage(1, { book: book.id }, 1500, Astro.request.signal);
 const gallery = galleryPage.status === 'ok' && galleryPage.value.items.length ? galleryPage.value : null;
 const galleryCount = gallery?.total.toLocaleString('id-ID');
 

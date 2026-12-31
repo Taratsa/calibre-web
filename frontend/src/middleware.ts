@@ -1,5 +1,9 @@
 import { defineMiddleware } from 'astro:middleware';
 import { createHash } from 'node:crypto';
+import { renderLimit } from './utils/render-limit';
+
+const renderOcr = renderLimit(6);
+const renderSearch = renderLimit(8);
 
 const HTML_CACHE_CONTROL = 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400, stale-if-error=604800';
 // The gallery follows the scan and can be switched off, so unlike the catalogue it gets no stale window: a copy older
@@ -36,7 +40,10 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 export const onRequest = defineMiddleware(async (context, next) => {
-  const response = await next();
+  const path = context.url.pathname;
+  const render = /^\/read\/[^/]+\/ocr\/[^/]+\/?$/.test(path) ? renderOcr
+    : /^\/search(?:\/text)?\/?$/.test(path) ? renderSearch : null;
+  const response = await (render ? render(context.request.signal, next) : next());
   const csp = response.headers.get('x-reader-csp');
   if (csp) response.headers.delete('x-reader-csp');
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {

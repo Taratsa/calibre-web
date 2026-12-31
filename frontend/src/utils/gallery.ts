@@ -189,11 +189,15 @@ export function photoSizes(photo: Pick<Photo, 'width' | 'height'>): string {
   return `(max-width: 900px) min(${limit}, calc(100vw - 3.5rem)), min(${limit}, calc(100vw - 26rem))`;
 }
 
-async function getJson<T>(path: string, parse: (raw: unknown) => T | null, timeoutMs: number): Promise<Fetched<T>> {
+async function getJson<T>(
+  path: string, parse: (raw: unknown) => T | null, timeoutMs: number, signal?: AbortSignal,
+): Promise<Fetched<T>> {
+  if (signal?.aborted) return { status: 'unavailable' };
   try {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const response = await fetch(new URL(path, backendUrl()), {
       headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
     if (response.status === 404) return { status: 'missing' };
     if (!response.ok) return { status: 'unavailable' };
@@ -228,14 +232,16 @@ export interface GalleryQuery {
   perBook?: boolean;
 }
 
-export const fetchGalleryPage = (page: number, query: GalleryQuery = {}, timeoutMs = 5000): Promise<Fetched<GalleryPage>> => {
+export const fetchGalleryPage = (
+  page: number, query: GalleryQuery = {}, timeoutMs = 5000, signal?: AbortSignal,
+): Promise<Fetched<GalleryPage>> => {
   const params = new URLSearchParams({ page: String(page) });
   if (query.book) params.set('book', String(query.book));
   if (query.q) params.set('q', query.q);
   if (query.decade !== undefined) params.set('decade', String(query.decade));
   if (query.exclude) params.set('exclude', String(query.exclude));
   if (query.perBook) params.set('per_book', '1');
-  return getJson(`/api/gallery?${params}`, parseGalleryPage, timeoutMs);
+  return getJson(`/api/gallery?${params}`, parseGalleryPage, timeoutMs, signal);
 };
 
 /** `?book=` as a book id, or undefined when it is absent or not a positive integer. */
@@ -269,8 +275,8 @@ export function parseDecades(raw: unknown): DecadeCounts | null {
   return { decades, undated: r.undated as number, total: r.total as number };
 }
 
-export const fetchDecades = (timeoutMs = 4000): Promise<Fetched<DecadeCounts>> =>
-  getJson('/api/gallery/decades', parseDecades, timeoutMs);
+export const fetchDecades = (timeoutMs = 4000, signal?: AbortSignal): Promise<Fetched<DecadeCounts>> =>
+  getJson('/api/gallery/decades', parseDecades, timeoutMs, signal);
 
 /** The grid's URL for a page of the whole gallery, one book's photographs, one decade or a gallery search. */
 export function galleryHref(page: number, book?: number, decade?: DecadeFilter, q?: string): string {
@@ -347,5 +353,5 @@ export function parseBookCounts(raw: unknown): BookCounts | null {
 export const fetchBookCounts = (timeoutMs = 5000): Promise<Fetched<BookCounts>> =>
   getJson('/api/gallery/books', parseBookCounts, timeoutMs);
 
-export const fetchPhoto = (id: number, timeoutMs = 5000): Promise<Fetched<Photo>> =>
-  getJson(`/api/gallery/${id}`, parsePhoto, timeoutMs);
+export const fetchPhoto = (id: number, timeoutMs = 5000, signal?: AbortSignal): Promise<Fetched<Photo>> =>
+  getJson(`/api/gallery/${id}`, parsePhoto, timeoutMs, signal);

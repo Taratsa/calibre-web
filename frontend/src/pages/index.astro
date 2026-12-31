@@ -21,7 +21,7 @@ const formatCount = new Intl.NumberFormat('id-ID');
 
 // One photograph from each of the newest books that have any. A slow or failing gallery only hides the section.
 const HOME_GALLERY_PHOTOS = 12;
-const gallery = await fetchGalleryPage(1, { perBook: true }, 2500);
+const gallery = await fetchGalleryPage(1, { perBook: true }, 2500, Astro.request.signal);
 const galleryPhotos = gallery.status === 'ok' ? gallery.value.items.slice(0, HOME_GALLERY_PHOTOS) : [];
 ---
 

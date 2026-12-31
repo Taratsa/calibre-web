@@ -30,7 +30,9 @@ function slimAllBooks(): SearchableBook[] {
   return slimCache;
 }
 
-interface IndexedDoc extends SearchableBook {
+interface IndexedDoc {
+  id: number;
+  title: string;
   _authors: string;
   _tags: string;
   _series: string;
@@ -45,7 +47,6 @@ function ensureIndex(): { ms: MiniSearch<IndexedDoc>; byId: Map<number, Searchab
     const books = slimAllBooks();
     const ms = new MiniSearch<IndexedDoc>({
       fields: ['title', '_authors', '_tags', '_series', '_publisher'],
-      storeFields: ['id'],
       searchOptions: {
         boost: { title: 4, _authors: 3, _tags: 2, _series: 2, _publisher: 1 },
         prefix: true,
@@ -53,15 +54,18 @@ function ensureIndex(): { ms: MiniSearch<IndexedDoc>; byId: Map<number, Searchab
         combineWith: 'AND',
       },
     });
-    ms.addAll(books.map(b => ({
-      ...b,
-      _authors: (b.authors || []).map(a => a.name).join(' '),
-      _tags: (b.tags || []).join(' '),
-      _series: b.series ? b.series.name : '',
-      _publisher: b.publisher ? b.publisher.name : '',
-    })));
     const map = new Map<number, SearchableBook>();
-    for (const b of books) map.set(b.id, b);
+    for (const b of books) {
+      ms.add({
+        id: b.id,
+        title: b.title,
+        _authors: (b.authors || []).map(a => a.name).join(' '),
+        _tags: (b.tags || []).join(' '),
+        _series: b.series?.name ?? '',
+        _publisher: b.publisher?.name ?? '',
+      });
+      map.set(b.id, b);
+    }
     index = ms;
     byId = map;
   }

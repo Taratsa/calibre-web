@@ -144,6 +144,7 @@ services:
     build:
       context: ./frontend
     image: pustaka-astro:local
+    mem_limit: 3g
     # The AOT server ignores SIGTERM as PID 1 (10.5 s `docker stop`, exit 137); with an init process it takes 0.7 s. It
     # cannot drain, which is why the rollover waits before stopping the old replica.
     init: true
