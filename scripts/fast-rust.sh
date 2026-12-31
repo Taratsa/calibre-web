@@ -39,6 +39,16 @@ EOF
   rm -rf "$ctx"
   curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh -o "$STATE/install.sh"
   run sh "$STATE/install.sh"
+  # `pdf_render` loads PDFium at run time: the same pinned release as the Dockerfile's `pdfium` stage.
+  mkdir -p "$STATE/pdfium"
+  local release sum
+  release="$(sed -n 's/^ARG PDFIUM_RELEASE=//p' "$REPO/Dockerfile")"
+  sum="$(sed -n "s/.*echo '\([0-9a-f]*\)  pdfium.tgz'.*/\1/p" "$REPO/Dockerfile")"
+  curl --proto '=https' --tlsv1.2 -fsSL -o "$STATE/pdfium/pdfium.tgz" \
+    "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/$release/pdfium-linux-x64.tgz"
+  echo "$sum  $STATE/pdfium/pdfium.tgz" | sha256sum -c -
+  tar xzf "$STATE/pdfium/pdfium.tgz" -C "$STATE/pdfium" --strip-components=1 lib/libpdfium.so
+  rm "$STATE/pdfium/pdfium.tgz"
   run forge store config set "$STATE/store-same-fs" >/dev/null 2>&1 || true
 }
 
@@ -48,6 +58,7 @@ run() {
   docker run --rm -t -u "$(id -u):$(id -g)" \
     -e HOME="$HOME" -e FORGE_HOME="$STATE/home" -e CARGO_TARGET_DIR="$STATE/target" \
     -e PATH="$HOME/.cargo/bin:$STATE/home/bin:/usr/local/bin:/usr/bin:/bin" \
+    -e PDFIUM_LIB="$STATE/pdfium/libpdfium.so" \
     -v "$HOME/.cargo:$HOME/.cargo" -v "$HOME/.rustup:$HOME/.rustup" -v "$STATE:$STATE" \
     -v "$REPO:$REPO" -w "$CRATE" "$IMAGE" "$@"
 }
@@ -82,6 +93,8 @@ case "${1:-}" in
     done
     [ "$fast" = 1 ] && args=(--fast "${args[@]}")
     [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }
+    # Lib tests start `pdf_render`, which `cargo test --lib` does not build.
+    forge_cmd build --bin pdf_render
     forge_cmd test "${args[@]}" ;;
   "") sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
   *) [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }

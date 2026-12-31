@@ -51,14 +51,14 @@ docker compose logs -f
 Forge (https://github.com/0xtlt/forge; docs: README, `docs/{cli,docker,ci,architecture,benchmarks}.md`; MIT/Apache-2.0) is
 a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and a shared content-addressed store.
 - **Image build (since 2026-12-21):** `Dockerfile` builder is `rust:1.100.1-trixie` + `rustup toolchain install 1.101.0` (the forge binary needs glibc 2.38;
-  bookworm has 2.36), installs the pinned release with upstream `install.sh` (`ARG FORGE_VERSION=v0.2.4`; the script
+  bookworm has 2.36), installs the pinned release with upstream `install.sh` (`ARG FORGE_VERSION=v0.3.0`; the script
   checks the archive SHA-256, `forge setup` verifies the backend's OpenSSH signature), and runs
   `forge +1.101.0 build --release --locked`. `.cargo/config.toml` sets `-C target-cpu=native` for
   `x86_64-unknown-linux-gnu` (this host builds only for itself; artifacts use this CPU's AVX-512/VAES/SHA-NI/etc.
   and get SIGILL on older CPUs); both cargo and Forge read it, and the Dockerfile copies it into the builder;
   `[env]` also sets target-named
   `CFLAGS_x86_64_unknown_linux_gnu`/`CXXFLAGS_x86_64_unknown_linux_gnu = -march=native` for cc-rs C/C++ deps
-  (bundled SQLite, zstd). `FORGE_VERSION=v0.2.4` ships prebuilt plugins for stable **1.101.0** (default), **1.100.1**, **1.99.1** and
+  (bundled SQLite, zstd). `FORGE_VERSION=v0.3.0` ships prebuilt plugins for stable **1.101.0** (default), **1.100.1**, **1.99.1** and
   **nightly-2026-11-13**, and a plugin matches an exact rustc build. Bump `rust-toolchain.toml` and `FORGE_VERSION`
   together. Forge refuses a plugin under a group-writable directory (`scripts/fast-rust.sh setup` sets `go-w`).
   A toolchain without a plugin silently builds with LLVM;
@@ -556,6 +556,8 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Covers:** covers/thumbnails/placeholders Rust, shared cache; Google Drive + kepub-with-metadata -> 501.
 - **Errors:** 404/500: `no-store, no-cache, must-revalidate` + `Cloudflare-CDN-Cache-Control: no-store`.
 - **Checks:** `cargo fmt --check && cargo clippy --release --all-targets && cargo test --release` in `rust/backend`.
+- **ALWAYS test the backend with Forge** (user rule, 2026-12-31): `scripts/fast-rust.sh test ...`, never plain
+  `cargo test`. Run `scripts/fast-rust.sh setup` after a Forge or PDFium bump.
 - **Fast dev loop**: while editing, do NOT use `--release` for tests that do not need it: run the one test target in the
   dev profile (`scripts/fast-rust.sh test --test gallery_seo`, `scripts/fast-rust.sh check`; `scripts/fast-rust.sh test`
   runs `forge test --fast` by default, each test in its own process; `--no-fast` uses the plain harness). Use
@@ -853,9 +855,9 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - The repo directory is mode 750: `data/.key` and `app.db` are 644 and owned by the app user, so keep it that way.
 
 ### Galeri (`/galeri/`, 2026-12-19)
-- Photos of PDF pages + EPUB illustrations. `gallery_scan.rs`: `pdftoppm` (`poppler-utils`, 1800 px long edge) → RF-DETR-Medium (`rust/rfdetr_photo`, threshold 0.45; older crops 0.65), `taratsa_text::onnx_environment()`, CPU (half cores ≤4); crops WebP (libwebp, `gallery::WEBP_QUALITY` 75; covers 80) in `gallery.db` beside `app.db`. Derived data: nothing in `library/`; deleting `gallery.db` costs rescan. Page-by-page commit (resumes first unscanned page; PDF size/mtime change restarts); failed book doesn't stop others; deleted book/format dropped (`gallery::forget`; job prunes gone PDFs).
+- Photos of PDF pages + EPUB illustrations. `gallery_scan.rs`: `pdf_render` (PDFium, `libpdfium.so` pinned in Dockerfile `pdfium` stage, 1800 px long edge) → RF-DETR-Medium (`rust/rfdetr_photo`, threshold 0.45; older crops 0.65), `taratsa_text::onnx_environment()`, CPU (half cores ≤4); crops WebP (libwebp, `gallery::WEBP_QUALITY` 75; covers 80) in `gallery.db` beside `app.db`. Derived data: nothing in `library/`; deleting `gallery.db` costs rescan. Page-by-page commit (resumes first unscanned page; PDF size/mtime change restarts); failed book doesn't stop others; deleted book/format dropped (`gallery::forget`; job prunes gone PDFs).
 - **In-flight window**: `Pool::window()` = `4 x engines + 2` must outlast slowest engine's page (commit is page-ordered). `gallery_scan::advance` claims with `UPDATE scans SET done = ?unit WHERE done = ?unit - 1` in the INSERT tx: two scanners on one page → one stores it, other stops that file (logged); tests `two_scans_cannot_store_the_same_page_twice`, `scans_running_on_different_threads_store_every_page_exactly_once`. Manual second `gallery-scan` halves speed.
-- **Resource limits (2026-12-27)**: queue `GalleryScan` lowers its thread to Linux nice +10 (inherited by ONNX threads + `pdftoppm`; restored on drop), default `PHOTO_THREADS` is `(cores/4).clamp(1,2)` (prod `.env` 2), and `malloc_trim(0)` runs after scan. Public gallery JSON routes cache 60 s in AppState (256 entries / 64 MiB, key `route|library|filter|values|query`); scans/edits appear after TTL.
+- **Resource limits (2026-12-27)**: queue `GalleryScan` lowers its thread to Linux nice +10 (inherited by ONNX threads + `pdf_render`; restored on drop), default `PHOTO_THREADS` is `(cores/4).clamp(1,2)` (prod `.env` 2), and `malloc_trim(0)` runs after scan. Public gallery JSON routes cache 60 s in AppState (256 entries / 64 MiB, key `route|library|filter|values|query`); scans/edits appear after TTL.
 - **One model per job** (2026-12-25): TurboOCR reads text, RF-DETR finds pictures; the photo scan does not call TurboOCR.
 - **Shared inference**: `gallery_engines.rs` pools in-process model + remote `PHOTO_URL` servers (comma separated) on one queue (`PHOTO_LOCAL=1` adds local). Dead engine's page handed to another, probed back; stops only when all down. `gallery_stats.rs` logs `analysis/gallery_attempts.jsonl`, adds `gallery` to `corpus.json`.
 - **Queue task so `/tasks` shows it**: `docker exec ... gallery-scan` is invisible and killed on restart without history. Loopback `POST http://127.0.0.1:8084/internal/gallery/scan` (`gallery::internal_scan_handler`; 403 other addresses, 404 outside Caddy) queues "Photo Gallery Scan", returns `{"task_id"}`, refuses if queued/running. Restart marks "Interrupted by backend restart"; resumes first unscanned page when queued.
@@ -1130,8 +1132,8 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   `thumbnail_job::convert_webp`/`write_thumbnail`). Only NEW files use q80; existing cache/`cover.webp` untouched until
   deleted (delete `cover_<id>_r*.webp` / `cover.webp` to redo; `library/` never touched by agents, ask first). Placeholders
   stay lossless
-- **PDF upload cover (`book_create::pdf_cover`)**: render page 1 with Poppler `pdftoppm` (JPEG q88; 150 dpi, lowered so
-  the longest side is at most 2000 px, 72 dpi if `pdfinfo` cannot read the page size), Ghostscript only as fallback. Ghostscript 10.05.1 renders ICCBased scanned pages (macOS/iOS Quartz, PyPDF2) blank white (books
+- **PDF upload cover (`book_create::pdf_cover`)**: render page 1 with PDFium (`pdf_render` child process, `rust/backend/src/bin/pdf_render.rs`; JPEG q88; 150 dpi, lowered so
+  the longest side is at most 2000 px), Ghostscript only as fallback (72 dpi if `pdfinfo` cannot read the page size). Ghostscript 10.05.1 renders ICCBased scanned pages (macOS/iOS Quartz, PyPDF2) blank white (books
   40773/40774/40778 fixed 2026-12-24); a uniform render counts as failure -> generic card, `has_cover` stays 0.
   `replace_cover` (admin editor) also stamps `last_modified` (new catalog `?v=` busts CDN/OG cache) and forgets
   thumbnails.

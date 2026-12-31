@@ -358,7 +358,7 @@ impl Drop for Staging {
 }
 
 /// Cover for the new book, Flask's `move_coverfile`: an EPUB's embedded image (converted when it is not a JPEG), the
-/// first page of a PDF rendered by Poppler (`pdftoppm`), or the generic cover. `has_cover` stays 0 exactly as the Flask
+/// first page of a PDF rendered by PDFium (`pdf_render`), or the generic cover. `has_cover` stays 0 exactly as the Flask
 /// route leaves it; the file is there for the folder layout, and the cover endpoint uses its card.
 fn write_cover(
     embedded: &Option<meta::Cover>,
@@ -402,47 +402,29 @@ fn write_cover(
     true
 }
 
-/// Prefer Poppler: Ghostscript can render ICCBased Quartz scans blank. Retry with Ghostscript
-/// when Poppler fails or produces a uniform page. A uniform result from both is treated as
-/// failure, so a genuinely blank page gets the generic card and `has_cover` stays 0 instead of a white cover.
+/// PDFium first. Retry with Ghostscript when it fails or produces a uniform page. A uniform result from both is treated
+/// as failure, so a genuinely blank page gets the generic card and `has_cover` stays 0 instead of a white cover.
 fn pdf_cover(file: &Path, folder: &Path, target: &Path) -> bool {
-    render_pdf_cover(file, folder, target, first_page_long_edge(file))
+    let rendered = folder.join(".cover-first-page.ppm");
+    let first_page = std::fs::File::create(&rendered)
+        .and_then(|output| {
+            std::process::Command::new(crate::pdf_renderer::program())
+                .arg(file)
+                .args(["1", "1", &format!("{COVER_MAX_EDGE:.0}"), "150"])
+                .stdout(output)
+                .status()
+        })
+        .is_ok_and(|status| status.success())
+        && !cover_is_blank(&rendered)
+        && crate::rasters::open(&rendered)
+            .and_then(|rgb| crate::rasters::jpeg(&rgb, target))
+            .is_ok();
+    let _ = std::fs::remove_file(&rendered);
+    first_page || ghostscript_cover(file, target, first_page_long_edge(file))
 }
 
-fn render_pdf_cover(file: &Path, folder: &Path, target: &Path, long_edge: Option<f64>) -> bool {
+fn ghostscript_cover(file: &Path, target: &Path, long_edge: Option<f64>) -> bool {
     let dpi = cover_dpi(long_edge);
-    // Without a page size no resolution is known to stay within the cap, so Poppler scales to it directly.
-    let max_edge = format!("{COVER_MAX_EDGE:.0}");
-    let size = match long_edge {
-        Some(_) => ["-r", &dpi],
-        None => ["-scale-to", &max_edge],
-    };
-    let prefix = folder.join(".cover-first-page");
-    let rendered = folder.join(".cover-first-page.jpg");
-    let _ = std::fs::remove_file(&rendered);
-    let poppler = std::process::Command::new("pdftoppm")
-        .args([
-            "-f",
-            "1",
-            "-l",
-            "1",
-            "-singlefile",
-            "-jpeg",
-            "-jpegopt",
-            "quality=88",
-        ])
-        .args(size)
-        .arg(file)
-        .arg(&prefix)
-        .status()
-        .map(|status| status.success() && rendered.is_file())
-        .unwrap_or(false);
-    if poppler && !cover_is_blank(&rendered) {
-        let moved = std::fs::rename(&rendered, target).is_ok();
-        let _ = std::fs::remove_file(&rendered);
-        return moved;
-    }
-    let _ = std::fs::remove_file(&rendered);
     let converted = std::process::Command::new("gs")
         .args([
             "-q",
@@ -496,7 +478,7 @@ fn cap_cover(path: &Path) -> bool {
     crate::rasters::jpeg(&scaled, path).is_ok()
 }
 
-/// Longer side of page 1 in points, from the MediaBox Poppler renders.
+/// Longer side of page 1 in points, from its MediaBox.
 fn first_page_long_edge(file: &Path) -> Option<f64> {
     let output = std::process::Command::new("pdfinfo")
         .args(["-f", "1", "-l", "1", "-box"])
@@ -594,15 +576,22 @@ mod tests {
 
             assert!(pdf_cover(&file, dir.path(), &target), "{page:?}");
             let (width, height) = image::image_dimensions(&target).unwrap();
-            // Poppler rounds partial pixels up.
+            // Renderers differ by a pixel in rounding.
             assert!(
                 width.abs_diff(expected.0) <= 1 && height.abs_diff(expected.1) <= 1,
                 "{page:?} rendered {width}x{height}"
             );
         }
         // The last page is huge: with no readable size both renderers must still stay within the cap.
-        assert!(render_pdf_cover(&file, dir.path(), &target, None));
-        assert_eq!(image::image_dimensions(&target).unwrap(), (2000, 1000));
+        // The runtime image has Ghostscript; a development host may not.
+        if std::process::Command::new("gs")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            assert!(ghostscript_cover(&file, &target, None));
+            assert_eq!(image::image_dimensions(&target).unwrap(), (2000, 1000));
+        }
         std::fs::write(&file, b"not a pdf").unwrap();
         assert_eq!(first_page_long_edge(&file), None);
         assert!(!pdf_cover(&file, dir.path(), &target));

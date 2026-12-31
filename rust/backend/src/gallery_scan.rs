@@ -1,7 +1,7 @@
 //! Galeri scan: finds photographs on the pages of the library's PDFs with the RF-DETR detector and stores each one as
 //! a lossy WebP crop in the gallery database (`crate::gallery`).
 //!
-//! A page is read from a `pdftoppm -scale-to 1800` stream (one process per remaining PDF range),
+//! A page is read from a `pdf_render` (PDFium) stream at 1800 px (one process per remaining PDF range),
 //! run through [`rfdetr_photo::Detector`] at [`THRESHOLD`], and the crops plus the page counter are written in one
 //! transaction. A page with no photograph is still counted, so a re-run resumes at the first page not yet looked at.
 //! `scans.done` is that counter (pages 1..=done are finished); `scans.source` is the file identity, and a changed
@@ -820,7 +820,7 @@ fn page_count(pdf: &Path) -> Result<i64> {
         .ok_or_else(|| anyhow!("{} has no readable page count", pdf.display()))
 }
 
-/// Poppler renders the next page during inference. The stdout pipe provides backpressure
+/// PDFium renders the next page during inference. The stdout pipe provides backpressure
 /// without a thread or an unbounded image queue. Never wait with unread output on cancellation.
 struct PageStream {
     child: std::process::Child,
@@ -830,19 +830,12 @@ struct PageStream {
 
 impl PageStream {
     fn start(pdf: &Path, first: i64, last: i64) -> Result<Self> {
-        let mut child = Command::new("pdftoppm")
-            .args([
-                "-f",
-                &first.to_string(),
-                "-l",
-                &last.to_string(),
-                "-scale-to",
-                &PAGE_SCALE.to_string(),
-            ])
+        let mut child = Command::new(crate::pdf_renderer::program())
             .arg(pdf)
+            .args([first.to_string(), last.to_string(), PAGE_SCALE.to_string()])
             .stdout(Stdio::piped())
             .spawn()
-            .context("running pdftoppm")?;
+            .context("running pdf_render")?;
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));
         Ok(Self {
             child,
@@ -859,7 +852,7 @@ impl PageStream {
             }
             let status = self.child.wait()?;
             if !status.success() {
-                bail!("pdftoppm failed: {status}");
+                bail!("pdf_render failed: {status}");
             }
         }
         Ok(image)
@@ -908,13 +901,12 @@ fn read_ppm(input: &mut impl BufRead) -> Result<RgbImage> {
     let mut magic = [0; 2];
     input.read_exact(&mut magic)?;
     if &magic != b"P6" {
-        bail!("pdftoppm did not return a P6 image");
+        bail!("pdf_render did not return a P6 image");
     }
     let width = number(input)?;
     let height = number(input)?;
     let maxval = number(input)?;
-    // Poppler rounds fractional pixels up, including floating-point noise at the long edge.
-    if maxval != 255 || width == 0 || height == 0 || width.max(height) > PAGE_SCALE + 1 {
+    if maxval != 255 || width == 0 || height == 0 || width.max(height) > PAGE_SCALE {
         bail!("unsupported PNM {width}x{height} maxval {maxval}");
     }
     let mut image = RgbImage::new(width, height);

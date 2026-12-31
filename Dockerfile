@@ -45,7 +45,7 @@ ENV CARGO_INCREMENTAL=1
 # content-addressed store of compiled crates. The installer checks the release's SHA-256 and `forge setup` its signature.
 # Pinned to the release below; it ships a prebuilt backend for the Rust version in `rust-toolchain.toml`, so bump both
 # together. A toolchain without a matching backend silently builds with LLVM.
-ARG FORGE_VERSION=v0.2.4
+ARG FORGE_VERSION=v0.3.0
 RUN curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version "${FORGE_VERSION}" && \
     ln -s /root/.forge/bin/forge /usr/local/bin/forge && forge --version
 # The store (~/.forge/store) is a cache mount like the registry and target dir, so an unchanged crate is never compiled
@@ -56,7 +56,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/app/calibre-web/rust/backend/target \
     forge +1.101.0 build --release --locked --manifest-path /app/calibre-web/rust/backend/Cargo.toml && \
     cp /app/calibre-web/rust/backend/target/release/taratsa_backend /usr/local/bin/ && \
-    cp /app/calibre-web/rust/backend/target/release/ner_server /usr/local/bin/
+    cp /app/calibre-web/rust/backend/target/release/ner_server /app/calibre-web/rust/backend/target/release/pdf_render /usr/local/bin/
+
+# PDFium (BSD-3-Clause/Apache-2.0), prebuilt by https://github.com/bblanchon/pdfium-binaries; loaded at run time by
+# `pdf_render` only. Bump the release and the checksum together.
+FROM rust:1.100.1-trixie AS pdfium
+ARG PDFIUM_RELEASE=8244
+RUN mkdir /pdfium && cd /pdfium && \
+    curl --proto '=https' --tlsv1.2 -fsSL -o pdfium.tgz "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/${PDFIUM_RELEASE}/pdfium-linux-x64.tgz" && \
+    echo 'ad5d71bf468039425f6022ddcb1e4e30059dba4f5b72c65a22cd1f9b4d9aff44  pdfium.tgz' | sha256sum -c - && \
+    tar xzf pdfium.tgz lib/libpdfium.so
 
 # Model stage: downloads the pinned checkpoints, exports the two emotion RoBERTas to int8 ONNX and verifies every
 # result against a SHA-256. torch and transformers live only here; the runtime stage copies the finished files.
@@ -134,7 +143,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=models /ort/libonnxruntime.so /usr/local/lib/libonnxruntime.so
 COPY --from=models /models /app/calibre-web/assets/sentiment_model
 ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so
-COPY --from=builder /usr/local/bin/taratsa_backend /usr/local/bin/ner_server /usr/local/bin/
+COPY --from=builder /usr/local/bin/taratsa_backend /usr/local/bin/ner_server /usr/local/bin/pdf_render /usr/local/bin/
+COPY --from=pdfium /pdfium/lib/libpdfium.so /usr/local/lib/libpdfium.so
 COPY rust/backend/assets/ /app/calibre-web/assets/
 
 # Rust backend owns the HTTP surface and binds on the container network; Caddy is the only ingress.

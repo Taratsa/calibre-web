@@ -296,7 +296,8 @@ fn cause(reason: Option<&str>) -> &'static str {
         "detector unreachable"
     } else if reason.contains("remote detector answered") {
         "detector refused a page"
-    } else if reason.contains("pdftoppm") || reason.contains("pdfinfo") || reason.contains("PDF") {
+    } else if reason.contains("pdf_render") || reason.contains("pdfinfo") || reason.contains("PDF")
+    {
         "PDF unreadable"
     } else if reason.contains("EPUB") || reason.contains("zip") {
         "EPUB unreadable"

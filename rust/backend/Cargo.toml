@@ -43,7 +43,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 regex = "1.13.2"
 roxmltree = "0.21.3"
 lopdf = { version = "0.48.0", default-features = false }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "pnm"] }
 webp = { version = "0.3.1", default-features = false }
 libc = "0.2.191"
 ab_glyph = "0.2.33"
@@ -61,6 +61,7 @@ html5ever = "=0.40.1"
 markup5ever_rcdom = "=0.40.1"
 
 tempfile = "3.27.0"
+pdfium-render = { version = "0.9.8", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

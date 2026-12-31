@@ -124,7 +124,7 @@ indexes only the descriptions (`DESC` pseudo-format).
 Each completed page and its photos are saved together. Do not run a CLI scan and a dashboard scan
 at the same time. `PHOTO_THREADS` controls CPU inference threads (default a quarter of the available cores, capped at
 2, so request handling keeps most of the machine; an explicit setting can use all cores). The queue job runs at Linux
-nice +10 (restored when the job ends), so its ONNX threads and `pdftoppm` children yield to request threads. The public
+nice +10 (restored when the job ends), so its ONNX threads and `pdf_render` children yield to request threads. The public
 gallery API (`/api/gallery`, `/sitemap`, `/books`, `/decades`) keeps serialized JSON for 60 s in a bounded in-process
 cache (256 entries / 64 MiB, keyed by query, library and guest filter), matching its `Cache-Control: max-age=60`.
 `/api/gallery/sitemap` serializes typed structs in one pass; Astro's sitemap route caches rendered XML per page (full
@@ -138,7 +138,7 @@ Engines (`gallery_engines.rs`): the in-process RF-DETR model and any number of r
 (`rust/rfdetr_photo/src/bin/rfdetr_server.rs`) share ONE queue of pages, each on its own thread, so faster hardware
 simply takes more pages and nothing is split in advance. `PHOTO_URL` lists the servers (comma separated, e.g.
 `http://100.73.167.16:8091`); `PHOTO_LOCAL=1|0` adds or removes the in-process model (unset: used only when `PHOTO_URL`
-is empty, so a one-engine install behaves as before; `PHOTO_THREADS` sizes it). poppler renders ahead while pages are in
+is empty, so a one-engine install behaves as before; `PHOTO_THREADS` sizes it). PDFium renders ahead while pages are in
 flight (one per engine, plus one), and results are committed in page order, so `scans.done` still means "pages 1..=done
 are finished" and a cancel loses at most the pages in flight. A remote page goes over as a fast-compressed PNG (lossless,
 so boxes match the local detector); a request with no answer is retried three times (5 s, 15 s, 30 s); an engine that
@@ -269,7 +269,7 @@ OpenObserve: `taratsa_task_progress{task="Sparse OCR recovery"}`. A failed index
 
 If TurboOCR fails (including outages), Compose tries local Tesseract with `TESSERACT_LANGS=ind+eng+nld`.
 Set `TESSERACT_LANGS=` to disable it. Outside Compose, opt in by setting the languages and installing
-Poppler utilities, GNU timeout, Tesseract and corresponding trained data. Each process handles one local
+Poppler utilities (`pdfinfo`), the `pdf_render` binary (tests: `cargo build --release --bin pdf_render` first) with `libpdfium.so` (`PDFIUM_LIB`), GNU timeout, Tesseract and trained data. Each process handles one local
 book at a time, one CPU thread per page. Local text lacks TurboOCR's layout analysis and remains cached
 when the GPU returns. Failed or entirely blank local runs leave the original error and retry policy intact.
 

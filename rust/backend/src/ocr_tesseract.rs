@@ -37,27 +37,23 @@ pub(super) fn extract(
         .filter(|n| (1..=10_000).contains(n))
         .ok_or_else(|| io::Error::other("invalid PDF page count"))?;
     let dir = tempfile::tempdir()?;
-    let prefix = dir.path().join("page");
-    let image = prefix.with_extension("pgm");
+    let image = dir.path().join("page.ppm");
+    let renderer = crate::pdf_renderer::program();
     let mut content = String::new();
     for page in 1..=total {
         let number = page.to_string();
-        run(Command::new("timeout")
-            .args([
-                "-k5",
-                "60",
-                "pdftoppm",
-                "-gray",
-                "-scale-to",
-                "3000",
-                "-singlefile",
-                "-f",
-                &number,
-                "-l",
-                &number,
-            ])
+        let status = Command::new("timeout")
+            .args(["-k5", "60"])
+            .arg(&renderer)
             .arg(&pdf)
-            .arg(&prefix))?;
+            .args([&number, &number, "3000"])
+            .stdout(std::fs::File::create(&image)?)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "pdf_render failed on page {page}: {status}"
+            )));
+        }
         let text = run(Command::new("timeout")
             .args(["-k5", "120", "tesseract"])
             .arg(&image)
