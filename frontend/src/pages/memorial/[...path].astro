@@ -65,7 +65,7 @@ const related = msg
 
 <BaseLayout
   title={`${title} · Arsip Milis`}
-  noindex={true}
+  noindex={!!(id || q || month || sort !== "tanggal" || pg > 1)}
   ogImage={new URL(list ? `/og/memorial/${list.slug}.png` : "/og/memorial.png", Astro.site).href}
 >
   <section class="mail">

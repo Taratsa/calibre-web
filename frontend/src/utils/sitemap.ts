@@ -3,6 +3,7 @@ import { clippings, clippingPath } from '~/data/clippings';
 import { readDataJson } from '~/data/load';
 import { videos } from '~/data/videos';
 import { authorPath } from './author-url';
+import { memorialSlugs } from './memorial';
 import { bookPath } from './book-url';
 
 export const SITE_URL = 'https://pustaka.taratsa.id';
@@ -43,6 +44,7 @@ const STATIC_PATHS = [
   '/kebijakan-preservasi/',
   '/kebijakan-privasi/',
   '/lapor/',
+  '/memorial/',
   '/torrent/',
   '/category/',
   '/formats/',
@@ -101,6 +103,8 @@ export function getSitemapEntries(): SitemapEntry[] {
   const fileUrls = readDataJson<{ url: string; lastmod?: string }[]>('file-urls', false);
 
   for (const path of STATIC_PATHS) addEntry(entries, path);
+  // Archive and list pages only: single messages quote private people and stay noindex.
+  for (const slug of memorialSlugs()) addEntry(entries, `/memorial/${slug}/`);
   for (const book of getAllBooks()) {
     // Only a real cover goes into the image sitemap. A book without one is served a generated title card
     // (cps/cover_placeholder.py) at the same URL, which is text on grey, not a picture worth indexing.
