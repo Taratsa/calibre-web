@@ -1192,6 +1192,11 @@ pub(crate) async fn audit_edit(
     field: Field,
     ids: &[i64],
 ) {
+    if matches!(field, Field::Title | Field::Authors) {
+        for &id in ids {
+            crate::fulltext_index::book_changed(&editor.settings.metadata_db(), id);
+        }
+    }
     let (app_db, user, ip) = (state.app_db.clone(), editor.access.id, client_ip(headers));
     let ids = ids.to_vec();
     let details = format!("Book field edited: {}", field.key());

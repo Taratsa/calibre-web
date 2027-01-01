@@ -7,12 +7,12 @@ import {
   PAGE_SIZE,
   buildLuxirQuery,
   fuzzyEligible,
-  highlightTerms,
   parseQuery,
   queryExpression,
   type ParsedQuery,
+  HIGHLIGHT,
 } from './fulltext';
-import { buildSnippet } from './fulltext-snippet';
+import { snippetFrom } from './fulltext-snippet';
 
 const LUXIR_URL = (process.env.LUXIR_URL || '').replace(/\/$/, '');
 const TABLE = 'video_chunks';
@@ -119,18 +119,18 @@ async function run(
     count_limit: -1,
     get_scores: true,
     fields: ['video_id', 'kind', 'ts', 'body'],
+    highlight: HIGHLIGHT,
   });
   const hits = (answer.docs ?? []).flatMap((row): VideoFulltextHit[] => {
     const videoId = row.video_id;
     const kind = Number(row.kind);
     if (typeof videoId !== 'string' || (kind !== 0 && kind !== 1)) return [];
-    const body = typeof row.body === 'string' ? row.body : '';
     return [
       {
         videoId,
         kind: kind === 0 ? 'title' : 'transcript',
         timestamp: Number(row.ts) || 0,
-        snippet: buildSnippet(body, highlightTerms(parsed), fuzzy),
+        snippet: snippetFrom(row),
       },
     ];
   });

@@ -162,3 +162,27 @@ raised. Document the setting in `AGENTS.md` ("Job queue and `/tasks`") when it s
   sentences from this library would settle it.
 - **Methods note** on the book page linking Kim and Klinger (2018), Reagan et al. (2016) and Bizzoni and Feldkamp
   (2023): offered, not done.
+
+## Vector (semantic) search over book text
+
+**Status (2027-01-01):** not built, by decision; everything else Luxir offers that fits is in use. Figures below are
+estimates from Luxir's `docs/guide/vector-search.md` byte formulas; embedding speed was NOT measured.
+
+**Size:** 4.24 M book passages + 0.23 M video passages = 4.47 M vectors.
+
+| | 384 dims (e.g. multilingual-e5-small) | 768 dims (e.g. e5-base) |
+|---|---|---|
+| Vector column, `sq8` (`8 + dims` bytes) | ~1.8 GB | ~3.5 GB |
+| Vector column, `f32` (`4 * dims`) | ~6.9 GB | ~13.7 GB |
+| IVF/RaBitQ index | ~0.3 GB | ~0.5 GB |
+| Extra RAM for fast search (`sq8` column + index cached, query model loaded) | ~2.5 GB | ~5 GB |
+| One-off embedding on this CPU, 2 cores (assumes 50 / 15 passages per second) | ~1 day | ~3.5 days |
+| One-off embedding on the GPU host (assumes 1,000 / 500 per second) | ~1.5 h | ~2.5 h |
+
+- Disk is not the limit (135 GB free). RAM is: 15 GiB, 6.6 GiB available, 7.4 GB already in swap. Do not build this
+  on this host without more RAM (at least 8 GB more) or a separate search host.
+- Also needed: query embedding at request time (a second model in the backend or on the GPU host, plus its latency),
+  embedding on every OCR/upload save, a full re-embed when the model changes, and hybrid ranking with BM25.
+- **Before deciding:** measure embedding speed and result quality (Indonesian, Dutch, English, old spelling) on ~10,000
+  passages against the current word search.
+

@@ -4,14 +4,16 @@ import { decodeHTML } from 'entities';
 // `page` pages the book results, `vpage` the video results.
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import Cover from '~/components/Cover.astro';
-import { getBooksById } from '~/data';
+import SearchSuggest from '~/components/SearchSuggest.astro';
+import { getBooksById, localeLanguageName } from '~/data';
 import { videos } from '~/data/videos';
 import { formatTimestamp } from '~/data/video-transcripts';
 import { authorPath } from '~/utils/author-url';
 import { authorLabel } from '~/utils/authors';
 import { bookPath } from '~/utils/book-url';
  import { highlight, where } from '~/utils/fulltext-snippet';
- import { formatDateLabel, publishedDate } from '~/utils/pubdate';
+ import { formatDateLabel, publishedDate, reliablePubdate } from '~/utils/pubdate';
+import { searchFacets } from '~/utils/search';
 import {
   FulltextUnavailable,
   MAX_PAGES,
@@ -35,6 +37,30 @@ const q = (params.get('q') ?? '').trim().slice(0, MAX_QUERY_LENGTH);
 const requestedBookPage = clampVideoPage(Number.parseInt(params.get('page') ?? '1', 10) || 1);
 const requestedVideoPage = clampVideoPage(Number.parseInt(params.get('vpage') ?? '1', 10) || 1);
 
+// Language and year narrow the book texts (not videos). The catalogue is the authority, so the index needs no copy.
+const facets = searchFacets();
+const lang = facets.languages.some((facet) => facet.value === params.get('lang')) ? params.get('lang')! : '';
+const readYear = (name: string) => {
+  const value = params.get(name) ?? '';
+  return /^\d{4}$/.test(value) ? Number(value) : undefined;
+};
+const yearFrom = readYear('from');
+const yearTo = readYear('to');
+const filtered = Boolean(lang) || yearFrom !== undefined || yearTo !== undefined;
+const bookIds = q && filtered
+  ? [...getBooksById().values()].flatMap((book) => {
+      if (lang && !book.languages.includes(lang)) return [];
+      if (yearFrom !== undefined || yearTo !== undefined) {
+        const published = reliablePubdate(book);
+        const year = published ? Number(published.slice(0, 4)) : undefined;
+        if (year === undefined || year < (yearFrom ?? 0) || year > (yearTo ?? 9999)) return [];
+      }
+      return [book.id];
+    })
+  : undefined;
+const languageName = (code: string) =>
+  localeLanguageName(code === 'ind' ? 'id' : code === 'eng' ? 'en' : code);
+
 const bookConfigured = fulltextConfigured();
 const videoConfigured = videoFulltextConfigured();
 // Assigned inside the promise callbacks below, which TypeScript's flow analysis does not follow (it would narrow
@@ -47,7 +73,7 @@ if (q) {
   const jobs: Promise<void>[] = [];
   if (bookConfigured) {
     jobs.push(
-      searchFulltext(q, requestedBookPage, Astro.request.signal).then(
+      searchFulltext(q, requestedBookPage, Astro.request.signal, bookIds).then(
         (found) => {
           bookResult = found;
         },
@@ -114,6 +140,9 @@ function hrefFor(next: { q?: string; page?: number; vpage?: number }): string {
   const target = new URLSearchParams();
   const query = next.q ?? q;
   if (query) target.set('q', query);
+  if (lang) target.set('lang', lang);
+  if (yearFrom !== undefined) target.set('from', String(yearFrom));
+  if (yearTo !== undefined) target.set('to', String(yearTo));
   if ((next.page ?? 1) > 1) target.set('page', String(next.page));
   if ((next.vpage ?? 1) > 1) target.set('vpage', String(next.vpage));
   const text = target.toString();
@@ -137,9 +166,24 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
 
     <form action="/search/text/" method="GET" role="search" class="ft-form">
       <div class="ft-form__row">
-        <input type="search" name="q" placeholder="Kata atau frasa di buku, video, dan subtitel…" value={q} maxlength={MAX_QUERY_LENGTH} autofocus={!q} autocomplete="off" spellcheck="false" aria-label="Kata atau frasa di buku, video, dan subtitel" aria-describedby="ft-help" />
+        <input type="search" name="q" placeholder="Kata atau frasa di buku, video, dan subtitel…" value={q} maxlength={MAX_QUERY_LENGTH} autofocus={!q} id="ft-q" autocomplete="off" spellcheck="false" aria-label="Kata atau frasa di buku, video, dan subtitel" aria-describedby="ft-help" />
         <button type="submit">Cari</button>
       </div>
+      <SearchSuggest input="ft-q" />
+      <fieldset class="ft-filters">
+        <legend class="sr-only">Saring teks buku</legend>
+        <label>Bahasa
+          <select name="lang">
+            <option value="">Semua</option>
+            {facets.languages.map((facet) => (
+              <option value={facet.value} selected={lang === facet.value}>{languageName(facet.value)}</option>
+            ))}
+          </select>
+        </label>
+        <label>Terbit dari <input type="number" name="from" inputmode="numeric" min="1000" max="2100" value={yearFrom} /></label>
+        <label>sampai <input type="number" name="to" inputmode="numeric" min="1000" max="2100" value={yearTo} /></label>
+        <span>Saringan ini untuk teks buku; buku tanpa tahun terbit tidak ikut saat tahun diisi.</span>
+      </fieldset>
       <details class="ft-help" id="ft-help" open={!q}>
         <summary>Cara menulis pencarian</summary>
         <ul>
@@ -314,6 +358,10 @@ const title = q ? `Cari di dalam teks dan video: ${q}` : 'Cari di dalam teks buk
 
   .ft-form { margin-bottom: 1.25rem; }
   .ft-form__row { display: flex; gap: 0.5rem; }
+  .ft-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 0.6rem 0 0; padding: 0; border: 0; font-size: 0.85rem; color: var(--muted-strong); }
+  .ft-filters label { display: inline-flex; align-items: center; gap: 0.4rem; }
+  .ft-filters select, .ft-filters input { min-height: 36px; padding: 0.25rem 0.5rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--fg); font: inherit; }
+  .ft-filters input { width: 6.5rem; }
   .ft-form__row input {
     flex: 1;
     min-width: 0;

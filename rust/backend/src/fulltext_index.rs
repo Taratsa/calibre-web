@@ -193,6 +193,50 @@ fn description_rows(metadata_db: &Path) -> rusqlite::Result<Vec<Row>> {
     Ok(out)
 }
 
+/// `(id, title, authors)` for the type-ahead collection: every book, or only `book_id`.
+fn title_rows(
+    metadata_db: &Path,
+    book_id: Option<i64>,
+) -> Result<Vec<(i64, String, String)>, String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        metadata_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|error| error.to_string())?;
+    let filter = if book_id.is_some() {
+        "WHERE b.id = ?1"
+    } else {
+        ""
+    };
+    // Calibre stores a comma inside an author name as `|`.
+    let sql = format!(
+        "SELECT b.id, COALESCE(b.title, ''),
+                COALESCE((SELECT group_concat(replace(a.name, '|', ','), '; ')
+                          FROM books_authors_link l JOIN authors a ON a.id = l.author
+                          WHERE l.book = b.id), '')
+         FROM books b {filter}"
+    );
+    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
+    statement
+        .query_map(rusqlite::params_from_iter(book_id), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .and_then(Iterator::collect)
+        .map_err(|error| error.to_string())
+}
+
+/// Rebuild the type-ahead collection from the catalogue.
+async fn rebuild_titles(luxir: &Luxir, metadata_db: &Path) -> Result<(), String> {
+    let metadata_db = metadata_db.to_path_buf();
+    let books = tokio::task::spawn_blocking(move || title_rows(&metadata_db, None))
+        .await
+        .map_err(|error| error.to_string())??;
+    luxir
+        .rebuild_titles(&books)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// The plain description of one book (normalized, empty strings dropped), or `None` when it has none.
 fn description_text(metadata_db: &Path, book_id: i64) -> Result<Option<String>, String> {
     let conn = rusqlite::Connection::open_with_flags(
@@ -384,6 +428,9 @@ async fn rebuild(
         }
     };
     let metadata_db = settings.metadata_db();
+    if let Err(error) = rebuild_titles(&luxir, &metadata_db).await {
+        tracing::warn!("full-text rebuild: type-ahead titles failed: {error}");
+    }
     let rows = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Row>> {
         let mut rows = rows(&metadata_db)?;
         rows.extend(description_rows(&metadata_db)?);
@@ -572,6 +619,7 @@ pub async fn reindex(
     let Some(luxir) = Luxir::from_env() else {
         return Err("Luxir is not configured (LUXIR_URL)".to_owned());
     };
+    let titles_db = metadata_db.to_path_buf();
     let metadata_db = metadata_db.to_path_buf();
     let rows = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Row>> {
         let mut rows = rows(&metadata_db)?;
@@ -581,6 +629,7 @@ pub async fn reindex(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
+    rebuild_titles(&luxir, &titles_db).await?;
     let progress = fresh_progress();
     index_rows(
         luxir.clone(),
@@ -652,9 +701,23 @@ pub async fn refresh_description(
     }
 }
 
-/// Refresh one book's description chunks in the background after a metadata save; failures are logged, never fail the
-/// save (like the OCR extraction's full-text push).
-pub fn description_changed(metadata_db: &Path, book_id: i64) {
+/// Rebuild the type-ahead titles in the background after a change that touches many books (an author rename).
+pub fn titles_changed(metadata_db: &Path) {
+    let (Some(luxir), Ok(handle)) = (Luxir::from_env(), tokio::runtime::Handle::try_current())
+    else {
+        return;
+    };
+    let metadata_db = metadata_db.to_path_buf();
+    handle.spawn(async move {
+        if let Err(error) = rebuild_titles(&luxir, &metadata_db).await {
+            tracing::warn!("Type-ahead index rebuild failed: {error}");
+        }
+    });
+}
+
+/// Refresh one book's type-ahead title and description chunks in the background after a metadata save; failures are
+/// logged, never fail the save (like the OCR extraction's full-text push).
+pub fn book_changed(metadata_db: &Path, book_id: i64) {
     let Some(luxir) = Luxir::from_env() else {
         return;
     };
@@ -663,6 +726,18 @@ pub fn description_changed(metadata_db: &Path, book_id: i64) {
     };
     let metadata_db = metadata_db.to_path_buf();
     handle.spawn(async move {
+        let title_path = metadata_db.clone();
+        match tokio::task::spawn_blocking(move || title_rows(&title_path, Some(book_id))).await {
+            Ok(Ok(rows)) => {
+                for (id, title, authors) in rows {
+                    if let Err(error) = luxir.put_title(id, &title, &authors).await {
+                        tracing::warn!("Type-ahead index of book {id} failed: {error}");
+                    }
+                }
+            }
+            Ok(Err(error)) => tracing::warn!("Type-ahead index of book {book_id} failed: {error}"),
+            Err(error) => tracing::warn!("Type-ahead index of book {book_id} failed: {error}"),
+        }
         if let Err(error) = refresh_description(&luxir, &metadata_db, book_id).await {
             tracing::warn!("Full-text description index of book {book_id} failed: {error}");
         }

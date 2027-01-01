@@ -1,0 +1,103 @@
+---
+// Type-ahead under a search box: links to matching books. Without script the form works as before.
+interface Props {
+  /** `id` of the search input the list belongs to. */
+  input: string;
+}
+const { input } = Astro.props;
+---
+
+<search-suggest data-input={input}>
+  <p class="sr-only" role="status"></p>
+  <ul class="suggest" aria-label="Saran buku" hidden></ul>
+</search-suggest>
+
+<script>
+  interface Book { title: string; authors: string; url: string }
+
+  customElements.define('search-suggest', class extends HTMLElement {
+    connectedCallback() {
+      const input = document.getElementById(this.dataset.input ?? '') as HTMLInputElement | null;
+      const list = this.querySelector('ul')!;
+      const status = this.querySelector('p')!;
+      if (!input) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let pending: AbortController | undefined;
+      const close = () => {
+        clearTimeout(timer);
+        pending?.abort();
+        list.hidden = true;
+        list.replaceChildren();
+        status.textContent = '';
+      };
+      const show = (books: Book[]) => {
+        list.replaceChildren(...books.map((book) => {
+          const item = document.createElement('li');
+          const link = item.appendChild(document.createElement('a'));
+          link.href = book.url;
+          link.appendChild(document.createElement('span')).textContent = book.title;
+          link.appendChild(document.createElement('small')).textContent = book.authors;
+          return item;
+        }));
+        list.hidden = books.length === 0;
+        status.textContent = books.length ? `${books.length} saran buku tersedia` : '';
+      };
+      input.addEventListener('input', () => {
+        close();
+        const q = input.value.trim();
+        if (q.length < 2) return;
+        timer = setTimeout(async () => {
+          pending = new AbortController();
+          try {
+            const response = await fetch(`/search/suggest.json?q=${encodeURIComponent(q)}`, { signal: pending.signal });
+            if (response.ok) show(await response.json());
+          } catch {
+            // Suggestions are optional: a failed or aborted request leaves the box alone.
+          }
+        }, 200);
+      });
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === 'Escape' && !list.hidden) {
+          event.preventDefault();
+          close();
+          input.focus();
+          return;
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        const links = [...list.querySelectorAll('a')];
+        if (links.length === 0) return;
+        event.preventDefault();
+        const at = links.indexOf(document.activeElement as HTMLAnchorElement);
+        const next = at + (event.key === 'ArrowDown' ? 1 : -1);
+        if (next < 0) input.focus();
+        else links[Math.min(next, links.length - 1)].focus();
+      };
+      input.addEventListener('keydown', onKey);
+      list.addEventListener('keydown', onKey);
+      document.addEventListener('click', (event) => {
+        if (event.target !== input && !this.contains(event.target as Node)) close();
+      });
+    }
+  });
+</script>
+
+<style is:global>
+  search-suggest { display: block; }
+  .suggest {
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0.25rem 0;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    text-align: start;
+  }
+  .suggest a {
+    display: grid;
+    padding: 0.4rem 0.75rem;
+    color: var(--fg);
+    text-decoration: none;
+  }
+  .suggest a:hover, .suggest a:focus-visible { background: var(--surface-2); }
+  .suggest small { color: var(--muted); }
+</style>

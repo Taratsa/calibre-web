@@ -21,7 +21,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::fulltext::{self, TABLE, VIDEO_TABLE};
+use crate::fulltext::{self, TABLE, TITLE_TABLE, VIDEO_TABLE};
 
 pub const BULK_DOCUMENTS: usize = 1000;
 pub const PAGE_SIZE: usize = 20;
@@ -34,6 +34,7 @@ const DELETE_BATCH: usize = 50_000;
 const QUORUM_FROM_WORDS: usize = 7;
 const QUORUM: f64 = 0.6;
 const MAX_FUZZY_WORDS: usize = 6;
+const SNIPPET_CHARS: usize = 360;
 pub const MAX_QUERY_CHARS: usize = 200;
 const MAX_QUERY_WORDS: usize = 12;
 
@@ -140,53 +141,88 @@ impl ParsedQuery {
         self.word_count() <= MAX_FUZZY_WORDS
     }
 
-    /// The words and phrases a snippet should mark.
-    pub fn highlight_terms(&self) -> Vec<String> {
-        self.plain
-            .iter()
-            .chain(self.phrases.iter())
-            .cloned()
-            .collect()
-    }
-
-    /// The Luxir query tree. `fuzzy` makes each plain word match terms one edit away; phrases stay exact.
+    /// The Luxir `simple_query`: every plain word is required (a quorum of them for a pasted sentence), phrases are
+    /// exact, synonyms are alternatives and words close together rank higher. `fuzzy` lets plain words differ by one
+    /// edit. The words are already stripped of operators by [`Self::parse`], so they cannot change the syntax.
     pub fn to_query(&self, field: &str, fuzzy: bool) -> Value {
-        let word_match = |text: &str, with_fuzzy: bool| {
-            let mut inner = json!({"field": field, "val": text, "operator": "and"});
-            if with_fuzzy {
-                inner["fuzziness"] = json!("1");
+        let term = |word: &str, fuzzy: bool| {
+            let edit = if fuzzy { "~1" } else { "" };
+            match SYNONYMS.get(&word.to_lowercase()) {
+                Some(group) => {
+                    let choices: Vec<String> =
+                        group.iter().map(|other| format!("{other}{edit}")).collect();
+                    format!("({})", choices.join(" | "))
+                }
+                None => format!("{word}{edit}"),
             }
-            json!({"match": inner})
         };
+        let mut clauses: Vec<String> = self.plain.iter().map(|word| term(word, fuzzy)).collect();
+        clauses.extend(self.phrases.iter().map(|phrase| format!("\"{phrase}\"")));
+        clauses.extend(
+            self.excluded_words
+                .iter()
+                .map(|word| format!("-{}", term(word, false))),
+        );
+        clauses.extend(
+            self.excluded_phrases
+                .iter()
+                .map(|phrase| format!("-\"{phrase}\"")),
+        );
+        let mut query = json!({"q": clauses.join(" "), "fields": [field], "proximity": true});
         if self.is_quorum() {
             let minimum = ((self.plain.len() as f64) * QUORUM).floor().max(1.0) as u64;
-            let mut inner =
-                json!({"field": field, "val": self.plain.join(" "), "min_match": minimum});
-            if fuzzy {
-                inner["fuzziness"] = json!("1");
-            }
-            return json!({"match": inner});
+            query["min_match"] = json!(minimum);
+        } else {
+            query["operator"] = json!("and");
         }
-        let mut required: Vec<Value> = Vec::new();
-        if !self.plain.is_empty() {
-            required.push(word_match(&self.plain.join(" "), fuzzy));
-        }
-        for phrase in &self.phrases {
-            required.push(json!({"phrase": {"field": field, "text": phrase}}));
-        }
-        let mut prohibited: Vec<Value> = self
-            .excluded_words
-            .iter()
-            .map(|word| word_match(word, false))
-            .collect();
-        for phrase in &self.excluded_phrases {
-            prohibited.push(json!({"phrase": {"field": field, "text": phrase}}));
-        }
-        if prohibited.is_empty() && required.len() == 1 {
-            return required.remove(0);
-        }
-        json!({"boolean": {"required": required, "prohibited": prohibited}})
+        json!({"simple_query": query})
     }
+}
+
+/// Old and current spellings of the same name (`Soekarno`/`Sukarno`), lower case. Kept identical to
+/// `frontend/src/utils/search-synonyms.json` (a test compares them).
+static SYNONYMS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
+    let groups: Vec<Vec<String>> =
+        serde_json::from_str(include_str!("search_synonyms.json")).expect("synonym list");
+    groups
+        .into_iter()
+        .flat_map(|group| {
+            group
+                .clone()
+                .into_iter()
+                .map(move |word| (word, group.clone()))
+        })
+        .collect()
+});
+
+/// The engine's highlighter: one window per passage with matches in `[ ]`.
+fn highlight() -> Value {
+    json!({"fields": ["body"], "pre_tag": "[", "post_tag": "]", "escape_html": false,
+        "max_fragments": 1, "fragment_size": SNIPPET_CHARS})
+}
+
+/// The highlighted window of a hit, with an ellipsis on each side that the passage goes on.
+fn snippet(doc: &Value) -> String {
+    let body = text(doc, "body");
+    let fragment = doc
+        .pointer("/_highlight_/body/0")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| body.chars().take(SNIPPET_CHARS).collect());
+    let plain = fragment.replace(['[', ']'], "");
+    let original = body.replace(['[', ']'], "");
+    let head = if original.starts_with(&plain) {
+        ""
+    } else {
+        "... "
+    };
+    let tail = if original.ends_with(&plain) {
+        ""
+    } else {
+        " ..."
+    };
+    let words: Vec<&str> = fragment.split_whitespace().collect();
+    format!("{head}{}{tail}", words.join(" "))
 }
 
 // ------------------------------------------------------------------------------------------------ results
@@ -200,7 +236,8 @@ pub struct PassageHit {
     /// Highest `seq` of this book format, so `seq / last` is where in the book the passage sits.
     pub last: i64,
     pub score: f64,
-    pub body: String,
+    /// The passage window with matches in `[ ]`.
+    pub snippet: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -217,7 +254,8 @@ pub struct VideoHit {
     pub kind: i64,
     pub ts: i64,
     pub score: f64,
-    pub body: String,
+    /// The passage window with matches in `[ ]`.
+    pub snippet: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,10 +282,10 @@ fn text(doc: &Value, key: &str) -> String {
 // ------------------------------------------------------------------------------------------------ schema
 
 fn text_field() -> Value {
-    json!({"type": "text", "analyzer": {"tokenizer": "unicode_word", "filters": ["nfkc_cf"]}})
+    json!({"type": "text", "analyzer": {"tokenizer": "unicode_word", "filters": ["nfkc_cf", "fold"]}})
 }
 
-/// `body` is unstemmed Unicode words with case folding (the index is mostly Indonesian: an English stemmer would
+/// `body` is unstemmed Unicode words with case and accent folding (the index is mostly Indonesian: an English stemmer would
 /// only damage it). `book`/`video_key` are match-indexed because every replace, delete and collapse starts from them.
 pub fn text_schema() -> Value {
     json!({"fields": {
@@ -268,6 +306,10 @@ pub fn video_schema() -> Value {
         "ts": {"type": "int"},
         "seq": {"type": "int"},
     }})
+}
+
+pub fn title_schema() -> Value {
+    json!({"fields": {"title": text_field(), "authors": text_field(), "book": {"type": "int"}}})
 }
 
 // ------------------------------------------------------------------------------------------------ client
@@ -508,7 +550,9 @@ impl Luxir {
         let _guard = lock.lock().await;
         self.ensure_table().await?;
         let ids = self.chunk_ids(book_id, None).await?;
-        self.delete_ids(TABLE, &ids).await
+        self.delete_ids(TABLE, &ids).await?;
+        self.ensure_collection(TITLE_TABLE, &title_schema()).await?;
+        self.delete_ids(TITLE_TABLE, &[book_id.to_string()]).await
     }
 
     pub async fn delete_format(&self, book_id: i64, book_format: &str) -> Result<(), LuxirError> {
@@ -637,7 +681,8 @@ impl Luxir {
                 TABLE,
                 &json!({"query": query.to_query("body", fuzzy), "collapse": "book",
                     "limit": PAGE_SIZE, "offset": offset, "count_limit": -1, "get_scores": true,
-                    "fields": ["book", "fmt", "seq", "last", "body"]}),
+                    "fields": ["book", "fmt", "seq", "last", "body"],
+                    "highlight": highlight()}),
             )
             .await?;
         let hits = answer
@@ -652,7 +697,7 @@ impl Luxir {
                             seq: int(doc, "seq").unwrap_or(0),
                             last: int(doc, "last").unwrap_or(0),
                             score: doc.get("_score_").and_then(Value::as_f64).unwrap_or(0.0),
-                            body: text(doc, "body"),
+                            snippet: snippet(doc),
                         })
                     })
                     .collect()
@@ -678,7 +723,7 @@ impl Luxir {
                 &json!({"query": query.to_query("body", fuzzy),
                     "collapse": {"field": "video_key", "head_sort": ["score desc", "kind asc"]},
                     "limit": PAGE_SIZE, "offset": offset, "count_limit": -1, "get_scores": true,
-                    "fields": ["video_id", "kind", "ts", "body"]}),
+                    "fields": ["video_id", "kind", "ts", "body"], "highlight": highlight()}),
             )
             .await?;
         let hits = answer
@@ -694,7 +739,7 @@ impl Luxir {
                             kind,
                             ts: int(doc, "ts").unwrap_or(0),
                             score: doc.get("_score_").and_then(Value::as_f64).unwrap_or(0.0),
-                            body: text(doc, "body"),
+                            snippet: snippet(doc),
                         })
                     })
                     .collect()
@@ -728,9 +773,7 @@ impl Luxir {
         records: &[crate::video_index::VideoRecord],
     ) -> Result<(usize, usize), LuxirError> {
         self.ensure_video_table().await?;
-        let staging = format!("{VIDEO_TABLE}_next");
-        self.drop_collection(&staging).await?;
-        self.ensure_collection(&staging, &video_schema()).await?;
+        let staging = self.staging(VIDEO_TABLE, &video_schema()).await?;
         let mut batch: Vec<Value> = Vec::with_capacity(BULK_DOCUMENTS);
         let mut passages = 0;
         for record in records {
@@ -759,20 +802,62 @@ impl Luxir {
                 }
             }
         }
-        self.update(&staging, &[], &batch, Some(json!({}))).await?;
-        let _guard = self.admin_lock.lock().await;
+        self.publish(&staging, &batch, VIDEO_TABLE).await?;
+        Ok((records.len(), passages))
+    }
+
+    /// Add or replace one book's type-ahead document.
+    pub async fn put_title(&self, id: i64, title: &str, authors: &str) -> Result<(), LuxirError> {
+        self.ensure_collection(TITLE_TABLE, &title_schema()).await?;
+        let doc = json!({"id": id.to_string(), "book": id, "title": title, "authors": authors});
+        self.update(
+            TITLE_TABLE,
+            &[],
+            &[doc],
+            Some(json!({"commit_within_ms": 1000})),
+        )
+        .await
+    }
+
+    /// Replace the type-ahead collection with one document per `(book id, title, authors)`.
+    pub async fn rebuild_titles(&self, books: &[(i64, String, String)]) -> Result<(), LuxirError> {
+        self.ensure_collection(TITLE_TABLE, &title_schema()).await?;
+        let staging = self.staging(TITLE_TABLE, &title_schema()).await?;
+        let docs: Vec<Value> = books
+            .iter()
+            .map(|(id, title, authors)| {
+                json!({"id": id.to_string(), "book": id, "title": title, "authors": authors})
+            })
+            .collect();
+        for batch in docs.chunks(BULK_DOCUMENTS) {
+            self.update(&staging, &[], batch, None).await?;
+        }
+        self.publish(&staging, &[], TITLE_TABLE).await
+    }
+
+    /// An empty `<name>_next` collection to fill before [`Self::publish`].
+    async fn staging(&self, name: &str, schema: &Value) -> Result<String, LuxirError> {
+        let staging = format!("{name}_next");
+        self.drop_collection(&staging).await?;
+        self.ensure_collection(&staging, schema).await?;
+        Ok(staging)
+    }
+
+    /// Commit the staging collection and swap it in as `live` in one step.
+    async fn publish(&self, staging: &str, rest: &[Value], live: &str) -> Result<(), LuxirError> {
+        self.update(staging, &[], rest, Some(json!({}))).await?;
+        let guard = self.admin_lock.lock().await;
         let (status, value) = self
             .post(
                 &self.admin,
                 "/collections/_swap",
-                &json!({"a": staging, "b": VIDEO_TABLE}),
+                &json!({"a": staging, "b": live}),
                 QUERY_TIMEOUT,
             )
             .await?;
         Self::check(status, &value)?;
-        drop(_guard);
-        self.drop_collection(&staging).await?;
-        Ok((records.len(), passages))
+        drop(guard);
+        self.drop_collection(staging).await
     }
 
     /// Delete a collection; a missing one is fine.
@@ -871,18 +956,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_sentence_needs_sixty_percent_of_its_words() {
-        let sentence = parse("satu dua tiga empat lima enam tujuh");
-        assert!(sentence.is_quorum());
-        let query = sentence.to_query("body", false);
-        assert_eq!(query["match"]["min_match"], 4);
-        assert_eq!(query["match"]["val"], "satu dua tiga empat lima enam tujuh");
-        // An exclusion or phrase turns the quorum off.
-        assert!(!parse("satu dua tiga empat lima enam tujuh -delapan").is_quorum());
-        assert!(!parse("satu dua tiga empat lima enam \"tujuh delapan\"").is_quorum());
-    }
-
-    #[test]
     fn typo_tolerance_is_for_short_queries_only() {
         assert!(parse("perburuhn").fuzzy_eligible());
         assert!(parse("\"hak asasi manusia\"").fuzzy_eligible());
@@ -893,24 +966,26 @@ mod tests {
     }
 
     #[test]
-    fn the_query_tree_keeps_words_required_and_exclusions_out() {
-        let tree = parse("reformasi -mahasiswa").to_query("body", false);
-        assert_eq!(tree["boolean"]["required"][0]["match"]["val"], "reformasi");
-        assert_eq!(tree["boolean"]["required"][0]["match"]["operator"], "and");
+    fn the_query_keeps_words_required_and_exclusions_out() {
+        let query = |raw: &str, fuzzy| parse(raw).to_query("body", fuzzy)["simple_query"].clone();
+        let mixed = query("buruh \"hak asasi\" -komunis", false);
+        assert_eq!(mixed["q"], "buruh \"hak asasi\" -komunis");
+        assert_eq!(mixed["operator"], "and");
+        // Fuzziness reaches plain words only; a name is searched under both spellings.
         assert_eq!(
-            tree["boolean"]["prohibited"][0]["match"]["val"],
-            "mahasiswa"
+            query("reformasi \"hak asasi\"", true)["q"],
+            "reformasi~1 \"hak asasi\""
         );
-        // One bare word is just a match, a phrase is a phrase, fuzziness reaches plain words only.
+        assert_eq!(query("Sukarno", false)["q"], "(soekarno | sukarno)");
+        assert_eq!(query("a b c d e f g", false)["min_match"], 4);
+    }
+
+    #[test]
+    fn the_frontend_uses_the_same_synonyms() {
         assert_eq!(
-            parse("reformasi").to_query("body", true)["match"]["fuzziness"],
-            "1"
+            include_str!("search_synonyms.json"),
+            include_str!("../../../frontend/src/utils/search-synonyms.json")
         );
-        let phrase = parse("\"hak asasi\"").to_query("body", true);
-        assert_eq!(phrase["phrase"]["text"], "hak asasi");
-        assert!(phrase["phrase"].get("fuzziness").is_none());
-        let mixed = parse("buruh \"hak asasi\"").to_query("body", true);
-        assert_eq!(mixed["boolean"]["required"].as_array().unwrap().len(), 2);
     }
 
     #[test]

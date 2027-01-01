@@ -5,6 +5,8 @@ import { renderLimit } from './utils/render-limit';
 // A crawler or a restored tab set arrives as a burst, so OCR reader requests wait briefly for a slot before the 503.
 const renderOcr = renderLimit(6, { queue: 32, waitMs: 2000 });
 const renderSearch = renderLimit(8);
+// One request per typing pause, from any visitor: keep them from crowding out page renders.
+const renderSuggest = renderLimit(4);
 // Archive pages filter up to 160,000 message headers, and crawlers walk all of them.
 const renderMemorial = renderLimit(4, { queue: 32, waitMs: 2000 });
 
@@ -46,6 +48,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const path = context.url.pathname;
   const render = /^\/read\/[^/]+\/ocr\/[^/]+\/?$/.test(path) ? renderOcr
     : /^\/search(?:\/text)?\/?$/.test(path) ? renderSearch
+    : path === '/search/suggest.json' ? renderSuggest
     : path.startsWith('/memorial/') ? renderMemorial : null;
   const response = await (render ? render(context.request.signal, next) : next());
   const csp = response.headers.get('x-reader-csp');

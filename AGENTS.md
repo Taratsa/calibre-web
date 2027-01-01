@@ -316,10 +316,18 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   anchors). Per-index notice on failure; 503 + `Cache-Control: no-store` only if ALL configured indexes fail
   (`middleware.ts` rewrites only 200 HTML).
 - Server-only `frontend/src/utils/fulltext.ts::parseQuery()` mirrored in `rust/backend/src/luxir.rs` for MCP:
-  strip engine operators, max 200 chars/12 words. AND in one passage, `"exact phrase"`, `-word`, `-"phrase"`;
-  7+ plain words require floor(60%). Zero hits with ≤6 terms (count phrase words): retry plain words with
-  `fuzziness: "1"`, phrases stay exact. No stemming or OCR repair. `frontend/src/utils/fulltext-snippet.ts`
-  (`highlight`, `where`, `buildSnippet`) cuts around first matched token/phrase including fuzzy one-edit variants.
+  strip engine operators, max 200 chars/12 words. Both send one Luxir `simple_query` (`proximity: true`): all words,
+  `"exact phrase"`, `-word`, `-"phrase"`; 7+ plain words require floor(60%). Zero hits with ≤6 terms: retry with `~1`
+  on plain words. Old/current spellings (`Sukarno`/`Soekarno`) are alternatives from `search_synonyms.json`, kept
+  identical in backend and `frontend/src/utils/` (a Rust test compares them). Text fields fold accents
+  (`nfkc_cf`, `fold`); no stemming or OCR repair. Snippets come from Luxir's highlighter
+  (`fulltext-snippet.ts::snippetFrom`).
+- `/search/text/` language and year filters apply to book text only: Astro turns them into a book id list from the
+  catalogue (`any_of` on `book`), so a language or date edit needs no reindex.
+- Type-ahead: `titles` collection (title, authors) → `/search/suggest.json` (`instant_query`, max 4 concurrent) under
+  both search boxes (`SearchSuggest.astro`). Rebuilt by the full-text rebuild; kept current by
+  `fulltext_index::book_changed` / `titles_changed` and `Luxir::delete_book`. A schema change to any collection needs a
+  reindex into a new volume.
 - **Luxir 0.2.0-dev** nightly `32b74b1` (`docker/luxir/Dockerfile`: mutable URL, update SHA-256 with URL;
   expect reindex on upgrade). Volume `luxir_data_v41` (index format 41, 2027-01-01). Older notes: `f7532e9` reads index format 40 only and `3a98c2b` wrote 37: NEVER recreate `luxir` from
   a rebuilt image on the old `luxir_data` volume (every collection fails to load, search is down); index into a new

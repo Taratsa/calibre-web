@@ -84,7 +84,7 @@ async fn a_book_is_replaced_searched_and_deleted() {
         .expect("book 4101");
     assert_eq!(first.fmt, 1, "PDF is format index 1");
     assert_eq!(first.last, 2, "`last` is the highest seq of the format");
-    assert!(first.body.contains("reformasi"));
+    assert!(first.snippet.contains("[reformasi]"), "{}", first.snippet);
 
     // Phrase, exclusion and typo tolerance.
     let phrase = luxir

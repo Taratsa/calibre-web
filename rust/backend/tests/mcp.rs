@@ -520,7 +520,8 @@ async fn fulltext_search_reads_luxir_and_respects_visibility() {
                 } else {
                     json!({"found": 2, "docs": [
                         {"book": 1, "fmt": 0, "seq": 2, "last": 4, "_score_": 1.0,
-                         "body": "Halo dunia dan isi lain"},
+                         "body": "Halo dunia dan isi lain",
+                         "_highlight_": {"body": ["Halo [dunia] dan isi lain"]}},
                         {"book": 2, "fmt": 1, "seq": 1, "last": 2, "_score_": 0.5,
                          "body": "Beta dunia"}
                     ]})
@@ -550,7 +551,7 @@ async fn fulltext_search_reads_luxir_and_respects_visibility() {
     let queries = seen.lock().unwrap().clone();
     assert!(queries.iter().any(|query| {
         query.contains("/collections/text_chunks/_search")
-            && query.contains("\"val\":\"dunia\"")
+            && query.contains("\"q\":\"dunia\"")
             && query.contains("\"collapse\":\"book\"")
     }));
 

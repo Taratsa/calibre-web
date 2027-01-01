@@ -103,6 +103,8 @@ pub fn chunks_for_format(book_format: &str, text: &str) -> Vec<String> {
 }
 
 /// The independent video index: do not reuse `text_chunks` or its book-only id and count assumptions.
+/// Book titles and authors for type-ahead suggestions.
+pub const TITLE_TABLE: &str = "titles";
 pub const VIDEO_TABLE: &str = "video_chunks";
 pub const VIDEO_CHUNK_CHARS: usize = 900;
 pub const VIDEO_STRIDE: i64 = 100_000;

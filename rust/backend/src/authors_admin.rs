@@ -404,6 +404,9 @@ async fn run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes
         )
     })
     .await;
+    if matches!(outcome, Ok(Ok(_))) {
+        crate::fulltext_index::titles_changed(&admin.settings.metadata_db());
+    }
     let csrf = csrf_value(&admin, &headers);
     let applied = match outcome {
         Ok(Ok(applied)) => applied,

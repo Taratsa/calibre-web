@@ -634,7 +634,7 @@ async fn update(
     .await;
     match saved {
         Ok(Ok(())) => {
-            crate::fulltext_index::description_changed(&metadata_db, id);
+            crate::fulltext_index::book_changed(&metadata_db, id);
             let (app_db, user, ip) = (
                 state.app_db.clone(),
                 editor.access.id,

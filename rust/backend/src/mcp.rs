@@ -31,7 +31,6 @@ const FULLTEXT_PAGE_SIZE: usize = 20;
 const FULLTEXT_MAX_PAGES: u32 = 25;
 const MAX_QUERY_CHARS: usize = 200;
 const MAX_QUERY_WORDS: usize = 12;
-const SNIPPET_AROUND_CHARS: usize = 180;
 const DEFAULT_TEXT_CHARS: usize = 8_000;
 const MAX_TEXT_CHARS: usize = 20_000;
 const TOOL_RATE_LIMIT: usize = 120;
@@ -1211,70 +1210,6 @@ fn expression_text(query: &crate::luxir::ParsedQuery) -> String {
     parts.join(" ")
 }
 
-/// Cut a ~360-character window around the first match in a Luxir chunk and bracket matching terms with `[ ]`.
-fn highlight_snippet(body: &str, terms: &[String]) -> String {
-    let body = body.trim();
-    if body.is_empty() {
-        return String::new();
-    }
-    let mut terms: Vec<String> = terms
-        .iter()
-        .map(|term| term.trim().to_owned())
-        .filter(|term| !term.is_empty())
-        .collect();
-    terms.sort_by_key(|term| std::cmp::Reverse(term.chars().count()));
-    terms.dedup();
-    let window = SNIPPET_AROUND_CHARS * 2;
-    let total = body.chars().count();
-    let Some(regex) = (!terms.is_empty()).then(|| {
-        let alternation = terms
-            .iter()
-            .map(|term| regex::escape(term))
-            .collect::<Vec<_>>()
-            .join("|");
-        Regex::new(&format!(r"(?i)\b(?:{alternation})\b")).ok()
-    }) else {
-        return body.chars().take(window.min(total)).collect();
-    };
-    let Some(regex) = regex else {
-        return body.chars().take(window.min(total)).collect();
-    };
-    let (start, end) = match regex.find(body) {
-        Some(found) => {
-            let first = body[..found.start()].chars().count();
-            let mut start = first.saturating_sub(SNIPPET_AROUND_CHARS);
-            let mut end = (first + SNIPPET_AROUND_CHARS).min(total);
-            if start == 0 {
-                end = window.min(total);
-            }
-            if end == total {
-                start = total.saturating_sub(window);
-            }
-            (start, end)
-        }
-        None => (0, window.min(total)),
-    };
-    let slice: String = body
-        .chars()
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .collect();
-    let highlighted = regex
-        .replace_all(&slice, |captures: &regex::Captures<'_>| {
-            format!("[{}]", &captures[0])
-        })
-        .into_owned();
-    let mut output = String::new();
-    if start > 0 {
-        output.push_str("... ");
-    }
-    output.push_str(highlighted.trim());
-    if end < total {
-        output.push_str(" ...");
-    }
-    output
-}
-
 fn visibility_restricted(access: &settings::Access) -> bool {
     let language = access.language.trim();
     (!language.is_empty() && !language.eq_ignore_ascii_case("all"))
@@ -1363,7 +1298,6 @@ async fn fulltext_result(
         loaded.into_iter().map(|book| (book.id, book)).collect()
     };
     hits.retain(|hit| books.contains_key(&hit.book));
-    let terms = query.highlight_terms();
     let hits: Vec<Value> = hits
         .iter()
         .filter_map(|hit| {
@@ -1397,7 +1331,7 @@ async fn fulltext_result(
                 "title": book.title,
                 "authors": book.authors,
                 "format": format,
-                "snippet": highlight_snippet(&hit.body, &terms),
+                "snippet": hit.snippet,
                 "progress": progress,
                 "url": book_url,
                 "reader_url": reader_url,
@@ -1506,21 +1440,7 @@ async fn call_tool(
 
 #[cfg(test)]
 mod tests {
-    use super::{expression_text, highlight_snippet, parse_query};
-
-    #[test]
-    fn snippet_wraps_matches_and_keeps_a_window_around_the_first_one() {
-        let short = highlight_snippet("Halo dunia", &["dunia".to_owned()]);
-        assert_eq!(short, "Halo [dunia]");
-        let mut long = "awal ".repeat(100);
-        long.push_str("reformasi di sini ");
-        long.push_str(&"akhir ".repeat(100));
-        let snippet = highlight_snippet(&long, &["reformasi".to_owned()]);
-        assert!(snippet.contains("[reformasi]"), "{snippet}");
-        assert!(snippet.starts_with("... "), "{snippet}");
-        assert!(snippet.ends_with(" ..."), "{snippet}");
-        assert!(snippet.chars().count() < 420);
-    }
+    use super::{expression_text, parse_query};
 
     #[test]
     fn expression_text_rebuilds_the_public_query_syntax() {

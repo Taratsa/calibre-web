@@ -3,6 +3,7 @@ import { decodeHTML } from "entities";
 import BaseLayout from "~/layouts/BaseLayout.astro";
 import BookGrid from "~/components/BookGrid.astro";
 import HomeGallery from "~/components/HomeGallery.astro";
+import SearchSuggest from "~/components/SearchSuggest.astro";
 import { getBooksById, localeLanguageName } from "~/data";
 import { videos } from "~/data/videos";
 import { formatTimestamp } from "~/data/video-transcripts";
@@ -296,6 +297,7 @@ const nothingFound =
             autofocus={!searched}
             autocomplete="off"
             spellcheck="false"
+            id="search-q"
             aria-label="Kata kunci"
           />
         </div>
@@ -303,6 +305,7 @@ const nothingFound =
           Cari
         </button>
       </div>
+      <SearchSuggest input="search-q" />
       <p class="search-tips">
         Tips: <code>"frasa tepat"</code> untuk kata berurutan · <code>-kata</code> untuk membuang
         hasil yang memuat kata itu

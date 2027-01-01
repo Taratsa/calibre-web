@@ -3,7 +3,8 @@
  * Server-side only: the browser never talks to Luxir. The Rust backend writes the index (`rust/backend/src/luxir.rs`);
  * this file only reads it. The index layout (collection, fields, id scheme) is defined in `rust/backend/src/fulltext.rs`.
  */
-import { buildSnippet } from './fulltext-snippet';
+import { snippetFrom } from './fulltext-snippet';
+import synonymGroups from './search-synonyms.json';
 
 const LUXIR_URL = (process.env.LUXIR_URL || '').replace(/\/$/, '');
 const TABLE = 'text_chunks';
@@ -20,6 +21,18 @@ const QUORUM = 0.6;
 // Fuzzy search expands every term through the dictionary; a 12-word pasted sentence with a typo is slow (3.2 s on
 // the old Manticore), and the long-query quorum already tolerates a missing word.
 const MAX_FUZZY_WORDS = 6;
+const SNIPPET_CHARS = 360;
+// Old and current spellings of the same name; the same list as `rust/backend/src/search_synonyms.json`.
+const SYNONYMS = new Map(synonymGroups.flatMap((group) => group.map((word) => [word, group] as const)));
+/** The engine's highlighter: one window per passage with matches in `[ ]`. */
+export const HIGHLIGHT = {
+  fields: ['body'],
+  pre_tag: '[',
+  post_tag: ']',
+  escape_html: false,
+  max_fragments: 1,
+  fragment_size: SNIPPET_CHARS,
+};
 // Index order of the `fmt` attribute (rust/backend/src/fulltext.rs: FORMATS).
 const FORMATS = ['epub', 'pdf', 'desc'] as const;
 
@@ -94,11 +107,6 @@ export function isQuorum(parsed: ParsedQuery): boolean {
   );
 }
 
-/** The words and phrases a snippet should mark. */
-export function highlightTerms(parsed: ParsedQuery): { plain: string[]; phrases: string[] } {
-  return { plain: parsed.plain, phrases: parsed.phrases };
-}
-
 /** The human-readable form of a parsed query (shown as `expression` in results). */
 export function queryExpression(parsed: ParsedQuery): string {
   if (isQuorum(parsed)) return `"${parsed.plain.join(' ')}"/${QUORUM}`;
@@ -122,39 +130,33 @@ export function fuzzyEligible(parsed: ParsedQuery): boolean {
   return words <= MAX_FUZZY_WORDS;
 }
 
-/** The Luxir query tree for `body`. `fuzzy` makes plain words match one edit away; phrases stay exact. */
+/**
+ * The Luxir `simple_query` for `body`: every plain word is required (a quorum of them for a pasted sentence), phrases
+ * are exact, synonyms are alternatives and words close together rank higher. `fuzzy` lets plain words differ by one
+ * edit. The words were already stripped of operators by `parseQuery`, so they cannot change the syntax.
+ */
 export function buildLuxirQuery(parsed: ParsedQuery, fuzzy: boolean): Record<string, unknown> {
-  const wordMatch = (text: string, withFuzzy: boolean): Record<string, unknown> => ({
-    match: {
-      field: 'body',
-      val: text,
-      operator: 'and',
-      ...(withFuzzy ? { fuzziness: '1' } : {}),
+  const term = (word: string, withFuzzy: boolean): string => {
+    const edit = withFuzzy ? '~1' : '';
+    const group = SYNONYMS.get(word.toLowerCase());
+    return group ? `(${group.map((other) => other + edit).join(' | ')})` : word + edit;
+  };
+  const q = [
+    ...parsed.plain.map((word) => term(word, fuzzy)),
+    ...parsed.phrases.map((phrase) => `"${phrase}"`),
+    ...parsed.excludedWords.map((word) => `-${term(word, false)}`),
+    ...parsed.excludedPhrases.map((phrase) => `-"${phrase}"`),
+  ].join(' ');
+  return {
+    simple_query: {
+      q,
+      fields: ['body'],
+      proximity: true,
+      ...(isQuorum(parsed)
+        ? { min_match: Math.max(1, Math.floor(parsed.plain.length * QUORUM)) }
+        : { operator: 'and' }),
     },
-  });
-  if (isQuorum(parsed)) {
-    return {
-      match: {
-        field: 'body',
-        val: parsed.plain.join(' '),
-        min_match: Math.max(1, Math.floor(parsed.plain.length * QUORUM)),
-        ...(fuzzy ? { fuzziness: '1' } : {}),
-      },
-    };
-  }
-  const required: Record<string, unknown>[] = [];
-  if (parsed.plain.length > 0) required.push(wordMatch(parsed.plain.join(' '), fuzzy));
-  for (const phrase of parsed.phrases) {
-    required.push({ phrase: { field: 'body', text: phrase } });
-  }
-  const prohibited: Record<string, unknown>[] = [
-    ...parsed.excludedWords.map((word) => wordMatch(word, false)),
-    ...parsed.excludedPhrases.map((phrase) => ({
-      phrase: { field: 'body', text: phrase },
-    })),
-  ];
-  if (prohibited.length === 0 && required.length === 1) return required[0];
-  return { boolean: { required, prohibited } };
+  };
 }
 
 export function fulltextConfigured(): boolean {
@@ -215,7 +217,13 @@ async function luxirSearch(signal: AbortSignal | undefined, collection: string, 
   return answer;
 }
 
-async function run(parsed: ParsedQuery, page: number, fuzzy: boolean, signal?: AbortSignal): Promise<FulltextResult> {
+async function run(
+  parsed: ParsedQuery,
+  page: number,
+  fuzzy: boolean,
+  filter: Record<string, unknown>[],
+  signal?: AbortSignal,
+): Promise<FulltextResult> {
   const offset = (Math.max(1, page) - 1) * PAGE_SIZE;
   const answer = await luxirSearch(signal, TABLE, {
     query: buildLuxirQuery(parsed, fuzzy),
@@ -225,6 +233,8 @@ async function run(parsed: ParsedQuery, page: number, fuzzy: boolean, signal?: A
     count_limit: -1,
     get_scores: true,
     fields: ['book', 'fmt', 'seq', 'last', 'body'],
+    highlight: HIGHLIGHT,
+    ...(filter.length > 0 ? { filter } : {}),
   });
   const hits = (answer.docs ?? []).flatMap((row): FulltextHit[] => {
     const bookId = Number(row.book);
@@ -232,12 +242,11 @@ async function run(parsed: ParsedQuery, page: number, fuzzy: boolean, signal?: A
     if (!Number.isFinite(bookId)) return [];
     const seq = Number(row.seq) || 0;
     const last = Number(row.last) || 0;
-    const body = typeof row.body === 'string' ? row.body : '';
     return [
       {
         bookId,
         format,
-        snippet: buildSnippet(body, highlightTerms(parsed), fuzzy),
+        snippet: snippetFrom(row),
         progress: last > 0 ? Math.min(100, Math.round((100 * seq) / last)) : 0,
       },
     ];
@@ -255,12 +264,41 @@ async function run(parsed: ParsedQuery, page: number, fuzzy: boolean, signal?: A
  * tolerance, so "perburuhn" still finds "perburuhan"; OCR damage inside the book text cannot be repaired this way.
  * Longer queries skip the retry: their quorum already tolerates missing words.
  */
-export async function searchFulltext(raw: string, page: number, signal?: AbortSignal): Promise<FulltextResult | null> {
+export async function searchFulltext(
+  raw: string,
+  page: number,
+  signal?: AbortSignal,
+  /** Restrict the search to these books (language and year filters are read from the catalogue, not the index). */
+  bookIds?: number[],
+): Promise<FulltextResult | null> {
   const parsed = parseQuery(raw);
   if (parsed === null) return null;
-  const exact = await run(parsed, page, false, signal);
+  const filter = bookIds ? [{ any_of: { field: 'book', values: bookIds } }] : [];
+  const exact = await run(parsed, page, false, filter, signal);
   if (exact.total > 0 || page > 1 || !fuzzyEligible(parsed)) return exact;
-  return run(parsed, page, true, signal);
+  return run(parsed, page, true, filter, signal);
+}
+
+export interface Suggestion {
+  bookId: number;
+  title: string;
+  authors: string;
+}
+
+/** Books whose title or author matches what is being typed (`titles` collection, typo tolerant). */
+export async function suggestTitles(raw: string, signal?: AbortSignal): Promise<Suggestion[]> {
+  const q = raw.replace(STRIP, ' ').replace(/["-]/g, ' ').trim().slice(0, 60);
+  if (q.length < 2) return [];
+  const answer = await luxirSearch(signal, 'titles', {
+    query: { instant_query: { q, fields: ['title', 'authors'] } },
+    limit: 8,
+    fields: ['book', 'title', 'authors'],
+  });
+  return (answer.docs ?? []).map((row) => ({
+    bookId: Number(row.book),
+    title: String(row.title ?? ''),
+    authors: String(row.authors ?? ''),
+  }));
 }
 
 /** Number of books that can be searched; null when the index cannot be read (the caller just omits the number). */

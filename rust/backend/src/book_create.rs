@@ -347,7 +347,7 @@ pub(crate) fn create_book(
         &final_file,
     );
     mark_duplicates_pending(app_db);
-    crate::fulltext_index::description_changed(&settings.metadata_db(), book_id);
+    crate::fulltext_index::book_changed(&settings.metadata_db(), book_id);
     Ok(Created {
         book_id,
         has_cover: real_cover,
