@@ -1,6 +1,5 @@
 import { defineConfig } from 'astro/config';
 import { resolve } from 'node:path';
-import tailwindcss from '@tailwindcss/vite';
 import bunAdapter from './adapter/index.ts';
 import { napiImageService } from '@astrojs/image-napi';
 import { visualizer } from 'rollup-plugin-visualizer';
@@ -40,7 +39,6 @@ export default defineConfig({
   vite: {
     plugins: [
       blobOnlyScriptCsp,
-      tailwindcss(),
       ...(analyze
         ? [
             visualizer({

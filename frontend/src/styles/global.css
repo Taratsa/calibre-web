@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "./base.css";
 
 /* Reset and minimal global styles for the Pustaka static frontend. */
 
@@ -123,8 +123,8 @@ html {
 main:focus { outline: none; }
 .site-footer .footer-link { display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
 
-h1 { @apply text-2xl font-semibold mb-6; }
-h2 { @apply text-xl font-semibold mb-4; }
+h1 { font-size: 1.5rem; line-height: calc(2 / 1.5); font-weight: 600; margin-block-end: 1.5rem; }
+h2 { font-size: 1.25rem; line-height: calc(1.75 / 1.25); font-weight: 600; margin-block-end: 1rem; }
 /* Catalogue names can be one unbroken string (a URL used as a title), which would widen the page. */
 h1, h2, h3 { overflow-wrap: anywhere; }
 

@@ -38,9 +38,9 @@ try {
 
 <BaseLayout title="Data" description="Ringkasan data koleksi Pustaka Taratsa: jumlah buku, format, bahasa, penulis, penerbit, dan statistik teks seluruh koleksi.">
   <article class="mx-auto max-w-4xl">
-    <header class="mb-8 border-b pb-6 border-[var(--border-subtle)]">
+    <header class="mb-8 border-b pb-6 border-subtle">
       <h1 class="mb-3">Data</h1>
-      <p class="text-lg text-[var(--muted)]">
+      <p class="text-lg text-muted">
         Ringkasan isi koleksi Pustaka Taratsa{newestDate && <> (buku terakhir ditambahkan {newestDate})</>}.
       </p>
     </header>
@@ -49,8 +49,8 @@ try {
       <h2 id="ringkasan">Ringkasan</h2>
       <dl class="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {overview.map(o => (
-          <div class="rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-4">
-            <dt class="text-sm text-[var(--muted)]">{o.label}</dt>
+          <div class="rounded border border-subtle bg-surface p-4">
+            <dt class="text-sm text-muted">{o.label}</dt>
             <dd class="m-0 text-2xl font-semibold">
               {o.href ? <a href={o.href} class="no-underline hover:underline">{o.value}</a> : o.value}
             </dd>
@@ -58,7 +58,7 @@ try {
         ))}
       </dl>
       {s.filesCounted > 0 && (
-        <p class="mt-3 text-sm text-[var(--muted)]">Ukuran dihitung dari {n(s.filesCounted)} berkas yang tercatat ukurannya.</p>
+        <p class="mt-3 text-sm text-muted">Ukuran dihitung dari {n(s.filesCounted)} berkas yang tercatat ukurannya.</p>
       )}
     </section>
 
@@ -67,7 +67,7 @@ try {
 
     <section class="mb-10" aria-labelledby="format">
       <h2 id="format">Format berkas</h2>
-      <p class="text-sm text-[var(--muted)]">Satu buku dapat tersedia dalam lebih dari satu format.</p>
+      <p class="text-sm text-muted">Satu buku dapat tersedia dalam lebih dari satu format.</p>
       <ul class="list-none p-0">
         {s.formats.map(r => (
           <li class="stat-row"><a href={r.href} class="no-underline hover:underline">{r.label}</a><span>{n(r.count)} buku</span></li>
@@ -77,7 +77,7 @@ try {
 
     <section class="mb-10" aria-labelledby="bahasa">
       <h2 id="bahasa">Bahasa</h2>
-      <p class="text-sm text-[var(--muted)]">
+      <p class="text-sm text-muted">
         {n(s.languageUnset)} dari {n(s.books)} buku belum memiliki data bahasa, sehingga angka di bawah hanya mencakup buku yang sudah ditandai.
       </p>
       <ul class="list-none p-0">
@@ -103,7 +103,7 @@ try {
     <section class="mb-10 grid gap-8 sm:grid-cols-2" aria-labelledby="teratas">
       <div>
         <h2 id="teratas">Penulis dengan buku terbanyak</h2>
-        <p class="text-sm text-[var(--muted)]">Tanpa entri "Tidak diketahui", "Anonim", dan sejenisnya.</p>
+        <p class="text-sm text-muted">Tanpa entri "Tidak diketahui", "Anonim", dan sejenisnya.</p>
         <ul class="list-none p-0">
           {s.topAuthors.map(r => (
             <li class="stat-row"><a href={r.href} class="no-underline hover:underline">{r.label}</a><span>{n(r.count)}</span></li>
@@ -112,7 +112,7 @@ try {
       </div>
       <div>
         <h2>Penerbit dengan buku terbanyak</h2>
-        <p class="text-sm text-[var(--muted)]">{n(s.withoutPublisher)} buku belum memiliki penerbit.</p>
+        <p class="text-sm text-muted">{n(s.withoutPublisher)} buku belum memiliki penerbit.</p>
         <ul class="list-none p-0">
           {s.topPublishers.map(r => (
             <li class="stat-row"><a href={r.href} class="no-underline hover:underline">{r.label}</a><span>{n(r.count)}</span></li>
@@ -130,7 +130,7 @@ try {
       {corpus ? (
         <CorpusAnalysis corpus={corpus.corpus} builtAt={corpus.built_at} />
       ) : (
-        <p class="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-4 text-sm">
+        <p class="rounded border border-subtle bg-surface-2 p-4 text-sm">
           Statistik korpus belum dihitung. Hasilnya akan muncul di sini setelah analisis teks dijalankan.
         </p>
       )}

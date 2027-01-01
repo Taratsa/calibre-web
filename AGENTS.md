@@ -1012,7 +1012,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   and "0.0 detik" meta PDFs only
 - EPUB extraction preserves sanitized `id` attributes (footnote refs like `href="#fn15"` / `id="fn15"`). Bump
   `EPUB_EXTRACT_VERSION` in `rust/backend/src/ocr_status.rs` on extraction/sanitization changes (cache key)
-- Reader text spacing (`pages/read/[id]/ocr/[format].astro`): Tailwind reset zeroes `p` margins; `.ocr-reader__content p`
+- Reader text spacing (`pages/read/[id]/ocr/[format].astro`): the reset (`styles/base.css`) zeroes `p` margins; `.ocr-reader__content p`
   sets `margin: 0 0 0.9em`; `.ocr-footnotes p` keeps tighter 0.35rem. Do not remove the `p` rule. TOC left 1360 px,
   appearance right, 74ch column; narrow: TOC disclosure, appearance hidden
 - Reader settings in `localStorage`, applied by inline `<head>` script pre-paint: `ocr-font-scale` (6 steps, 85-175%),
