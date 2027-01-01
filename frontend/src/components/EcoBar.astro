@@ -1,0 +1,51 @@
+---
+// The bar shared by the Taratsa platforms, styled like the one on https://taratsa.id/. Pustaka is the current site here.
+const platforms = [
+  { name: 'Taratsa (Utama)', href: 'https://taratsa.id/' },
+  { name: 'Pustaka', href: '/', current: true },
+  { name: 'Tutur', href: 'https://tutur.taratsa.id/' },
+  { name: 'Semai-Tuai', href: 'https://semaituai.taratsa.id/' },
+];
+---
+
+<div class="eco-bar" role="region" aria-label="Navigasi Ekosistem Taratsa">
+  <div class="eco-bar__inner">
+    <span class="eco-bar__label">Ekosistem Taratsa</span>
+    <nav class="eco-bar__links" aria-label="Platform Taratsa">
+      {platforms.map((platform, index) => (
+        <>
+          {index > 0 && <span class="eco-bar__dot" aria-hidden="true">·</span>}
+          {platform.current
+            ? <a class="eco-bar__link" href={platform.href} aria-current="true">{platform.name}</a>
+            : <a class="eco-bar__link" href={platform.href} target="_blank" rel="noopener">{platform.name} ↗</a>}
+        </>
+      ))}
+    </nav>
+  </div>
+</div>
+
+<style>
+  /* The same fixed colours in both themes, as on taratsa.id. */
+  .eco-bar { background: #120409; color: #fff; font-size: 0.78rem; border-bottom: 1px solid rgb(255 255 255 / 0.14); }
+  .eco-bar__inner { width: min(1200px, 100% - 48px); margin-inline: auto; min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 16px; overflow-x: auto; scrollbar-width: none; }
+  .eco-bar__label { font-family: Menlo, Consolas, Monaco, 'Liberation Mono', monospace; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.12em; color: #c7cbd1; white-space: nowrap; }
+  .eco-bar__links { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .eco-bar__link { display: inline-flex; align-items: center; padding: 7px 10px; color: #c7cbd1; text-decoration: none; border-bottom: 2px solid transparent; transition: color 0.15s ease, border-color 0.15s ease; }
+  .eco-bar__link:hover { color: #fff; }
+  .eco-bar__link:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+  .eco-bar__link[aria-current='true'] { color: #fff; font-weight: 600; border-bottom-color: #fff; }
+  .eco-bar__dot { opacity: 0.35; user-select: none; }
+
+  @media (max-width: 1099px) {
+    /* The menu panel is fixed just under the top bar, which only lines up without this bar above it. */
+    :global(.nav-check:checked ~ .app) .eco-bar { display: none; }
+  }
+  @media (max-width: 640px) {
+    .eco-bar__inner { width: calc(100% - 24px); gap: 8px; }
+    .eco-bar__label { display: none; }
+    .eco-bar__link { padding: 8px; font-size: 0.75rem; }
+  }
+  @media print {
+    .eco-bar { display: none; }
+  }
+</style>

@@ -1,4 +1,5 @@
 ---
+import EcoBar from '~/components/EcoBar.astro';
 import { getAllLanguages, getAllSeries, getShelves } from '~/data';
 import { clippings } from '~/data/clippings';
 import { videos } from '~/data/videos';
@@ -242,6 +243,7 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
     <a href="#main" class="skip-link">Lewati ke konten utama</a>
     <input type="checkbox" id="nav-open" class="nav-check" aria-label="Buka menu navigasi" />
     <div class="app">
+      {!bare && <EcoBar />}
       {!bare && (
       <header class="topbar">
         <a href="/" class="brand" aria-label="Beranda Pustaka Taratsa">
