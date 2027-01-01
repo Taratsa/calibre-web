@@ -367,7 +367,7 @@ main.container {
     cursor: pointer;
     color: var(--fg);
   }
-  .nav-check:focus-visible ~ .app .menu-btn { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .app:has(.nav-check:focus-visible) .menu-btn { outline: 2px solid var(--focus); outline-offset: 2px; }
   .topnav {
     display: none;
     position: fixed;
@@ -383,8 +383,8 @@ main.container {
     border-left: 1px solid var(--border-subtle);
     box-shadow: 0 0 2rem var(--shadow-lg);
   }
-  .nav-check:checked ~ .app .topnav { display: flex; }
-  .nav-check:checked ~ .app .scrim {
+  .app:has(.nav-check:checked) .topnav { display: flex; }
+  .app:has(.nav-check:checked) .scrim {
     display: block;
     position: fixed;
     inset: var(--topbar-h) 0 0 0;

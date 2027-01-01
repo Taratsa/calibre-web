@@ -243,7 +243,6 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
   </head>
   <body class:list={[bare && 'bare']}>
     <a href="#main" class="skip-link">Lewati ke konten utama</a>
-    <input type="checkbox" id="nav-open" class="nav-check" aria-label="Buka menu navigasi" />
     <div class="app">
       {!bare && <EcoBar />}
       {!bare && (
@@ -253,6 +252,7 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
           <img class="logo-dark" src="/logo-taratsa-white.webp" alt="" width="28" height="28" loading="eager" style="height:28px;width:auto;" />
           <span>Pustaka Taratsa</span>
         </a>
+        <input type="checkbox" id="nav-open" class="nav-check" aria-label="Buka menu navigasi" />
         <label for="nav-open" class="menu-btn" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </label>

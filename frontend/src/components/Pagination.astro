@@ -262,8 +262,14 @@ const nextRel = isTop ? undefined : 'next';
     .pagination__status--desktop { display: none; }
   }
   @media (max-width: 480px) {
+    /* Visually hidden, not removed: it is the accessible name of the disabled previous/next link. */
     .pagination__label {
-      display: none;
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
     .pagination__item--nav .pagination__link {
       padding: 0;

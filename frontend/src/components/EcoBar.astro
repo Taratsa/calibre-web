@@ -38,7 +38,7 @@ const platforms = [
 
   @media (max-width: 1099px) {
     /* The menu panel is fixed just under the top bar, which only lines up without this bar above it. */
-    :global(.nav-check:checked ~ .app) .eco-bar { display: none; }
+    :global(.app:has(.nav-check:checked)) .eco-bar { display: none; }
   }
   @media (max-width: 640px) {
     .eco-bar__inner { width: calc(100% - 24px); gap: 8px; }
