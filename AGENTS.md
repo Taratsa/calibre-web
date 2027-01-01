@@ -1169,7 +1169,13 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   untested, so after an outage `curl -I` extensionless cover URLs and purge by URL. Check Cache Rule "books cover caching"
 
 ### Cloudflare caching
-Cache policy lives in Caddy and the app, not in Cloudflare (decided 2026-11).
+Cache policy lives in nginx and the app, not in Cloudflare (decided 2026-11).
+- **One HTML rule (2027-01-01)**: "Cache public Pustaka pages at the edge" marks `/` and the public catalogue
+  prefixes (book, author, category, publisher, series, language, memorial, video, entitas, ...) eligible, following
+  origin headers (`bypass_by_default`, so a page without `Cache-Control` is not cached; `s-maxage=300`). Search, gallery,
+  readers, admin and `/api` are not matched. A new public page prefix must be added to the rule. API token:
+  `~/.config/cloudflare/api-token`; pre-change rules: `cache-rules.before-pustaka.json` beside it. After a code deploy,
+  edge HTML can reference the previous `/_astro` files for up to 5 minutes.
 - NO Cloudflare Cache Rule, Page Rule, Transform Rule or Browser Cache TTL override may match `/read/*`, `/download/*`,
   `/show/*`, `/send/*`, `/api/*`, `/ajax/*`, `/admin*`, `/login`, `/me`, `/opds*`, `/kobo/*`. The origin already sends
   `private, no-store` + `Cloudflare-CDN-Cache-Control: no-store` for them. A rule matching `/read/*` made the edge
