@@ -2,9 +2,9 @@
 # LUXIR_VERSION (the commit printed by `luxir --version`) together with LUXIR_SHA256 when upgrading.
 FROM debian:trixie-slim
 
-ARG LUXIR_VERSION=0.2.0-dev-nightly-20261226-f7532e92ed682bd56d51a4c29f2ef0e8e5066bab
+ARG LUXIR_VERSION=0.2.0-dev-nightly-20261231-32b74b1357a52883696f5e48b5e75f756b3900d5
 ARG LUXIR_URL=https://github.com/luxir-search/luxir/releases/download/nightly/luxir-nightly-linux-x86_64-v4
-ARG LUXIR_SHA256=8b539e2198f01e7be51e742c6567a29e83052bcf3bb4dfc0eb367e16763adcdf
+ARG LUXIR_SHA256=725f12e9203cf50152f378d6a7fef50d798ca41f89cc44ce1eca9a7735829ad1
 
 LABEL org.opencontainers.image.version="${LUXIR_VERSION}"
 
