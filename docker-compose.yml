@@ -145,8 +145,8 @@ services:
       context: ./frontend
     image: pustaka-astro:local
     mem_limit: 3g
-    # The AOT server ignores SIGTERM as PID 1 (10.5 s `docker stop`, exit 137); with an init process it takes 0.7 s. It
-    # cannot drain, which is why the rollover waits before stopping the old replica.
+    # The AOT server ignored SIGTERM as PID 1 (10.5 s `docker stop`, exit 137), hence the init process. The Bun.serve
+    # adapter finishes requests in flight on SIGTERM.
     init: true
     environment:
       - HOST=0.0.0.0

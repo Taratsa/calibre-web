@@ -1,7 +1,7 @@
 import { defineConfig } from 'astro/config';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
-import node from '@astrojs/node';
+import bunAdapter from './adapter/index.ts';
 import { napiImageService } from '@astrojs/image-napi';
 import { visualizer } from 'rollup-plugin-visualizer';
 
@@ -25,7 +25,7 @@ const blobOnlyScriptCsp = {
 export default defineConfig({
   site: 'https://pustaka.taratsa.id',
   output: 'server',
-  adapter: node({ mode: 'standalone' }),
+  adapter: bunAdapter(),
   image: {
     service: napiImageService(),
   },

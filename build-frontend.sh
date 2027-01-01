@@ -53,7 +53,7 @@ cd "$SCRIPT_DIR"
 docker compose build "$SERVICE"
 
 echo "=== 3/3 Replacing the running replica ==="
-# Astro cannot drain on SIGTERM: give the old replica 30 s to finish its requests after the switch.
+# Give the old replica 30 s to finish its requests after the switch.
 if [ "$(docker inspect -f '{{.State.Running}}' pustaka-astro 2>/dev/null || true)" = "true" ]; then
     SWITCH_WAIT=30 "$SCRIPT_DIR/scripts/rollover.sh" pustaka-astro "$SERVICE" 4321 astro-target
 else

@@ -18,8 +18,9 @@
   models. Host toolchain pinned **1.101.0** by `rust-toolchain.toml`.
 - `astro-frontend` — Astro SSR (`frontend/`), public site. No fixed container name: `pustaka-astro:4321` is the
   `astro-gateway` service (`taratsa_backend gateway`, target file `docker/gateway/astro-target`) in front of it.
-  `scripts/rollover.sh` (also used by `deploy-backend.sh`) replaces a replica without dropping requests; Astro cannot
-  drain, so `build-frontend.sh` waits 30 s before stopping the old one and nginx `upstream astro` has
+  `scripts/rollover.sh` (also used by `deploy-backend.sh`) replaces a replica without dropping requests; Astro runs on
+  our own `Bun.serve` adapter (`frontend/adapter/`, not `@astrojs/node`; `astro preview` unsupported), which drains on
+  SIGTERM; `build-frontend.sh` still waits 30 s before stopping the old one and nginx `upstream astro` has
   `keepalive_time 10s`. Restart the app with `./build-frontend.sh` or `docker compose restart astro-frontend` (brief
   outage); `docker restart pustaka-astro` only restarts the gateway. Logs: `docker compose logs astro-frontend`.
   `rebuildd` runs at most hourly (`~/.config/pustaka/rebuildd.env`), so new books can take an hour to appear.

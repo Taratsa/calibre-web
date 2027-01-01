@@ -1,13 +1,12 @@
 {
   "extends": "astro/tsconfigs/strict",
   "compilerOptions": {
-    "baseUrl": ".",
     "paths": {
-      "~/*": ["src/*"]
+      "~/*": ["./src/*"]
     },
     "allowJs": true,
     "types": ["bun", "bun-types/test-globals"]
   },
-  "include": ["src/**/*", "scripts/**/*", "astro.config.ts"],
+  "include": ["src/**/*", "scripts/**/*", "adapter/**/*", "astro.config.ts"],
   "exclude": ["node_modules", "dist"]
 }

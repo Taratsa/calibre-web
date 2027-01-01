@@ -11,8 +11,11 @@ RUN bun run build
 # node_modules at run time. Only src/data (the bind mount) stays outside. A type error or an unresolvable import fails
 # the build. Rollback to the interpreted server: the previous image tag, or a runtime stage that copies `dist` and a
 # production `node_modules` and starts `bun ./dist/server/entry.mjs`.
+# `--trim-locales=id,en` (implies `--trim`) drops unused Bun APIs and ICU locales: 6 MB smaller. Formatting in any
+# other locale needs it added here. No `--aot-order`: a profile has to be recorded against the bind-mounted data, which
+# the build context does not have, and a recorded one only saved ~55 ms of a cold-cache start.
 FROM build AS aot
-RUN bun compile ./dist/server/entry.mjs --asset dist/client --outfile /app/server-aot
+RUN bun compile ./dist/server/entry.mjs --asset dist/client --trim-locales=id,en --outfile /app/server-aot
 
 # The Bun image stays as the base: the compose healthcheck runs `bun -e`.
 FROM oven/bun:1.5.0-slim AS runtime
