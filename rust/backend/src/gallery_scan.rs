@@ -422,7 +422,6 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
         if done >= last {
             return Ok(done);
         }
-        let window = self.pool()?.window();
         let mut renderer = PageStream::start(&file.path, done + 1, last)?;
         // Pages sent to an engine whose answer has not been read yet, oldest first.
         let mut flight: VecDeque<(i64, Arc<RgbImage>, Pending)> = VecDeque::new();
@@ -432,7 +431,7 @@ impl<P: Fn(f64, String), C: Fn() -> bool> Run<'_, P, C> {
                 // Pages still in flight are dropped; a rerun starts at `done + 1` and does them again.
                 return Ok(done);
             }
-            if next <= last && flight.len() < window {
+            if next <= last && flight.len() < self.pool()?.window() {
                 self.report(file, next, pages, index, total, done);
                 let started = std::time::Instant::now();
                 let image = Arc::new(

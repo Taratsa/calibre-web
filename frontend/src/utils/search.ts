@@ -1,6 +1,6 @@
-import MiniSearch from 'minisearch';
 import { readDataJson } from '~/data/load';
 import type { BookSummary } from '~/data/types';
+import { catalogScores, fieldText, type CatalogLookup } from '~/utils/catalog-index';
 import { reliablePubdate } from '~/utils/pubdate';
 
 /** Stands for "no year": the catalog only has Calibre's import-date placeholder, or nothing. */
@@ -41,43 +41,6 @@ function catalogBook(id: number): BookSummary | undefined {
   const { books, position } = catalog();
   const index = position.get(id);
   return index === undefined ? undefined : books[index];
-}
-
-interface IndexedDoc {
-  id: number;
-  title: string;
-  _authors: string;
-  _tags: string;
-  _series: string;
-  _publisher: string;
-}
-
-let index: MiniSearch<IndexedDoc> | null = null;
-
-/** Built on the first request that has words to look up; sort- and filter-only requests never need it. */
-function ensureIndex(): MiniSearch<IndexedDoc> {
-  if (index) return index;
-  const ms = new MiniSearch<IndexedDoc>({
-    fields: ['title', '_authors', '_tags', '_series', '_publisher'],
-    searchOptions: {
-      boost: { title: 4, _authors: 3, _tags: 2, _series: 2, _publisher: 1 },
-      prefix: true,
-      fuzzy: 0.2,
-      combineWith: 'AND',
-    },
-  });
-  for (const b of catalog().books) {
-    ms.add({
-      id: b.id,
-      title: b.title,
-      _authors: (b.authors || []).map(a => a.name).join(' '),
-      _tags: (b.tags || []).join(' '),
-      _series: b.series?.name ?? '',
-      _publisher: b.publisher?.name ?? '',
-    });
-  }
-  index = ms;
-  return ms;
 }
 
 // ── Query syntax ──────────────────────────────────────────────────────────
@@ -171,12 +134,13 @@ export interface SearchOutcome {
   yearFilterApplied: boolean;
 }
 
+/** Form field to the index field it narrows. */
 const FIELD_KEYS = {
   title: 'title',
-  author: '_authors',
-  publisher: '_publisher',
-  series: '_series',
-  tag: '_tags',
+  author: 'authors',
+  publisher: 'publisher',
+  series: 'series',
+  tag: 'tags',
 } as const;
 
 type FieldRequestKey = keyof typeof FIELD_KEYS;
@@ -217,6 +181,27 @@ function phraseFields(index: number): string {
   }
   return text;
 }
+
+/**
+ * Books matching `lookup`, by id with a relevance score. Luxir answers; if it cannot, a plain word-prefix match over the
+ * catalog does (no typo tolerance, every score equal), so search never goes away with the index.
+ */
+async function lookupScores(lookup: CatalogLookup, signal?: AbortSignal): Promise<Map<number, number>> {
+  if (lookup.words.length === 0) return new Map();
+  const { books } = catalog();
+  const found = await catalogScores(books, lookup, signal);
+  if (found) return found;
+  const scores = new Map<number, number>();
+  books.forEach((book, at) => {
+    // `phraseFields` is " title \n authors \n tags… \n series \n publisher ".
+    const text = lookup.field ? ` ${normalizeText(fieldText(book, lookup.field))}` : phraseFields(at);
+    const has = (word: string) => text.includes(` ${word}`);
+    if (lookup.any ? lookup.words.some(has) : lookup.words.every(has)) scores.set(book.id, 0);
+  });
+  return scores;
+}
+
+const tokens = (value: string): string[] => normalizeText(value).split(' ').filter(Boolean);
 
 /** Order of two catalog positions. Every order ends on the unique id, so it is total. */
 type Compare = (a: number, b: number) => number;
@@ -305,26 +290,30 @@ function countPublication(matches: ArrayLike<number>): PublicationCounts {
 let catalogPublication: PublicationCounts | null = null;
 
 /**
- * Catalog search over the built MiniSearch index: free text with "phrases" and -exclusions, per-field boxes,
+ * Catalog search: free text with "phrases" and -exclusions, per-field boxes,
  * language/format/year filters and sorting. A request with only `q` behaves exactly like the old simple search.
  */
-export function searchCatalog(request: SearchRequest): SearchOutcome {
+export async function searchCatalog(request: SearchRequest, signal?: AbortSignal): Promise<SearchOutcome> {
   const { books, position, years } = catalog();
   const parsed = parseQuery(request.q ?? '');
   const highlight = new Set<string>();
 
   let scores: Map<number, number> | null = null;
-  const intersect = (hits: Array<{ id: number; score: number }>): void => {
+  const intersect = (hits: Map<number, number>): void => {
+    if (scores === null) {
+      scores = hits;
+      return;
+    }
     const next = new Map<number, number>();
-    for (const hit of hits) {
-      if (scores === null) next.set(hit.id, hit.score);
-      else if (scores.has(hit.id)) next.set(hit.id, (scores.get(hit.id) ?? 0) + hit.score);
+    for (const [id, score] of hits) {
+      const before = scores.get(id);
+      if (before !== undefined) next.set(id, before + score);
     }
     scores = next;
   };
 
   if (parsed.words.length > 0) {
-    intersect(ensureIndex().search(parsed.words.join(' ')));
+    intersect(await lookupScores({ words: parsed.words.flatMap(tokens) }, signal));
     for (const word of parsed.words) highlight.add(word.toLowerCase());
   }
   for (const key of Object.keys(FIELD_KEYS) as FieldRequestKey[]) {
@@ -332,7 +321,7 @@ export function searchCatalog(request: SearchRequest): SearchOutcome {
     if (!value) continue;
     // Field boxes filter precisely (prefix only): typo tolerance belongs to the main box, and here "aidit" must not
     // return "Audit" in a title or "Adit" as an author.
-    intersect(ensureIndex().search(value, { fields: [FIELD_KEYS[key]], fuzzy: 0 }));
+    intersect(await lookupScores({ words: tokens(value), field: FIELD_KEYS[key] }, signal));
     if (key === 'title') for (const word of value.toLowerCase().split(/\s+/)) if (word) highlight.add(word);
   }
   for (const phrase of parsed.phrases) for (const word of phrase.split(' ')) highlight.add(word);
@@ -341,7 +330,11 @@ export function searchCatalog(request: SearchRequest): SearchOutcome {
 
   const excluded = new Set<number>();
   for (const word of parsed.notWords) {
-    for (const hit of ensureIndex().search(word, { fuzzy: 0, combineWith: 'OR' })) excluded.add(hit.id);
+    // Exact prefix on the catalog's own text: an exclusion must not drop look-alikes.
+    const needles = tokens(word).map((token) => ` ${token}`);
+    books.forEach((book, at) => {
+      if (needles.some((needle) => phraseFields(at).includes(needle))) excluded.add(book.id);
+    });
   }
 
   const wantedLang = (request.lang ?? '').trim();
@@ -422,7 +415,7 @@ export interface BookPathSuggestions {
  * its neighbours. Returns null for other paths. A trailing number is only trusted as an id when the book's title shares
  * a word with the slug, because "...-1998" is far more likely a year than book 1998.
  */
-export function suggestForBookPath(pathname: string, limit = 12): BookPathSuggestions | null {
+export async function suggestForBookPath(pathname: string, limit = 12): Promise<BookPathSuggestions | null> {
   const match = /^\/book\/([^/]+)\/?$/.exec(pathname);
   if (!match) return null;
   let slug: string;
@@ -440,9 +433,10 @@ export function suggestForBookPath(pathname: string, limit = 12): BookPathSugges
 
   const books: BookSummary[] = [];
   if (words.length > 0) {
-    for (const hit of ensureIndex().search(words.join(' '), { combineWith: 'OR' })) {
-      if (hit.id === exact?.id) continue;
-      const book = catalogBook(hit.id);
+    const ranked = Array.from(await lookupScores({ words, any: true })).sort(([, a], [, b]) => b - a);
+    for (const [id] of ranked) {
+      if (id === exact?.id) continue;
+      const book = catalogBook(id);
       if (book) books.push(book);
       if (books.length >= limit) break;
     }

@@ -278,9 +278,14 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 
 ### Frontend `/search` (Astro SSR - the site's search)
 - `frontend/src/pages/search.astro` pages all sorted `searchCatalog(request)` matches (`frontend/src/utils/search.ts`),
-  48 per `?page=N`, SSR `BookGrid`/`BookCard` including generated covers. ONE index per SSR process over
-  `frontend/src/data/books.json`: title 4 / authors 3 / tags 2 / series 2 / publisher 1, `prefix: true`, `fuzzy: 0.2`,
-  `combineWith: 'AND'`. No substring splitting or second client index. `noindex,follow`, CDN `s-maxage=300`
+  48 per `?page=N`, SSR `BookGrid`/`BookCard` including generated covers. The word index is in Luxir
+  (`utils/catalog-index.ts`), not in the SSR process: collection `catalog_<books.json mtime>_<content hash>`, filled by
+  the first search that finds it missing (Astro therefore calls the Luxir admin port, `LUXIR_ADMIN_URL`, default
+  `LUXIR_URL` with `:9402`), the previous one is kept for the draining replica. Title 4 / authors 3 / tags 2 / series 2
+  / publisher 1, every word also a prefix, all words required, typos (`[4, 8]` letters) and `search-synonyms.json` in
+  the main box only. Filters, phrases, exclusions and sorting stay in `search.ts`. If Luxir fails, plain word-prefix
+  matching over `books.json` answers (no typo tolerance) and Luxir is retried after 30 s.
+  `noindex,follow`, CDN `s-maxage=300`
   (`frontend/src/middleware.ts`).
 - Main input: `"exact phrase"` (whole words in order within one field or tag), `-word` (prefix exclusion), `-"phrase"`;
   unclosed quotes/lone `-` treated as plain text. GET works without JS. `title`, `author`, `publisher`, `series`, `tag`

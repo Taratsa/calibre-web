@@ -70,7 +70,7 @@ const request: SearchRequest = {
 
 const facets = searchFacets();
 const searched = Boolean(request.q) || hasAdvancedCriteria(request);
-const outcome = searched ? searchCatalog(request) : null;
+const outcome = searched ? await searchCatalog(request, Astro.request.signal) : null;
 const total = outcome?.total ?? 0;
 const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 const page = Math.min(Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1), totalPages);

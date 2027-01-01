@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { MAX_SEARCH_TERMS, parseQuery, sortedRange } from './search';
+import { catalogQuery } from './catalog-index';
+import { MAX_SEARCH_TERMS, normalizeText, parseQuery, sortedRange } from './search';
 
 describe('catalogue search limits', () => {
   test('a flood of terms, phrases and exclusions is bounded in total', () => {
@@ -12,6 +13,21 @@ describe('catalogue search limits', () => {
   test('a repeated term is searched once', () => {
     expect(parseQuery('a a A a -b -b').words).toEqual(['a']);
     expect(parseQuery('a a A a -b -b').notWords).toEqual(['b']);
+  });
+});
+
+describe('catalogue query', () => {
+  const q = (words: string[], field?: 'title') => catalogQuery({ words, field }).simple_query as Record<string, unknown>;
+
+  test('typed operators never reach the engine', () => {
+    const words = normalizeText('a|b ~2 (c) title:x* -y "').split(' ');
+    expect(q(words).q).toBe('(a | a*) (b | b*) (2 | 2*) (c | c*) (title | title*) (x | x*) (y | y*)');
+  });
+
+  test('the main box tolerates typos and old spellings, a field box does neither', () => {
+    expect(q(['sukarno'])).toMatchObject({ q: '(soekarno | sukarno | sukarno*)', typos: [4, 8] });
+    expect(q(['sukarno'], 'title').q).toBe('(sukarno | sukarno*)');
+    expect(q(['sukarno'], 'title').typos).toBeUndefined();
   });
 });
 

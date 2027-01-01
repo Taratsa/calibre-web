@@ -9,7 +9,7 @@ import { suggestForBookPath } from '~/utils/search';
 
 // A mistyped /book/<slug>/ still carries its words and usually the trailing id: offer the book it points at and
 // books like it instead of a dead end. Other paths keep the plain message.
-const suggestions = suggestForBookPath(Astro.url.pathname);
+const suggestions = await suggestForBookPath(Astro.url.pathname);
 const exact = suggestions?.exact ?? null;
 
 // Books like the one the id points at: the corpus similarity the book page shows as "Buku serupa" (a book removed
