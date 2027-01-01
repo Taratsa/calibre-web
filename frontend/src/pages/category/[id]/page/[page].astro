@@ -7,18 +7,17 @@ import { getCategoryById, booksByCategory, paginate } from '~/data';
 import { decadeCounts } from '~/utils/decades';
 
 const { id, page } = Astro.params;
+const pageNum = page && /^[1-9]\d*$/.test(page) ? Number(page) : NaN;
+if (!Number.isSafeInteger(pageNum) || pageNum < 2) return new Response(null, { status: 404 });
 const categoryId = id && /^[1-9]\d*$/.test(id) ? Number(id) : NaN;
 const category = Number.isSafeInteger(categoryId) ? getCategoryById(categoryId) : undefined;
 if (!category) return new Response(null, { status: 404 });
-const pageNum = page && /^[1-9]\d*$/.test(page) ? Number(page) : NaN;
 
-const all = booksByCategory(category.name).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByCategory(category.name);
 
 const { items, page: p, totalPages, total } = paginate(all, pageNum);
 
-if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
+if (pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
 const counts = decadeCounts(all);

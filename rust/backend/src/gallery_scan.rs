@@ -139,11 +139,7 @@ pub fn scan(
     {
         bail!("book {id} has no PDF or EPUB");
     }
-    let pending = if limit == 0 {
-        pending_files(app, &books)
-    } else {
-        HashSet::new()
-    };
+    let pending = pending_files(app, &books);
     let mut run = Run {
         app,
         limit,
@@ -172,11 +168,13 @@ pub fn scan(
             stopped = Some("page limit reached");
             break;
         }
-        let is_pending = pending.contains(&(pdf.id, pdf.kind.name()));
-        let outcome = run.book(pdf, index, total);
-        if is_pending {
-            run.pending_done += 1;
+        // Complete and unchanged: nothing to open, neither the store nor the file.
+        if !pending.contains(&(pdf.id, pdf.kind.name())) {
+            run.skipped += 1;
+            continue;
         }
+        let outcome = run.book(pdf, index, total);
+        run.pending_done += 1;
         if let Err(error) = outcome {
             if is_model_error(&error) || error.downcast_ref::<DetectorDown>().is_some() {
                 // Nothing can be scanned without the model; every other book would fail the same way.
@@ -1061,6 +1059,37 @@ mod tests {
             pending,
             HashSet::from([(2, "pdf"), (3, "epub"), (4, "pdf")])
         );
+    }
+
+    #[test]
+    fn a_rescan_of_a_finished_library_does_not_open_its_epubs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app.db");
+        rusqlite::Connection::open(dir.path().join("metadata.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, path TEXT);
+                 CREATE TABLE data (book INTEGER, name TEXT, format TEXT);
+                 INSERT INTO books VALUES (1, 'b');
+                 INSERT INTO data VALUES (1, 'x', 'EPUB');",
+            )
+            .unwrap();
+        std::fs::create_dir(dir.path().join("b")).unwrap();
+        let epub = dir.path().join("b/x.epub");
+        std::fs::write(&epub, b"not a zip: listing its images would fail").unwrap();
+        crate::gallery::open(&app)
+            .unwrap()
+            .execute(
+                "INSERT INTO scans (book, format, source, done, pages) VALUES (1, 'epub', ?1, 2, 2)",
+                [crate::gallery::source(&epub).unwrap()],
+            )
+            .unwrap();
+        let settings = Settings {
+            calibre_dir: dir.path().to_path_buf(),
+            ..Settings::default()
+        };
+        let summary = scan(&app, &settings, None, 0, |_, _| {}, || false).unwrap();
+        assert!(summary.contains("1 file(s) already complete"), "{summary}");
     }
 
     #[test]

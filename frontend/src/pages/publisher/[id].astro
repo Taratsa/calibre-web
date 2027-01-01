@@ -12,9 +12,7 @@ const { id } = Astro.params;
 const publisher = getAllPublishers().find(p => String(p.id) === id);
 if (!publisher) return new Response(null, { status: 404 });
 
-const all = booksByPublisher(publisher.id).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByPublisher(publisher.id);
 
 const base = `/publisher/${publisher.id}/`;
 const counts = decadeCounts(all);

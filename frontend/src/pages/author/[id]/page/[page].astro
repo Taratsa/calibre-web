@@ -20,9 +20,7 @@ if (!pageParam || !/^[1-9]\d*$/.test(pageParam) || !Number.isSafeInteger(pageNum
   return new Response(null, { status: 404 });
 }
 
-const all = booksByAuthor(author.id).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByAuthor(author.id);
 const availablePages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
 if (pageNum > availablePages) return new Response(null, { status: 404 });
 

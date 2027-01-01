@@ -1,25 +1,13 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
+import { letterGroups } from '~/utils/letter-groups';
 import { getAllAuthors } from '~/data';
 import { authorPath } from '~/utils/author-url';
 import { authorLabel } from '~/utils/authors';
 
 const authors = getAllAuthors();
 
-function firstLetter(name: string): string {
-  const c = name.trim().charAt(0).toUpperCase();
-  return /[A-Z]/.test(c) ? c : '#';
-}
-
-const letters = Array.from(new Set(authors.map(a => firstLetter(authorLabel(a.name))))).sort((a, b) => {
-  if (a === '#') return -1;
-  if (b === '#') return 1;
-  return a.localeCompare(b);
-});
-
-function authorsFor(letter: string) {
-  return authors.filter(a => firstLetter(authorLabel(a.name)) === letter);
-}
+const groups = letterGroups(authors, (a) => authorLabel(a.name));
 ---
 
 <BaseLayout title="Pengarang" description="Daftar pengarang di Pustaka Taratsa.">
@@ -30,16 +18,16 @@ function authorsFor(letter: string) {
   ) : (
     <>
       <nav class="letter-nav" aria-label="Filter huruf">
-        {letters.map(l => (
+        {groups.map(([l]) => (
           <a href={`#letter-${l}`}>{l}</a>
         ))}
       </nav>
       <ul class="alpha-list">
-        {letters.map(l => (
+        {groups.map(([l, members]) => (
           <li class="alpha-group" id={`letter-${l}`}>
             <h2 class="alpha-letter">{l}</h2>
             <ul>
-              {authorsFor(l).map(a => (
+              {members.map(a => (
                 <li><a href={`${authorPath(a)}/`}>{authorLabel(a.name)}</a></li>
               ))}
             </ul>

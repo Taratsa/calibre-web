@@ -3,7 +3,7 @@ import { decodeHTML } from "entities";
 import BaseLayout from "~/layouts/BaseLayout.astro";
 import BookGrid from "~/components/BookGrid.astro";
 import HomeGallery from "~/components/HomeGallery.astro";
-import { getAllBooks, localeLanguageName } from "~/data";
+import { getBooksById, localeLanguageName } from "~/data";
 import { videos } from "~/data/videos";
 import { formatTimestamp } from "~/data/video-transcripts";
 import type { BookSummary } from "~/data/types";
@@ -70,26 +70,15 @@ const request: SearchRequest = {
 const facets = searchFacets();
 const searched = Boolean(request.q) || hasAdvancedCriteria(request);
 const outcome = searched ? searchCatalog(request) : null;
-const matches = outcome?.matches ?? [];
-const totalPages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+const total = outcome?.total ?? 0;
+const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 const page = Math.min(Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1), totalPages);
-const shown = matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+const shown = outcome?.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) ?? [];
 
 // Group reliable publication years for the result-set sidebar; keep undated books visible as a count, not a filter.
-const publicationDecades = new Map<number, number>();
-let undatedCount = 0;
-for (const book of matches) {
-  if (book.year === null) {
-    undatedCount++;
-    continue;
-  }
-  const decade = Math.floor(book.year / 10) * 10;
-  publicationDecades.set(decade, (publicationDecades.get(decade) ?? 0) + 1);
-}
-const publicationYearCount = matches.length - undatedCount;
-const publicationDateFacets = [...publicationDecades]
-  .sort(([a], [b]) => b - a)
-  .map(([from, count]) => ({ from, to: from + 9, count }));
+const undatedCount = outcome?.publication.undated ?? 0;
+const publicationYearCount = total - undatedCount;
+const publicationDateFacets = (outcome?.publication.decades ?? []).map(({ from, count }) => ({ from, to: from + 9, count }));
 function publicationDecadeHref(from: number, to: number): string {
   const next = new URLSearchParams(params);
   next.set("from", String(from));
@@ -195,10 +184,9 @@ if (wantText && fulltextConfigured()) {
       (found) => {
         if (!found) return;
         textTotal = found.total;
-        const booksById = new Map(getAllBooks().map((book) => [book.id, book]));
         textHits = found.hits
           .flatMap((hit) => {
-            const book = booksById.get(hit.bookId);
+            const book = getBooksById().get(hit.bookId);
             return book ? [{ hit, book }] : [];
           })
           .slice(0, TEXT_HITS_SHOWN);
@@ -265,14 +253,14 @@ const watchAt = (video: (typeof videos)[number], seconds: number) => {
 };
 // The jump links only help when more than one block has something to show.
 const sectionLinks = [
-  { id: "hasil-katalog", label: "Katalog", count: matches.length, unit: "buku" },
+  { id: "hasil-katalog", label: "Katalog", count: total, unit: "buku" },
   { id: "hasil-teks", label: "Teks buku", count: textTotal, unit: "buku" },
   { id: "hasil-video", label: "Video & subtitle", count: videoTotal, unit: "video" },
   { id: "hasil-galeri", label: "Galeri", count: galleryTotal, unit: "buku" },
 ].filter((section) => section.count > 0);
 const nothingFound =
   searched &&
-  matches.length === 0 &&
+  total === 0 &&
   textHits.length === 0 &&
   videoHits.length === 0 &&
   galleryHits.length === 0;
@@ -480,15 +468,15 @@ const nothingFound =
       </p>
     )}
 
-    {searched && matches.length > 0 && wantText && sectionLinks.length > 1 && (
+    {searched && total > 0 && wantText && sectionLinks.length > 1 && (
       <h2 id="hasil-katalog" class="search-section-title">
-        Katalog <span class="search-count">{formatCount.format(matches.length)} buku</span>
+        Katalog <span class="search-count">{formatCount.format(total)} buku</span>
       </h2>
     )}
 
-    {searched && matches.length > 0 && (
+    {searched && total > 0 && (
       <p id="search-status" class="search-status">
-        {formatCount.format(matches.length)} hasil
+        {formatCount.format(total)} hasil
         {request.q ? (
           <>
             {" "}

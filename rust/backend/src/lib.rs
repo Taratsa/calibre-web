@@ -237,6 +237,13 @@ impl AppState {
             .get_or_init(|| jobs::Queue::start_persistent(self.app_db.clone()))
     }
 
+    /// Write out queued task history before the process exits. Never starts the queue.
+    pub async fn flush_task_history(&self) {
+        if let Some(queue) = self.queue.get().cloned() {
+            let _ = tokio::task::spawn_blocking(move || queue.flush()).await;
+        }
+    }
+
     pub async fn settings(&self) -> Result<Arc<Settings>, String> {
         let mut cached = self.cached.lock().await;
         if let Some((at, settings)) = cached.as_ref()

@@ -1,26 +1,9 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
-import { getAllBooks } from '~/data';
-import { bookPath } from '~/utils/book-url';
 import { jsonLdText } from '~/utils/jsonld';
+import { wallTiles } from '~/utils/wall';
 
-// Sample of recent books with a real cover; the wall shows only these, so the page stays small.
-const WALL_SIZE = 120;
-const tiles = getAllBooks()
-  .filter((b) => b.has_cover)
-  .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
-  .slice(0, WALL_SIZE)
-  .map((b) => ({
-    id: b.id,
-    t: b.title,
-    a: b.authors.map((x) => x.name).join(', '),
-    y: b.pubdate ? b.pubdate.slice(0, 4) : '',
-    p: b.publisher?.name ?? '',
-    tags: b.tags.slice(0, 4),
-    f: b.formats,
-    u: bookPath(b),
-    c: b.cover_url.replace(/\?.*$/, ''),
-  }));
+const tiles = wallTiles();
 ---
 
 <BaseLayout

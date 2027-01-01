@@ -20,8 +20,9 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use sha2::{Digest, Sha256};
-use std::path::Path as FsPath;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The OCR cache key versions: the single definition (the Flask `ocr_service.py` they were read from is gone). A bump
 /// changes every cache file name, so old files are ignored and a book is extracted again; bump the one the change
@@ -535,10 +536,50 @@ pub(crate) fn cache_file_name(key: &CacheKey<'_>) -> String {
     format!("{}-{}.json", key.book_id, hex::encode(digest))
 }
 
+/// Verdicts of [`is_ready`], by cache file: `(mtime ns, size, ready)` of the bytes that were validated. Emptied when
+/// full.
+static READINESS: LazyLock<Mutex<HashMap<PathBuf, (u128, u64, bool)>>> =
+    LazyLock::new(Mutex::default);
+const READINESS_LIMIT: usize = 8192;
+
+/// `load_ready(..).is_some()`, reading and parsing a cache file only when it is new or changed.
+pub(crate) fn is_ready(directory: &FsPath, key: &CacheKey<'_>) -> bool {
+    let Some(path) = crate::ocr_cache::locate(directory, &cache_file_name(key)) else {
+        return false;
+    };
+    // Stat before reading: a replacement in between leaves an old stamp, which only costs one more validation.
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    let Some(modified) = mtime_ns(&meta) else {
+        return false;
+    };
+    let stamp = (modified, meta.len());
+    if let Some(&(modified, size, ready)) = READINESS.lock().expect("OCR readiness lock").get(&path)
+        && (modified, size) == stamp
+    {
+        return ready;
+    }
+    // A failed read is not a verdict.
+    let Ok(bytes) = crate::ocr_cache::read_bytes(&path) else {
+        return false;
+    };
+    let ready = parse_ready(&bytes).is_some();
+    let mut verdicts = READINESS.lock().expect("OCR readiness lock");
+    if verdicts.len() >= READINESS_LIMIT {
+        verdicts.clear();
+    }
+    verdicts.insert(path, (stamp.0, stamp.1, ready));
+    ready
+}
+
 /// The `ready` result `_load_cache` accepts, with the four fields both bodies read, or `None` (a miss).
 pub(crate) fn load_ready(directory: &FsPath, key: &CacheKey<'_>) -> Option<Ready> {
-    let bytes = crate::ocr_cache::read_named(directory, &cache_file_name(key)).ok()?;
-    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    parse_ready(&crate::ocr_cache::read_named(directory, &cache_file_name(key)).ok()?)
+}
+
+fn parse_ready(bytes: &[u8]) -> Option<Ready> {
+    let value = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     let result = &value["result"];
     if result["status"] != "ready" {
         return None;
@@ -558,7 +599,39 @@ pub(crate) fn load_ready(directory: &FsPath, key: &CacheKey<'_>) -> Option<Ready
 
 #[cfg(test)]
 mod tests {
-    use super::{CacheKey, cache_file_name};
+    use super::{CacheKey, cache_file_name, is_ready};
+
+    #[test]
+    fn a_readiness_verdict_lasts_until_the_cache_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = CacheKey {
+            book_id: 7,
+            format: "PDF",
+            name: "n",
+            size: 5,
+            mtime_ns: 1,
+        };
+        let name = cache_file_name(&key);
+        let path = dir.path().join(&name);
+        let ready = r#"{"result":{"status":"ready","markdown_html":"x","page_count":1,"pages_routed_to_ocr":0,"processing_time_ms":0}}"#;
+        assert!(!is_ready(dir.path(), &key));
+        std::fs::write(&path, ready).unwrap();
+        assert!(is_ready(dir.path(), &key));
+        // Same size and time: the file is not read again.
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, "!".repeat(ready.len())).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(is_ready(dir.path(), &key));
+        std::fs::write(&path, "damaged").unwrap();
+        assert!(!is_ready(dir.path(), &key));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_ready(dir.path(), &key));
+    }
 
     // Digests computed with CPython: json.dumps(request, sort_keys=True, separators=(",", ":")) then sha256.
     #[test]

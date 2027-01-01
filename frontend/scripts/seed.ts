@@ -175,7 +175,11 @@ async function writeJson(relPath: string, data: unknown): Promise<void> {
   }
   // The running site now reads this directory through a bind mount, so a reader must never see a half-written file:
   // write beside it and rename (atomic on one filesystem).
-  const temporary = `${full}.${process.pid}.tmp`;
+  await writeAtomic(full, text);
+}
+
+async function writeAtomic(full: string, text: string): Promise<void> {
+  const temporary = `${full}.${process.pid}.${crypto.randomUUID()}.tmp`;
   await writeFile(temporary, text, { encoding: "utf8", mode: 0o644 });
   await chmod(temporary, 0o644);
   await rename(temporary, full);
@@ -221,6 +225,48 @@ const SEED_WRITE_CONCURRENCY = 16;
 const SEED_WRITE_BATCH = 256;
 const OCR_SCAN_CONCURRENCY = 32;
 
+const SEED_CACHE = join(ROOT, ".seed-cache");
+type FileStamp = { size: number; mtimeMs: number; ctimeMs: number };
+type Cached<T> = FileStamp & { value: T };
+
+// Rebuild from visited files only. ctime also invalidates replacements with preserved timestamps
+// and permission changes. A warm, unchanged scan needn't serialize or rewrite the manifest.
+async function fileCache<T>(path: string) {
+  let previous: Record<string, Cached<T>> = {};
+  try {
+    const data = JSON.parse(await readFile(path, "utf8"));
+    if (data && typeof data === "object" && !Array.isArray(data)) previous = data;
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT")
+      console.warn(`[seed] cannot read ${path}:`, error);
+  }
+  const next: Record<string, Cached<T>> = Object.create(null);
+  let hits = 0;
+  let changed = false;
+  return {
+    get(name: string, { size, mtimeMs, ctimeMs }: FileStamp): T | undefined {
+      const entry = previous[name];
+      if (entry?.size !== size || entry.mtimeMs !== mtimeMs || entry.ctimeMs !== ctimeMs) return;
+      next[name] = entry;
+      hits++;
+      return entry.value;
+    },
+    set(name: string, { size, mtimeMs, ctimeMs }: FileStamp, value: T) {
+      next[name] = { size, mtimeMs, ctimeMs, value };
+      changed = true;
+    },
+    async save() {
+      if (!changed && hits === Object.keys(previous).length) return;
+      try {
+        await mkdir(dirname(path), { recursive: true });
+        await writeAtomic(path, JSON.stringify(next));
+      } catch (error) {
+        console.warn(`[seed] cannot cache ${path}:`, error);
+      }
+    },
+  };
+}
+
 function ocrCacheVersion() {
   // Keep this in sync with rust/backend/src/ocr_status.rs CACHE_VERSION. It is a cache-key contract, not a runtime setting.
   return 6;
@@ -234,12 +280,14 @@ function ocrCacheVersion() {
  * Reads only the head of each cache file (`{"request": {...}, "result": {"status": ...`). A file is `<name>.json.zst`
  * (zstd, how the backend stores it since 2026-12-18, see rust/backend/src/ocr_cache.rs) or a plain `<name>.json` an
  * older build wrote; a name that exists in both forms counts once. A zstd frame cannot be read partially, so the
- * whole file is decompressed (0.15 ms each, ~5 s for the library) and only its head is looked at.
+ * whole file is decompressed only for new or changed entries. Cache the request, never its match against Calibre.
  * Returns null when the cache directory is absent so a stale manifest is kept instead of emptied.
  */
 export async function loadReadyOcr(
   db: Database,
   directory: string = OCR_CACHE_DIR,
+  manifest = join(SEED_CACHE, `ocr-${Bun.hash(resolve(directory))}.json`),
+  decompress: (data: Buffer) => Buffer = zstdDecompressSync,
 ): Promise<OcrReady | null> {
   let files: string[];
   try {
@@ -259,39 +307,14 @@ export async function loadReadyOcr(
   }
   const requestPrefix = '{"request": ';
   const resultMarker = '}, "result": ';
+  const headers = await fileCache<OcrRequest | null>(manifest);
   const ready: Record<OcrFormat, Map<number, string>> = { pdf: new Map(), epub: new Map() };
   const logicalNames = new Set(
     files
       .filter((file: string) => file.endsWith(".json.zst") && !file.startsWith("."))
       .map((file) => file.slice(0, -4)),
   );
-  const scanned = await mapLimit(files, OCR_SCAN_CONCURRENCY, async (file: string) => {
-    if (file.startsWith(".")) return null;
-    const compressed = file.endsWith(".json.zst");
-    if (!compressed && !file.endsWith(".json")) return null;
-    // The compressed copy is the current one; a plain file of the same name is a leftover of an interrupted migration.
-    if (!compressed && logicalNames.has(file)) return null;
-    let head: string;
-    let modified: string;
-    if (compressed) {
-      const path = join(directory, file);
-      try {
-        head = zstdDecompressSync(await readFile(path)).toString("utf8", 0, OCR_CACHE_HEAD_BYTES);
-      } catch {
-        return null;
-      }
-      modified = (await stat(path)).mtime.toISOString().slice(0, 10);
-    } else {
-      const buffer = Buffer.alloc(OCR_CACHE_HEAD_BYTES);
-      const handle = await open(join(directory, file), "r");
-      try {
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-        head = buffer.toString("utf8", 0, bytesRead);
-        modified = (await handle.stat()).mtime.toISOString().slice(0, 10);
-      } finally {
-        await handle.close();
-      }
-    }
+  function parseHeader(head: string): OcrRequest | null {
     const end = head.indexOf(resultMarker);
     if (!head.startsWith(requestPrefix) || end < 0) return null;
     if (!head.startsWith('{"status": "ready"', end + resultMarker.length)) return null;
@@ -316,17 +339,54 @@ export async function loadReadyOcr(
       typeof request.size !== "number"
     )
       return null;
-    const cacheRequest = request as OcrRequest;
-    if (cacheRequest.version !== version) return null;
+    return {
+      version: request.version,
+      book_id: request.book_id,
+      format: request.format,
+      name: request.name,
+      size: request.size,
+    };
+  }
+  const scanned = await mapLimit(files, OCR_SCAN_CONCURRENCY, async (file: string) => {
+    if (file.startsWith(".")) return null;
+    const compressed = file.endsWith(".json.zst");
+    if (!compressed && (!file.endsWith(".json") || logicalNames.has(file))) return null;
+    const path = join(directory, file);
+    const info = compressed ? await stat(path).catch(() => null) : await stat(path);
+    if (!info) return null;
+    let cacheRequest = headers.get(file, info);
+    if (cacheRequest === undefined) {
+      if (compressed) {
+        const data = await readFile(path).catch(() => null);
+        if (!data) return null; // Never memoise a transient read failure.
+        try {
+          cacheRequest = parseHeader(decompress(data).toString("utf8", 0, OCR_CACHE_HEAD_BYTES));
+        } catch {
+          cacheRequest = null;
+        }
+      } else {
+        const buffer = Buffer.alloc(OCR_CACHE_HEAD_BYTES);
+        const handle = await open(path, "r");
+        try {
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+          cacheRequest = parseHeader(buffer.toString("utf8", 0, bytesRead));
+        } finally {
+          await handle.close();
+        }
+      }
+      headers.set(file, info, cacheRequest);
+    }
+    if (!cacheRequest || cacheRequest.version !== version) return null;
     const live = current.get(`${cacheRequest.book_id}:${cacheRequest.format}`);
     if (!live || live.name !== cacheRequest.name || Number(live.size) !== cacheRequest.size)
       return null;
     return {
       book: cacheRequest.book_id,
       format: String(cacheRequest.format).toLowerCase() as OcrFormat,
-      modified,
+      modified: info.mtime.toISOString().slice(0, 10),
     };
   });
+  await headers.save();
   for (const entry of scanned) {
     if (!entry) continue;
     const formatReady = ready[entry.format];
@@ -744,7 +804,9 @@ async function loadBooks(
   const COVER_REWRITE_GRACE_S = 86_400;
   // Calibre's "separate book files" setting puts the book folders away from metadata.db.
   const libraryRoot = process.env.LIBRARY_BOOKS_DIR || dirname(DB_PATH);
-  function coverVersion(book: BookRow): number {
+  const covers = await fileCache<[number, number]>(join(SEED_CACHE, "covers.json"));
+  function coverInfo(book: BookRow) {
+    let dimensions: [number, number] | undefined;
     let version = 0;
     const ts = book.last_modified || book.timestamp;
     if (ts) {
@@ -753,17 +815,24 @@ async function loadBooks(
     }
     if (book.has_cover === 1) {
       try {
-        const coverMtime = Math.floor(statSync(join(libraryRoot, book.path, "cover.jpg")).mtimeMs / 1000);
+        const path = join(libraryRoot, book.path, "cover.jpg");
+        const info = statSync(path);
+        const coverMtime = Math.floor(info.mtimeMs / 1000);
         if (coverMtime - version > COVER_REWRITE_GRACE_S) version = coverMtime;
+        dimensions = covers.get(path, info);
+        if (!dimensions) {
+          dimensions = jpegSize(path);
+          if (dimensions) covers.set(path, info, dimensions);
+        }
       } catch {
         // No cover.jpg on disk: the book falls back to last_modified.
       }
     }
-    return version || book.id;
+    return { version: version || book.id, dimensions };
   }
 
   for (const book of books) {
-    const version = coverVersion(book);
+    const { version, dimensions } = coverInfo(book);
     const authors = authorsByBook.get(book.id) || [];
     const tags = tagsByBook.get(book.id) || [];
     const series = seriesByBook.get(book.id) || [];
@@ -807,7 +876,7 @@ async function loadBooks(
       // True only for a real cover file; false means Flask serves the generated text card. The sitemap lists images
       // for real covers only (Google advises against indexing generic or text-only images).
       has_cover: book.has_cover === 1,
-      cover_size: book.has_cover === 1 ? jpegSize(join(libraryRoot, book.path, "cover.jpg")) : undefined,
+      cover_size: dimensions,
       rating: rating ? { avg: rating.avg, count: rating.count } : null,
     };
 
@@ -840,6 +909,7 @@ async function loadBooks(
     writeJson(`books/${id}.json`, value),
   );
 
+  await covers.save();
   return { index, totalBytes, filesCounted };
 }
 

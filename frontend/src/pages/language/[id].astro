@@ -8,9 +8,7 @@ const { id } = Astro.params;
 const language = getAllLanguages().find(l => l.lang_code === id);
 if (!language) return new Response(null, { status: 404 });
 
-const all = booksByLanguage(language.lang_code).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByLanguage(language.lang_code);
 
 const { items, page: p, totalPages, total } = paginate(all, 1);
 ---

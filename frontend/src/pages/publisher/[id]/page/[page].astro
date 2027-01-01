@@ -10,14 +10,13 @@ const { id, page } = Astro.params;
 const publisher = getAllPublishers().find(p => String(p.id) === id);
 if (!publisher) return new Response(null, { status: 404 });
 const pageNum = page && /^[1-9]\d*$/.test(page) ? Number(page) : NaN;
+if (!Number.isSafeInteger(pageNum) || pageNum < 2) return new Response(null, { status: 404 });
 
-const all = booksByPublisher(publisher.id).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByPublisher(publisher.id);
 
 const { items, page: p, totalPages, total } = paginate(all, pageNum);
 
-if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
+if (pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
 const counts = decadeCounts(all);

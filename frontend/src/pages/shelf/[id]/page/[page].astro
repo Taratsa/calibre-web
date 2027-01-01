@@ -2,16 +2,16 @@
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import Pagination from '~/components/Pagination.astro';
-import { getShelves, getAllBooks, paginate } from '~/data';
+import { getShelves, getBooksById, paginate } from '~/data';
 import type { BookSummary } from '~/data/types';
 
 const { id, page } = Astro.params;
 const shelf = getShelves().find(s => String(s.id) === id);
 if (!shelf) return new Response(null, { status: 404 });
 const pageNum = page && /^[1-9]\d*$/.test(page) ? Number(page) : NaN;
+if (!Number.isSafeInteger(pageNum) || pageNum < 2) return new Response(null, { status: 404 });
 
-const allBooks = getAllBooks();
-const bookMap = new Map<number, BookSummary>(allBooks.map(b => [b.id, b]));
+const bookMap = getBooksById();
 const ordered: BookSummary[] = [];
 for (const id of shelf.book_ids) {
   const b = bookMap.get(id);
@@ -20,7 +20,7 @@ for (const id of shelf.book_ids) {
 const { items, page: p, totalPages } = paginate(ordered, pageNum);
 const total = ordered.length;
 
-if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
+if (pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
 ---

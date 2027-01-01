@@ -120,13 +120,23 @@ pub fn remove(dir: &Path, name: &str) -> std::io::Result<()> {
 /// Every entry of the directory as `(logical name, file)`, one per name. When a name has both forms (an interrupted
 /// migration) the compressed file wins, so a reader never counts a book twice.
 pub fn files(dir: &Path) -> Vec<(String, PathBuf)> {
+    files_with_prefix(dir, "")
+}
+
+/// [`files`], limited to logical names starting with `prefix` (`"<book id>-"` for one book): other entries are
+/// skipped before anything is allocated or indexed for them.
+pub fn files_with_prefix(dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut found: BTreeMap<String, PathBuf> = BTreeMap::new();
     for entry in read.flatten() {
         let file = entry.file_name();
-        let Some(name) = file.to_str().and_then(logical_name) else {
+        let Some(name) = file
+            .to_str()
+            .and_then(logical_name)
+            .filter(|name| name.starts_with(prefix))
+        else {
             continue;
         };
         let path = entry.path();

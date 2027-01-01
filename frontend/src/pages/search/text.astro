@@ -4,7 +4,7 @@ import { decodeHTML } from 'entities';
 // `page` pages the book results, `vpage` the video results.
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import Cover from '~/components/Cover.astro';
-import { getAllBooks } from '~/data';
+import { getBooksById } from '~/data';
 import { videos } from '~/data/videos';
 import { formatTimestamp } from '~/data/video-transcripts';
 import { authorPath } from '~/utils/author-url';
@@ -91,7 +91,7 @@ const hasHits = bookTotal + videoTotal > 0;
 // Only the start page shows the size of the book collection; a result page does not need the extra query.
 const searchable = q || !bookConfigured ? null : await searchableBooks(Astro.request.signal);
 
-const booksById = new Map(getAllBooks().map((book) => [book.id, book]));
+const booksById = getBooksById();
 // Books removed from the catalog since the last index rebuild are dropped here, not shown as dead links.
 const results = (bookResult?.hits ?? []).flatMap((hit) => {
   const book = booksById.get(hit.bookId);

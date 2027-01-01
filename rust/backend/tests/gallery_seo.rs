@@ -232,7 +232,8 @@ async fn all_public_photos_are_in_the_sitemap_and_the_image_has_validators() {
         ("peta%20jakarta", 1),      // caption of photo 6 only
         ("pramoedya%20sejarah", 0), // words from two different books
         ("zzzxqj", 0),
-        ("%22satu%22", 5), // quotes are stripped
+        ("dipantara%20jakarta", 1), // one word from the catalogue, one from a caption
+        ("%22satu%22", 5),          // quotes are stripped
         ("", 10),
         ("%20%20", 10),
     ] {

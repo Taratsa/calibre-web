@@ -9,7 +9,7 @@
 //! Everything here is blocking: callers run it on `spawn_blocking` (the job queue does). The TurboOCR call and the
 //! full-text push use the ambient Tokio runtime handle.
 
-use crate::ocr_status::{CacheKey, cache_file_name, load_ready, mtime_ns};
+use crate::ocr_status::{CacheKey, cache_file_name, is_ready, load_ready, mtime_ns};
 use crate::{ocr_epub, ocr_layout, ocr_pdf_fallback};
 use futures_util::StreamExt;
 use std::collections::BTreeMap;
@@ -231,8 +231,8 @@ fn save_cache(
 /// Files that do not parse or name another format stay; a failed delete is logged and ignored.
 fn prune_superseded(cache_dir: &Path, current: &str, book_id: i64, format: &str) {
     let prefix = format!("{book_id}-");
-    for (file, path) in crate::ocr_cache::files(cache_dir) {
-        if file == current || !file.starts_with(&prefix) {
+    for (file, path) in crate::ocr_cache::files_with_prefix(cache_dir, &prefix) {
+        if file == current {
             continue;
         }
         let Ok(bytes) = crate::ocr_cache::read_bytes(&path) else {
@@ -622,7 +622,7 @@ pub fn book_ocr_available(config: &Config, book: &Book, format: &str) -> Result<
     let meta = std::fs::metadata(&file).map_err(|e| OcrError::NotFound(e.to_string()))?;
     let key = cache_key(book, format, &meta)
         .ok_or_else(|| OcrError::Unavailable("file modification time unavailable".to_owned()))?;
-    if load_cached(config, &key).is_some() {
+    if is_ready(&config.cache_dir, &key.as_key()) {
         return Ok(true);
     }
     if format == "PDF" {

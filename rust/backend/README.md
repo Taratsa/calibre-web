@@ -127,6 +127,8 @@ at the same time. `PHOTO_THREADS` controls CPU inference threads (default a quar
 nice +10 (restored when the job ends), so its ONNX threads and `pdf_render` children yield to request threads. The public
 gallery API (`/api/gallery`, `/sitemap`, `/books`, `/decades`) keeps serialized JSON for 60 s in a bounded in-process
 cache (256 entries / 64 MiB, keyed by query, library and guest filter), matching its `Cache-Control: max-age=60`.
+Uncached queries are bounded (2 `?q=` searches and 4 other queries at once, identical ones share one run); a request
+still waiting after 2 s gets `503` with `Retry-After: 5` and `no-store`.
 `/api/gallery/sitemap` serializes typed structs in one pass; Astro's sitemap route caches rendered XML per page (full
 pages 1 h, filling page 60 s).
 

@@ -1,7 +1,8 @@
 //! Corpus statistics over the reader HTML of many books: word and document frequencies, n-gram tables, per-book
 //! profiles (top and distinctive words, key phrases, similar books), per-author clouds, and the corpus overview.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
 use std::sync::LazyLock;
 
 use rayon::prelude::*;
@@ -71,7 +72,7 @@ struct Word {
 }
 
 /// An n-gram of interned word ids: bigrams keep `len == 2`, trigrams `len == 3`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Gram {
     ids: [u32; 3],
     len: u8,
@@ -134,16 +135,21 @@ impl GramTable {
 
     /// The most common grams, ties by first appearance (Python's `Counter.most_common`).
     fn most_common(&self, take: usize) -> Vec<(Gram, u32)> {
-        let mut entries: Vec<(Gram, u32, u64)> = self
-            .counts
-            .iter()
-            .map(|(&gram, &(count, sequence))| (gram, count, sequence))
-            .collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
-        entries.truncate(take);
-        entries
+        // The worst retained gram is at the root. Sequence numbers are unique.
+        let mut best = BinaryHeap::with_capacity(take.min(self.len()));
+        for (&gram, &(count, sequence)) in &self.counts {
+            let entry = (Reverse(count), sequence, gram);
+            if best.len() < take {
+                best.push(entry);
+            } else if let Some(mut worst) = best.peek_mut()
+                && entry < *worst
+            {
+                *worst = entry;
+            }
+        }
+        best.into_sorted_vec()
             .into_iter()
-            .map(|(gram, count, _)| (gram, count))
+            .map(|(Reverse(count), _, gram)| (gram, count))
             .collect()
     }
 }
@@ -618,9 +624,9 @@ impl Builder {
         }
         let ceiling = documents as f64 * SIMILAR_MAX_DOCUMENT_SHARE;
         let mut vectors: Vec<(i64, Vec<(u32, f64)>)> = Vec::new();
-        let mut postings: FxHashMap<u32, Vec<(i64, f64)>> = FxHashMap::default();
+        let mut postings: FxHashMap<u32, Vec<(usize, f64)>> = FxHashMap::default();
         for (book_id, book) in &self.books {
-            let weights: Vec<(u32, f64)> = book
+            let mut weights: Vec<(u32, f64)> = book
                 .candidates
                 .iter()
                 .filter_map(|&(word, count)| {
@@ -641,47 +647,69 @@ impl Builder {
             if norm == 0.0 {
                 continue;
             }
-            let vector: Vec<(u32, f64)> = weights
-                .iter()
-                .map(|&(word, weight)| (word, weight / norm))
-                .collect();
-            for &(word, weight) in &vector {
-                postings.entry(word).or_default().push((*book_id, weight));
+            for (word, weight) in &mut weights {
+                *weight /= norm;
+                postings
+                    .entry(*word)
+                    .or_default()
+                    .push((vectors.len(), *weight));
             }
-            vectors.push((*book_id, vector));
+            vectors.push((*book_id, weights));
         }
+        drop(frequency);
 
-        for (book_id, vector) in &vectors {
-            let mut scores: FxHashMap<i64, f64> = FxHashMap::default();
-            for &(word, weight) in vector {
-                if let Some(other_weights) = postings.get(&word) {
-                    for &(other, other_weight) in other_weights {
-                        *scores.entry(other).or_insert(0.0) += weight * other_weight;
-                    }
-                }
-            }
-            let mut ranked: Vec<(f64, i64)> = scores
-                .into_iter()
-                .filter_map(|(other, score)| {
-                    (other != *book_id && (SIMILAR_MIN_SCORE..SIMILAR_MAX_SCORE).contains(&score))
-                        .then_some((score, other))
-                })
-                .collect();
-            ranked.sort_by(|a, b| {
-                b.0.partial_cmp(&a.0)
-                    .unwrap_or(Ordering::Equal)
-                    .then_with(|| b.1.cmp(&a.1))
-            });
-            ranked.truncate(SIMILAR_BOOKS);
-            if ranked.len() >= SIMILAR_BOOKS_MIN_SHOWN {
-                similar.insert(
-                    *book_id,
-                    ranked
-                        .into_iter()
-                        .map(|(score, other)| (other, round2(score)))
-                        .collect(),
-                );
-            }
+        // Parallelize documents only: each dot product keeps its original addition order.
+        let rows: Vec<_> = self.pool.install(|| {
+            vectors
+                .par_iter()
+                .with_min_len(32)
+                .map_init(
+                    || (vec![0.0; vectors.len()], Vec::new(), Vec::new()),
+                    |(scores, touched, ranked), &(book_id, ref vector)| {
+                        for &(word, weight) in vector {
+                            for &(index, other_weight) in &postings[&word] {
+                                // Every contribution is positive; reset only visited slots.
+                                if scores[index] == 0.0 {
+                                    touched.push(index);
+                                }
+                                scores[index] += weight * other_weight;
+                            }
+                        }
+                        ranked.clear();
+                        for index in touched.drain(..) {
+                            let score = std::mem::take(&mut scores[index]);
+                            let other = vectors[index].0;
+                            if other != book_id
+                                && (SIMILAR_MIN_SCORE..SIMILAR_MAX_SCORE).contains(&score)
+                            {
+                                ranked.push((score, other));
+                            }
+                        }
+                        if ranked.len() < SIMILAR_BOOKS_MIN_SHOWN {
+                            return None;
+                        }
+                        let order = |a: &(f64, i64), b: &(f64, i64)| {
+                            b.0.partial_cmp(&a.0)
+                                .unwrap_or(Ordering::Equal)
+                                .then_with(|| b.1.cmp(&a.1))
+                        };
+                        if ranked.len() > SIMILAR_BOOKS {
+                            ranked.select_nth_unstable_by(SIMILAR_BOOKS, order);
+                            ranked.truncate(SIMILAR_BOOKS);
+                        }
+                        ranked.sort_unstable_by(order);
+                        let matches = ranked
+                            .iter()
+                            .map(|&(score, id)| (id, round2(score)))
+                            .collect();
+                        Some((book_id, matches))
+                    },
+                )
+                .collect()
+        });
+        // Indexed collection preserves the original map insertion order.
+        for (book_id, matches) in rows.into_iter().flatten() {
+            similar.insert(book_id, matches);
         }
         similar
     }
@@ -1148,10 +1176,9 @@ impl Builder {
 
         let ngram_rows = |table: &GramTable| -> Vec<Value> {
             table
-                .most_common(CORPUS_NGRAMS * 4)
+                .most_common(CORPUS_NGRAMS)
                 .into_iter()
                 .filter(|(_, count)| *count >= MIN_NGRAM_COUNT)
-                .take(CORPUS_NGRAMS)
                 .map(|(gram, count)| list([self.gram_text(&gram).into(), count.into()]))
                 .collect()
         };
@@ -1198,6 +1225,46 @@ mod tests {
 
     fn builder() -> Builder {
         Builder::new(["dan", "yang"].into_iter().map(Box::from).collect())
+    }
+
+    #[test]
+    fn gram_cutoff_keeps_earliest_ties_after_replacement() {
+        let mut table = GramTable::new();
+        for id in [9, 4, 1, 1] {
+            table.bump(Gram::bi(id, 0));
+        }
+        let rows = table.most_common(2);
+        assert_eq!(rows[0].0.slice(), &[1, 0]);
+        assert_eq!(rows[1].0.slice(), &[9, 0]);
+    }
+
+    #[test]
+    fn similarity_resets_scores_and_breaks_cutoff_ties_by_descending_id() {
+        let mut corpus = builder();
+        // Each group of 12 shares one term, each column another. Both have equal IDF.
+        for id in 0..144_u32 {
+            corpus.books.push((
+                i64::from(id),
+                BookCounts {
+                    words: 4,
+                    candidates: vec![(id / 12, 2), (12 + id % 12, 2)],
+                    phrases: vec![],
+                    authors: vec![],
+                    year: None,
+                    spelling: None,
+                },
+            ));
+        }
+        let similar = corpus.similar_books();
+        for id in 0..144 {
+            let expected: Vec<_> = (0..144)
+                .rev()
+                .filter(|&other| other != id && (other / 12 == id / 12 || other % 12 == id % 12))
+                .take(SIMILAR_BOOKS)
+                .map(|other| (other, 0.5))
+                .collect();
+            assert_eq!(similar[&id], expected);
+        }
     }
 
     fn documents() -> Vec<BatchDocument> {
@@ -1552,5 +1619,4 @@ mod tests {
             Value::Map(after).dumps()
         );
     }
-
 }

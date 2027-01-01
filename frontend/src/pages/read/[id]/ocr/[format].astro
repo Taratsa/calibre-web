@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import BaseLayout from '~/layouts/BaseLayout.astro';
-import { getAllBooks } from '~/data';
+import { getBooksById } from '~/data';
 import type { BookSummary } from '~/data/types';
 import { bookPath } from '~/utils/book-url';
 import { authorLabel } from '~/utils/authors';
@@ -14,7 +14,7 @@ if (!Number.isInteger(bookId) || !requestedFormat || !['pdf', 'epub'].includes(r
   return new Response(null, { status: 404 });
 }
 
-let book: BookSummary | undefined = getAllBooks().find((candidate) => candidate.id === bookId);
+let book: BookSummary | undefined = getBooksById().get(bookId);
 if (!book) {
   try {
     book = JSON.parse(readFileSync(join(process.cwd(), 'src', 'data', 'books', `${bookId}.json`), 'utf8')) as BookSummary;

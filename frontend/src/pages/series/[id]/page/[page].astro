@@ -8,6 +8,7 @@ const { id, page } = Astro.params;
 const series = getAllSeries().find(s => String(s.id) === id);
 if (!series) return new Response(null, { status: 404 });
 const pageNum = page && /^[1-9]\d*$/.test(page) ? Number(page) : NaN;
+if (!Number.isSafeInteger(pageNum) || pageNum < 2) return new Response(null, { status: 404 });
 
 const all = booksBySeries(series.id).sort((a, b) => {
   const ai = a.series?.index ?? Infinity;
@@ -18,7 +19,7 @@ const all = booksBySeries(series.id).sort((a, b) => {
 
 const { items, page: p, totalPages, total } = paginate(all, pageNum);
 
-if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
+if (pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
 ---

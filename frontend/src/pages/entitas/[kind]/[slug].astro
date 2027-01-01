@@ -2,7 +2,7 @@
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import Pagination from '~/components/Pagination.astro';
-import { getAllBooks, getEntityPage, getEntityRelated } from '~/data';
+import { getBooksById, getEntityPage, getEntityRelated } from '~/data';
 import { ENTITY_KIND_LABELS, entityHref, kindCategory, kindPath, textSearchHref } from '~/utils/entities';
 import { reliablePubdate } from '~/utils/pubdate';
 
@@ -19,7 +19,7 @@ const totalPages = Math.max(1, Math.ceil(entry.books.length / PER_PAGE));
 const page = Number.isInteger(pageParam) && pageParam >= 1 && pageParam <= totalPages ? pageParam : 1;
 const slice = entry.books.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
-const byId = new Map(getAllBooks().map((book) => [book.id, book]));
+const byId = getBooksById();
 const books = slice.map(([id]) => byId.get(id)).filter((book) => book !== undefined);
 const number = new Intl.NumberFormat('id-ID');
 const related = getEntityRelated(category, slug!);

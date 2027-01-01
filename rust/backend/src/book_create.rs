@@ -2,7 +2,8 @@
 //! and the cover. Port of `file_handling_on_upload` + `create_book_on_upload` + `update_dir_structure` from
 //! `cps/editbooks.py`; shared by the upload bot (`webhook_upload`) and the Upload button (`upload_admin`).
 //!
-//! The folder, file and cover are written inside the transaction and removed again when the commit fails, so a failed
+//! The file and cover are staged on the library filesystem first, renamed into the book folder inside the transaction
+//! (so the write lock never covers a copy) and removed again when the commit fails, so a failed
 //! upload never leaves a half-made book. The comment is stored as uploaded (Flask sanitises it with nh3 at write time;
 //! the book page sanitises on render) and the duplicate index is only marked pending (the debounced scan belongs to
 //! Flask's worker until the queue is ported).
@@ -88,9 +89,35 @@ pub(crate) fn create_book(
     };
     let names = author_names(&author, unknown);
     // Rendering a large scanned page takes minutes: do it before the write lock, which every export and upload needs.
-    let staging = Staging::new().map_err(|error| format!("cannot stage the cover: {error}"))?;
-    let real_cover = write_cover(&parsed.cover, temporary, extension, &staging.0, assets_dir);
+    let covers = Staging::new(&std::env::temp_dir(), "pustaka-cover-")
+        .map_err(|error| format!("cannot stage the cover: {error}"))?;
+    let real_cover = write_cover(&parsed.cover, temporary, extension, &covers.0, assets_dir);
     let library = settings.book_path();
+    // Stage everything on the library filesystem, also before the lock: inside it the files are only renamed.
+    let staging = Staging::new(library, ".upload-")
+        .map_err(|error| format!("cannot store the file: {error}"))?;
+    // The upload lives on the container's temporary filesystem, the library on a bind mount: a cross-device rename
+    // fails (EXDEV), so fall back to copy + delete, which is what Flask's `shutil.move` does.
+    let staged_file = staging.0.join("book");
+    if std::fs::rename(temporary, &staged_file).is_err() {
+        std::fs::copy(temporary, &staged_file)
+            .map_err(|error| format!("cannot store the file: {error}"))?;
+        let _ = std::fs::remove_file(temporary);
+    }
+    let size = std::fs::metadata(&staged_file)
+        .map(|m| m.len() as i64)
+        .unwrap_or(0);
+    let staged_covers: Vec<&str> = ["cover.jpg", "cover.webp"]
+        .into_iter()
+        .filter(|name| {
+            let cover = covers.0.join(name);
+            cover.is_file()
+                && std::fs::copy(&cover, staging.0.join(name))
+                    .inspect_err(|error| tracing::warn!("cannot stage {name}: {error}"))
+                    .is_ok()
+        })
+        .collect();
+    drop(covers);
     let mut conn = authors::open_library(&settings.metadata_db(), Some(title_regex(app_db)))
         .map_err(|error| error.to_string())?;
     // Immediate: take the write lock before the first read. A deferred transaction that reads and then writes fails at
@@ -265,32 +292,20 @@ pub(crate) fn create_book(
         )
         .map_err(|error| error.to_string())?;
     }
-    // The file and its cover; written before the commit, removed again if anything after this fails.
+    // The file and its cover; renamed in before the commit, removed again if anything after this fails.
     let folder =
         filename::safe_join(library, &path).ok_or("the book folder path escapes the library")?;
     let final_file = folder.join(format!("{file_stem}.{extension}"));
-    let mut written: Vec<std::path::PathBuf> = Vec::new();
-    let write = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(&folder)?;
-        written.push(folder.clone());
-        // The upload lives on the container's temporary filesystem, the library on a bind mount: a cross-device rename
-        // fails (EXDEV), so fall back to copy + delete, which is what Flask's `shutil.move` does.
-        if std::fs::rename(temporary, &final_file).is_err() {
-            std::fs::copy(temporary, &final_file)?;
-            let _ = std::fs::remove_file(temporary);
-        }
-        written.push(final_file.clone());
-        Ok(())
-    })();
-    if let Err(error) = write {
-        for path in written.iter().rev() {
-            let _ = std::fs::remove_dir_all(path);
-        }
-        return Err(format!("cannot store the file: {error}"));
-    }
-    let size = std::fs::metadata(&final_file)
-        .map(|m| m.len() as i64)
-        .unwrap_or(0);
+    std::fs::create_dir_all(&folder).map_err(|error| format!("cannot store the file: {error}"))?;
+    // Declared after `tx`, so it cleans up while the write lock still keeps this book ID and folder ours.
+    let mut placed = Placed {
+        folder: &folder,
+        files: Vec::new(),
+        keep: false,
+    };
+    std::fs::rename(&staged_file, &final_file)
+        .map_err(|error| format!("cannot store the file: {error}"))?;
+    placed.files.push(final_file.clone());
     tx.execute(
         "INSERT INTO data (book, format, uncompressed_size, name) VALUES (?1, ?2, ?3, ?4)",
         params![book_id, extension.to_uppercase(), size, file_stem],
@@ -298,12 +313,13 @@ pub(crate) fn create_book(
     .map_err(|error| error.to_string())?;
     // `move_coverfile`: an extracted cover, else the generic one, is copied to `cover.jpg`. `has_cover` stays 0, exactly
     // as the Flask route leaves it (the file is there for the folder layout; the cover endpoint uses its card).
-    for name in ["cover.jpg", "cover.webp"] {
-        let staged = staging.0.join(name);
-        if staged.is_file()
-            && let Err(error) = std::fs::copy(&staged, folder.join(name))
-        {
-            tracing::warn!("cannot write {name} into {}: {error}", folder.display());
+    for name in staged_covers {
+        let target = folder.join(name);
+        match std::fs::rename(staging.0.join(name), &target) {
+            Ok(()) => placed.files.push(target),
+            Err(error) => {
+                tracing::warn!("cannot write {name} into {}: {error}", folder.display());
+            }
         }
     }
     if real_cover {
@@ -321,6 +337,7 @@ pub(crate) fn create_book(
     )
     .map_err(|error| error.to_string())?;
     tx.commit().map_err(|error| error.to_string())?;
+    placed.keep = true;
     crate::fixity::record_path(
         app_db,
         library,
@@ -330,7 +347,6 @@ pub(crate) fn create_book(
     );
     mark_duplicates_pending(app_db);
     crate::fulltext_index::description_changed(&settings.metadata_db(), book_id);
-    let _ = std::fs::remove_file(temporary);
     Ok(Created {
         book_id,
         title,
@@ -340,12 +356,12 @@ pub(crate) fn create_book(
     })
 }
 
-/// A private directory for the rendered cover, removed on drop.
+/// A private directory for files that are not in place yet, removed on drop.
 struct Staging(std::path::PathBuf);
 
 impl Staging {
-    fn new() -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("pustaka-cover-{}", crate::random::hex(8)));
+    fn new(parent: &Path, prefix: &str) -> std::io::Result<Self> {
+        let path = parent.join(format!("{prefix}{}", crate::random::hex(8)));
         std::fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -354,6 +370,26 @@ impl Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What was renamed into the book folder: removed on drop unless the commit succeeded.
+struct Placed<'a> {
+    folder: &'a Path,
+    files: Vec<std::path::PathBuf>,
+    keep: bool,
+}
+
+impl Drop for Placed<'_> {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        for file in &self.files {
+            let _ = std::fs::remove_file(file);
+        }
+        // Only when empty: whatever else was there is not this upload's.
+        let _ = std::fs::remove_dir(self.folder);
     }
 }
 
@@ -595,6 +631,28 @@ mod tests {
         std::fs::write(&file, b"not a pdf").unwrap();
         assert_eq!(first_page_long_edge(&file), None);
         assert!(!pdf_cover(&file, dir.path(), &target));
+    }
+
+    #[test]
+    fn a_failed_upload_removes_only_what_it_placed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("book (1)");
+        std::fs::create_dir(&folder).unwrap();
+        let (ours, other) = (folder.join("ours.pdf"), folder.join("other.txt"));
+        std::fs::write(&ours, "new").unwrap();
+        std::fs::write(&other, "old").unwrap();
+        let placed = |keep| Placed {
+            folder: &folder,
+            files: vec![ours.clone()],
+            keep,
+        };
+        drop(placed(true));
+        assert!(ours.exists(), "a committed upload stays");
+        drop(placed(false));
+        assert!(!ours.exists() && other.exists());
+        std::fs::remove_file(&other).unwrap();
+        drop(placed(false));
+        assert!(!folder.exists(), "an empty folder goes too");
     }
 
     #[test]

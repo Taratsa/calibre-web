@@ -1,6 +1,6 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
-import { getAllBooks } from '~/data';
+import { getBooksById } from '~/data';
 import { bookPath } from '~/utils/book-url';
 import { reliablePubdate } from '~/utils/pubdate';
 import { jsonLdText } from '~/utils/jsonld';
@@ -55,7 +55,7 @@ let creators: ReturnType<typeof photoCreators> = null;
 const isEpub = photo?.format === 'epub';
 if (photo) {
   // A book the seeded catalogue does not know yet (added since the last reseed) is reached by its id, which redirects.
-  const known = getAllBooks().find((book) => book.id === photo.book);
+  const known = getBooksById().get(photo.book);
   // The book's author or publisher says nothing for certain about who made the picture; the page shows them as the
   // BOOK's authors and says so in the notice below the facts.
   year = known ? reliablePubdate(known)?.slice(0, 4) ?? null : null;

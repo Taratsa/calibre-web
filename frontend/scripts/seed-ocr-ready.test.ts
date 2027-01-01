@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { zstdCompressSync } from "node:zlib";
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadReadyOcr } from "./seed";
@@ -75,14 +75,14 @@ describe("loadReadyOcr", () => {
         ["1-a.json", entry(1, "PDF", "b1", 10), day],
         ["2-b.json", entry(2, "EPUB", "b2", 20), day],
       ],
-      (dir) => loadReadyOcr(library(), dir),
+      (dir) => loadReadyOcr(library(), dir, join(dir, ".headers.json")),
     );
     const packed = await withCache(
       [
         ["1-a.json.zst", zstdCompressSync(Buffer.from(entry(1, "PDF", "b1", 10))), day],
         ["2-b.json.zst", zstdCompressSync(Buffer.from(entry(2, "EPUB", "b2", 20))), day],
       ],
-      (dir) => loadReadyOcr(library(), dir),
+      (dir) => loadReadyOcr(library(), dir, join(dir, ".headers.json")),
     );
     expect(packed).toEqual(plain);
     expect(packed).toEqual({ pdf: { 1: "2026-11-02" }, epub: { 2: "2026-11-02" } });
@@ -94,7 +94,7 @@ describe("loadReadyOcr", () => {
         ["1-a.json", entry(1, "PDF", "b1", 999), day],
         ["1-a.json.zst", zstdCompressSync(Buffer.from(entry(1, "PDF", "b1", 10))), day],
       ],
-      (dir) => loadReadyOcr(library(), dir),
+      (dir) => loadReadyOcr(library(), dir, join(dir, ".headers.json")),
     ))!;
     expect(result.pdf).toEqual({ 1: "2026-11-02" });
   });
@@ -108,9 +108,42 @@ describe("loadReadyOcr", () => {
         ["4-d.json.zst", zstdCompressSync(Buffer.from(entry(4, "PDF", "b4", 40, "scanned"))), day],
         ["notes.txt", "x", day],
       ],
-      (dir) => loadReadyOcr(library(), dir),
+      (dir) => loadReadyOcr(library(), dir, join(dir, ".headers.json")),
     );
     expect(result).toEqual({ pdf: {}, epub: {} });
+  });
+
+  test("warm scans recheck the library, decompress only changes and prune removed headers", async () => {
+    await withCache([
+      ["a.json.zst", zstdCompressSync(Buffer.from(entry(1, "PDF", "b1", 10))), day],
+      ["b.json.zst", zstdCompressSync(Buffer.from(entry(1, "PDF", "b1", 10, "scanned"))), day],
+    ], async (dir) => {
+      const db = library();
+      const manifest = join(dir, ".headers.json");
+      let calls = 0;
+      const scan = () => loadReadyOcr(db, dir, manifest, (data) => {
+        calls++;
+        return zstdDecompressSync(data);
+      });
+      const first = await scan();
+      expect(first).toEqual({ pdf: { 1: "2026-11-02" }, epub: {} });
+      expect((await stat(manifest)).mode & 0o777).toBe(0o644);
+      expect(calls).toBe(2);
+      expect(JSON.stringify(await scan())).toBe(JSON.stringify(first));
+      db.run("UPDATE data SET uncompressed_size = 11 WHERE book = 1");
+      expect(await scan()).toEqual({ pdf: {}, epub: {} });
+      expect(calls).toBe(2);
+      db.run("UPDATE data SET uncompressed_size = 10 WHERE book = 1");
+      const later = new Date("2026-11-03T10:00:00Z");
+      await utimes(join(dir, "a.json.zst"), later, later);
+      expect(await scan()).toEqual({ pdf: { 1: "2026-11-03" }, epub: {} });
+      expect(calls).toBe(3);
+      await rm(join(dir, "a.json.zst"));
+      expect(await scan()).toEqual({ pdf: {}, epub: {} });
+      expect(Object.keys(await Bun.file(manifest).json())).toEqual(["b.json.zst"]);
+      expect(calls).toBe(3);
+      db.close();
+    });
   });
 
   test("a missing directory keeps the previous manifest", async () => {

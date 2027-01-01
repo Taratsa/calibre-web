@@ -1,5 +1,4 @@
 import type { APIRoute } from 'astro';
-import { getAllBooks } from '~/data';
 import { bookByPathSegment } from '~/utils/book-url';
 import { coverVersion } from '~/utils/cover-version';
 import { fetchCoverDataUri, renderBookOgImageCached } from '~/utils/og-image';
@@ -14,8 +13,7 @@ export const GET: APIRoute = async ({ params, request }) => {
   const segment = params.id;
   if (!segment || /^\d+$/.test(segment)) return new Response(null, { status: 404 });
 
-  const match = bookByPathSegment(segment);
-  const book = match && getAllBooks().find((candidate) => candidate.id === match.id);
+  const book = bookByPathSegment(segment);
   if (!book || segment !== book.slug) return new Response(null, { status: 404 });
 
   const coverSignal = AbortSignal.timeout(3000);

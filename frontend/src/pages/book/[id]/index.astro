@@ -6,7 +6,7 @@ import BookLayout from '~/layouts/BookLayout.astro';
 import Cover from '~/components/Cover.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import ReportForm from '~/components/ReportForm.astro';
-import { entityPath, getAllBooks, getAllCategories, formatBytes, getShelves } from '~/data';
+import { entityPath, getBooksById, getCategoryId, formatBytes, getShelvesForBook } from '~/data';
 import type { BookDetail } from '~/data/types';
 import { authorPath } from '~/utils/author-url';
 import { authorLabel, escapeHtml } from '~/utils/authors';
@@ -20,8 +20,7 @@ import { fetchGalleryPage, galleryHref } from '~/utils/gallery';
 const { id } = Astro.params;
 if (!id || /^\d+$/.test(id)) return new Response(null, { status: 404 });
 
-const resolvedBook = bookByPathSegment(id);
-const book = resolvedBook && getAllBooks().find((candidate) => candidate.id === resolvedBook.id);
+const book = bookByPathSegment(id);
 if (!book) return new Response(null, { status: 404 });
 if (id !== book.slug) return Astro.redirect(`${bookPath(book)}/`, 308);
 
@@ -51,9 +50,9 @@ if (detail?.data) {
 const readableExt = new Set(['epub', 'pdf', 'txt', 'cbr', 'cbz', 'djvu', 'mp3']);
 const readUrl = book.formats.find(f => readableExt.has(f.toLowerCase()));
 const ocrFormats = book.formats.filter(f => ['pdf', 'epub'].includes(f.toLowerCase()));
-const ocrUrls = new Map<string, { href: string; label: string }>();
-for (const format of ocrFormats) {
-  if (Astro.request.signal.aborted) break;
+// The status lookups and the gallery request run at once, each with its own timeout.
+const ocrStatuses = Promise.all(ocrFormats.map(async (format) => {
+  if (Astro.request.signal.aborted) return null;
   try {
     const normalizedFormat = format.toLowerCase();
     const statusUrl = new URL(`/api/read/${book.id}/ocr/status/${normalizedFormat}`, process.env.BACKEND_URL || Astro.url.origin);
@@ -79,11 +78,17 @@ for (const format of ocrFormats) {
         : inProgress ? `${upper} sedang diproses OCR…`
         : `Proses ${upper} dengan OCR`;
       // An EPUB whose text cannot be extracted (corrupt file) has no text page: do not link a 404.
-      if (normalizedFormat === 'epub' && status.available !== true) continue;
-      ocrUrls.set(normalizedFormat, { href: `/read/${book.id}/ocr/${normalizedFormat}/`, label });
+      if (normalizedFormat === 'epub' && status.available !== true) return null;
+      return [normalizedFormat, { href: `/read/${book.id}/ocr/${normalizedFormat}/`, label }] as const;
     }
   } catch {}
-}
+  return null;
+}));
+const [ocrLinks, galleryPage] = await Promise.all([
+  ocrStatuses,
+  fetchGalleryPage(1, { book: book.id }, 1500, Astro.request.signal),
+]);
+const ocrUrls = new Map(ocrLinks.filter((link) => link !== null));
 
 const buttons = book.formats.map(f => ({
   href: `/download/${book.id}/${f.toLowerCase()}`,
@@ -93,20 +98,17 @@ const buttons = book.formats.map(f => ({
 
 const name = (value: string) => escapeHtml(decodeHTML(value));
 const authorStr = book.authors.map(a => `<a href="${authorPath(a)}/">${name(authorLabel(a.name))}</a>`).join(', ');
-const cats = getAllCategories();
 // Public shelves containing this book (app.db data, seeded into shelves.json).
-const bookShelves = getShelves().filter(s => s.book_ids.includes(book.id));
+const bookShelves = getShelvesForBook(book.id);
 const shelfStr = bookShelves.map(s =>
   `<li><a href="/shelf/${s.id}/">${name(s.name.trim())}</a></li>`
 ).join('');
 const tagStr = book.tags.map(t => {
-  const cat = cats.find(c => c.name === t);
-  return `<li><a href="/category/${cat ? cat.id : encodeURIComponent(t)}/">${name(t)}</a></li>`;
+  return `<li><a href="/category/${getCategoryId(t) ?? encodeURIComponent(t)}/">${name(t)}</a></li>`;
 }).join('');
 // Comma-joined category links for the labeled metadata row.
 const catLinks = book.tags.map(t => {
-  const cat = cats.find(c => c.name === t);
-  return `<a href="/category/${cat ? cat.id : encodeURIComponent(t)}/">${name(t)}</a>`;
+  return `<a href="/category/${getCategoryId(t) ?? encodeURIComponent(t)}/">${name(t)}</a>`;
 }).join(', ');
 
 const langLinks = book.languages.map(c =>
@@ -167,12 +169,11 @@ const emotionNames: Record<string, string> = {
 const measure = Boolean(sentenceTone);
 const modelEmotions = (sentenceTone?.emotions ?? []).map(([code, share]) => `${emotionNames[code] ?? code} ${Math.round(share * 100)}%`);
 
-const galleryPage = await fetchGalleryPage(1, { book: book.id }, 1500, Astro.request.signal);
 const gallery = galleryPage.status === 'ok' && galleryPage.value.items.length ? galleryPage.value : null;
 const galleryCount = gallery?.total.toLocaleString('id-ID');
 
 // "Buku serupa": ids from the corpus rebuild, resolved against the live catalog (a book removed since is dropped).
-const booksById = new Map(getAllBooks().map(b => [b.id, b]));
+const booksById = getBooksById();
 const similarBooks = (text?.similar ?? []).flatMap(([otherId]) => booksById.get(otherId) ?? []);
 ---
 

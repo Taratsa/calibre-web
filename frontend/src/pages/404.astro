@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
-import { getAllBooks } from '~/data';
+import { getBooksById } from '~/data';
 import type { BookDetail, BookSummary } from '~/data/types';
 import { suggestForBookPath } from '~/utils/search';
 
@@ -19,7 +19,7 @@ let related: BookSummary[] = [];
 if (exact) {
   try {
     const detail: BookDetail = JSON.parse(readFileSync(join(process.cwd(), 'src', 'data', 'books', `${exact.id}.json`), 'utf8'));
-    const booksById = new Map(getAllBooks().map((book) => [book.id, book]));
+    const booksById = getBooksById();
     related = (detail.text?.similar ?? []).flatMap(([otherId]) => booksById.get(otherId) ?? []);
   } catch {}
 }

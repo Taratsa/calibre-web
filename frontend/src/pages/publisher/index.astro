@@ -1,23 +1,11 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
+import { letterGroups } from '~/utils/letter-groups';
 import { getAllPublishers } from '~/data';
 
 const publishers = getAllPublishers();
 
-function firstLetter(name: string): string {
-  const c = name.trim().charAt(0).toUpperCase();
-  return /[A-Z]/.test(c) ? c : '#';
-}
-
-const letters = Array.from(new Set(publishers.map(p => firstLetter(p.name)))).sort((a, b) => {
-  if (a === '#') return -1;
-  if (b === '#') return 1;
-  return a.localeCompare(b);
-});
-
-function publishersFor(letter: string) {
-  return publishers.filter(p => firstLetter(p.name) === letter);
-}
+const groups = letterGroups(publishers, (p) => p.name);
 ---
 
 <BaseLayout title="Penerbit" description="Daftar penerbit di Pustaka Taratsa.">
@@ -28,16 +16,16 @@ function publishersFor(letter: string) {
   ) : (
     <>
       <nav class="letter-nav" aria-label="Filter huruf">
-        {letters.map(l => (
+        {groups.map(([l]) => (
           <a href={`#letter-${l}`}>{l}</a>
         ))}
       </nav>
       <ul class="alpha-list">
-        {letters.map(l => (
+        {groups.map(([l, members]) => (
           <li class="alpha-group" id={`letter-${l}`}>
             <h2 class="alpha-letter">{l}</h2>
             <ul>
-              {publishersFor(l).map(p => (
+              {members.map(p => (
                 <li><a href={`/publisher/${p.id}/`}>{p.name}</a></li>
               ))}
             </ul>

@@ -581,7 +581,7 @@ async fn main() {
     let shutdown = shutdown_signal();
     if let Err(error) = axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        router(state.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
     .await
@@ -590,6 +590,7 @@ async fn main() {
         std::process::exit(1);
     }
     tracing::info!("HTTP server drained; exiting");
+    state.flush_task_history().await;
     // Background queue jobs run on spawn_blocking threads that the Tokio runtime would wait for on drop. A rolling
     // deploy needs the old HTTP replica to exit once its connections are drained; unfinished jobs are marked
     // "Interrupted by backend restart" by the next replica, exactly as after any other restart.

@@ -22,9 +22,7 @@ const baseUrl = `${authorPath(author)}/`;
 const authorName = authorLabel(author.name);
 
 const cloud = authorText(author.id);
-const all = booksByAuthor(author.id).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByAuthor(author.id);
 
 const counts = decadeCounts(all);
 const { year, decade, shown, label: period, sidebarDecade, hrefFor } = periodFilter(all, Astro.url.searchParams, baseUrl);

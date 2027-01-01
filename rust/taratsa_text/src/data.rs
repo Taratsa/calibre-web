@@ -31,4 +31,3 @@ pub fn stopwords() -> HashSet<String> {
 pub fn language_words() -> LanguageWords {
     LanguageWords::from_stopword_json(&STOPWORDS).expect("stopword file has id and en lists")
 }
-

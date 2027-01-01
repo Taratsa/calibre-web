@@ -1,4 +1,6 @@
+import { getBooksById, getBooksBySlug } from '~/data';
 import { readDataJson } from '~/data/load';
+import type { BookSummary } from '~/data/types';
 
 export interface BookLike {
   id: number;
@@ -7,9 +9,6 @@ export interface BookLike {
   authors: Array<{ id: number; name: string }>;
 }
 
-const books = readDataJson<BookLike[]>('books');
-const slugsById = new Map<number, string>();
-for (const book of books) if (book.slug) slugsById.set(book.id, book.slug);
 const legacyBookIds = readDataJson<Record<string, number>>('legacy-book-slugs');
 
 const TRANSLITERATIONS: Record<string, string> = {
@@ -51,7 +50,7 @@ export function bookBaseSlug(book: BookLike): string {
 }
 
 export function bookSlug(book: BookLike): string {
-  const storedSlug = slugsById.get(book.id);
+  const storedSlug = getBooksById().get(book.id)?.slug;
   if (storedSlug) return storedSlug;
   const base = bookBaseSlug(book);
   const maxBaseLength = 120;
@@ -65,7 +64,13 @@ export function bookPath(book: BookLike): string {
   return `/book/${bookSlug(book)}`;
 }
 
-export function bookByPathSegment(segment: string): BookLike | undefined {
-  const legacyBookId = legacyBookIds[segment];
-  return books.find((book) => book.slug === segment || book.id === legacyBookId || String(book.id) === segment);
+/** The book a path segment names: its slug, a legacy slug, or its numeric id. */
+export function bookByPathSegment(segment: string): BookSummary | undefined {
+  const bySlug = getBooksBySlug().get(segment);
+  if (bySlug) return bySlug;
+  const byId = getBooksById();
+  const legacy = byId.get(legacyBookIds[segment]);
+  if (legacy) return legacy;
+  const book = byId.get(Number(segment));
+  return book && String(book.id) === segment ? book : undefined;
 }

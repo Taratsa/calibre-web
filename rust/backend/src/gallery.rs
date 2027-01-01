@@ -181,6 +181,12 @@ pub const PAGE_SIZE: i64 = 24;
 const THUMB_EDGE: u32 = 480;
 const MEDIUM_EDGE: u32 = 960;
 static THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// Uncached JSON queries scan every photo row, so only a few run at once; searches (`?q=`, which crawlers multiply
+/// without end) have their own slots so they cannot keep the gallery itself from being served.
+static SEARCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static QUERIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// The longest a request waits for a slot (or for the identical query in flight) before it is told to come back.
+const QUERY_WAIT: Duration = Duration::from_secs(2);
 const JOB_NAME: &str = "Photo Gallery Scan";
 /// How long the serialized gallery API responses are kept (same window as their `Cache-Control: max-age=60`).
 const CACHE_TTL: Duration = Duration::from_secs(60);
@@ -188,8 +194,8 @@ const CACHE_MAX_ENTRIES: usize = 256;
 const CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Schema version in `PRAGMA user_version`: 0 is a new file (or the first release, which had one `scans` row per book
-/// and a NOT NULL score), 3 is the current layout (2 lacked `ix_photos_best`).
-const VERSION: i64 = 3;
+/// and a NOT NULL score), 4 is the current layout (3 lacked the captions in the book index, 2 `ix_photos_best`).
+const VERSION: i64 = 4;
 
 /// One row per scanned file: a book's PDF and its EPUB are scanned (and replaced) independently. For a PDF `done` counts
 /// pages, for an EPUB the images of its reading order.
@@ -212,7 +218,8 @@ CREATE TABLE IF NOT EXISTS photos (
     alt TEXT NOT NULL DEFAULT '',
     image BLOB NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_photos_book ON photos (book, format, page);
+CREATE INDEX IF NOT EXISTS ix_photos_list ON photos (book, format, page, alt);
+DROP INDEX IF EXISTS ix_photos_book;
 CREATE INDEX IF NOT EXISTS ix_photos_best ON photos (book, score DESC, id);";
 
 /// Bring a first-release file to the current layout in one transaction, keeping every photo id (they are public URLs).
@@ -597,6 +604,62 @@ fn json_ok(value: serde_json::Value) -> Response {
     json_bytes_ok(bytes::Bytes::from(value.to_string()))
 }
 
+/// Answer from the cache, else run `query` on a blocking thread while holding one of `slots`. Identical requests wait
+/// for the first one and share its answer; a request that gets no slot within [`QUERY_WAIT`] is a 503 to retry.
+async fn cached<T: serde::Serialize + 'static, E: 'static>(
+    state: Arc<AppState>,
+    key: String,
+    slots: &'static tokio::sync::Semaphore,
+    query: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Response {
+    if let Some(body) = state.gallery_cache.get(&key) {
+        return json_bytes_ok(body);
+    }
+    let admitted = tokio::time::timeout(QUERY_WAIT, async {
+        let flight = crate::rasters::single_flight(Path::new(&key)).await;
+        match state.gallery_cache.get(&key) {
+            Some(body) => Err(body),
+            None => Ok((flight, slots.acquire().await)),
+        }
+    })
+    .await;
+    let (flight, permit) = match admitted {
+        Ok(Err(body)) => return json_bytes_ok(body),
+        Ok(Ok((flight, Ok(permit)))) => (flight, permit),
+        _ => {
+            let mut response = plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return response;
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || -> Option<bytes::Bytes> {
+        // Held by the query itself, so a visitor who hangs up does not free the slot of a scan that is still running.
+        let _held = (flight, permit);
+        let body = bytes::Bytes::from(serde_json::to_vec(&query().ok()?).ok()?);
+        state.gallery_cache.insert(key, body.clone());
+        Some(body)
+    })
+    .await;
+    match result {
+        Ok(Some(body)) => json_bytes_ok(body),
+        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+
+/// The books a search word names in the catalogue (title, author, tag, series or publisher), into `temp.hit`.
+const RESOLVE_WORD: &str = "INSERT INTO temp.hit SELECT ?1, b.id FROM calibre.books b
+    WHERE lower(COALESCE(b.title, '')) LIKE ?2
+    OR b.id IN (SELECT l.book FROM calibre.books_authors_link l JOIN calibre.authors a ON a.id = l.author
+        WHERE lower(a.name) LIKE ?2)
+    OR b.id IN (SELECT l.book FROM calibre.books_tags_link l JOIN calibre.tags t ON t.id = l.tag
+        WHERE lower(t.name) LIKE ?2)
+    OR b.id IN (SELECT l.book FROM calibre.books_series_link l JOIN calibre.series s ON s.id = l.series
+        WHERE lower(s.name) LIKE ?2)
+    OR b.id IN (SELECT l.book FROM calibre.books_publishers_link l JOIN calibre.publishers p2 ON p2.id = l.publisher
+        WHERE lower(p2.name) LIKE ?2)";
+
 async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HashMap<String, String>>,
@@ -658,11 +721,13 @@ async fn list(
         &values,
         &format!("{book:?}|{exclude:?}|{per_book}|{decade:?}|{words:?}|{page}"),
     );
-    if let Some(body) = state.gallery_cache.get(&key) {
-        return json_bytes_ok(body);
-    }
     let app_db = state.app_db.clone();
-    let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
+    let slots = if words.is_empty() {
+        &QUERIES
+    } else {
+        &SEARCHES
+    };
+    cached(state, key, slots, move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
             return Ok(json!({"total": 0, "items": []}));
         };
@@ -676,21 +741,20 @@ async fn list(
             filter.push_str(" AND p.id <> ?");
             values.push(exclude.into());
         }
-        for word in &words {
-            let like = format!("%{word}%");
-            filter.push_str(
-                " AND (lower(COALESCE(b.title, '')) LIKE ? OR lower(p.alt) LIKE ? \
-                   OR EXISTS (SELECT 1 FROM calibre.books_authors_link l JOIN calibre.authors a ON a.id = l.author \
-                       WHERE l.book = b.id AND lower(a.name) LIKE ?) \
-                   OR EXISTS (SELECT 1 FROM calibre.books_tags_link l JOIN calibre.tags t ON t.id = l.tag \
-                       WHERE l.book = b.id AND lower(t.name) LIKE ?) \
-                   OR EXISTS (SELECT 1 FROM calibre.books_series_link l JOIN calibre.series s ON s.id = l.series \
-                       WHERE l.book = b.id AND lower(s.name) LIKE ?) \
-                   OR EXISTS (SELECT 1 FROM calibre.books_publishers_link l JOIN calibre.publishers p2 ON p2.id = l.publisher \
-                       WHERE l.book = b.id AND lower(p2.name) LIKE ?))",
-            );
-            for _ in 0..6 {
-                values.push(like.clone().into());
+        // Each word must be in the book's catalogue entry or in the photo's caption. The catalogue half is resolved to
+        // book ids once, for both the count and the page.
+        if !words.is_empty() {
+            conn.execute_batch(
+                "CREATE TEMP TABLE hit (word INTEGER, book INTEGER, PRIMARY KEY (word, book)) WITHOUT ROWID",
+            )?;
+            let mut resolve = conn.prepare(RESOLVE_WORD)?;
+            for (index, word) in (0_i64..).zip(&words) {
+                let like = format!("%{word}%");
+                resolve.execute(params![index, like])?;
+                filter.push_str(&format!(
+                    " AND (p.book IN (SELECT book FROM temp.hit WHERE word = {index}) OR lower(p.alt) LIKE ?)"
+                ));
+                values.push(like.into());
             }
         }
         if per_book {
@@ -715,23 +779,18 @@ async fn list(
         let mut params: Vec<rusqlite::types::Value> = values;
         params.push(PAGE_SIZE.into());
         params.push(((page - 1).saturating_mul(PAGE_SIZE)).into());
+        // Ids are sorted from the index first, so only the rows of this page are read from the table.
         let mut statement = conn.prepare(&format!(
-            "{SELECT} WHERE 1 = 1{filter} ORDER BY p.book DESC, p.format DESC, p.page, p.id LIMIT ? OFFSET ?"
+            "{SELECT} WHERE p.id IN (SELECT p.id FROM main.photos p JOIN calibre.books b ON b.id = p.book \
+                 WHERE 1 = 1{filter} ORDER BY p.book DESC, p.format DESC, p.page, p.id LIMIT ? OFFSET ?) \
+             ORDER BY p.book DESC, p.format DESC, p.page, p.id"
         ))?;
         let items = statement
             .query_map(rusqlite::params_from_iter(params.iter()), photo_json)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"total": total, "items": items}))
     })
-    .await;
-    match result {
-        Ok(Ok(value)) => {
-            let body = bytes::Bytes::from(value.to_string());
-            state.gallery_cache.insert(key, body.clone());
-            json_bytes_ok(body)
-        }
-        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
-    }
+    .await
 }
 
 /// Photos of a sitemap page: a few MB of JSON and XML per request, and far under Google's 50,000-URL cap.
@@ -773,39 +832,30 @@ async fn sitemap(
         .filter(|page| *page >= 1)
         .unwrap_or(1);
     let key = cache_key("sitemap", &settings, &filter, &values, &format!("{page}"));
-    if let Some(body) = state.gallery_cache.get(&key) {
-        return json_bytes_ok(body);
-    }
     let app_db = state.app_db.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<bytes::Bytes, String> {
-        let Some(conn) = reader(&app_db, &settings.metadata_db()).map_err(|error| error.to_string())? else {
-            return serde_json::to_vec(&SitemapJson {
+    cached(state, key, &QUERIES, move || -> rusqlite::Result<SitemapJson> {
+        let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
+            return Ok(SitemapJson {
                 total: 0,
                 page_size: SITEMAP_PAGE,
                 items: Vec::new(),
-            })
-            .map(bytes::Bytes::from)
-            .map_err(|error| error.to_string());
+            });
         };
         let from = " FROM main.photos p JOIN calibre.books b ON b.id = p.book WHERE 1 = 1";
-        let total: i64 = conn
-            .query_row(
-                &format!("SELECT count(*){from}{filter}"),
-                rusqlite::params_from_iter(values.iter()),
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
+        let total: i64 = conn.query_row(
+            &format!("SELECT count(*){from}{filter}"),
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )?;
         let offset = (page - 1).saturating_mul(SITEMAP_PAGE);
         let mut items = Vec::new();
         if offset < total {
             let mut params = values;
             params.push(SITEMAP_PAGE.into());
             params.push(offset.into());
-            let mut statement = conn
-                .prepare(&format!(
-                    "SELECT p.id, p.book, p.page, p.format, p.width, p.height, p.alt, b.title{from}{filter} ORDER BY p.id LIMIT ? OFFSET ?"
-                ))
-                .map_err(|error| error.to_string())?;
+            let mut statement = conn.prepare(&format!(
+                "SELECT p.id, p.book, p.page, p.format, p.width, p.height, p.alt, b.title{from}{filter} ORDER BY p.id LIMIT ? OFFSET ?"
+            ))?;
             items = statement
                 .query_map(rusqlite::params_from_iter(params.iter()), |row| {
                     Ok(SitemapPhoto {
@@ -818,27 +868,16 @@ async fn sitemap(
                         alt: row.get(6)?,
                         title: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                     })
-                })
-                .map_err(|error| error.to_string())?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|error| error.to_string())?;
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
         }
-        serde_json::to_vec(&SitemapJson {
+        Ok(SitemapJson {
             total,
             page_size: SITEMAP_PAGE,
             items,
         })
-        .map(bytes::Bytes::from)
-        .map_err(|error| error.to_string())
     })
-    .await;
-    match result {
-        Ok(Ok(body)) => {
-            state.gallery_cache.insert(key, body.clone());
-            json_bytes_ok(body)
-        }
-        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
-    }
+    .await
 }
 
 /// `GET /api/gallery/decades`: how many visible photographs come from books of each decade, as
@@ -850,11 +889,8 @@ async fn decades(State(state): State<Arc<AppState>>) -> Response {
         Err(response) => return response,
     };
     let key = cache_key("decades", &settings, &filter, &values, "");
-    if let Some(body) = state.gallery_cache.get(&key) {
-        return json_bytes_ok(body);
-    }
     let app_db = state.app_db.clone();
-    let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
+    cached(state, key, &QUERIES, move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
             return Ok(json!({"decades": [], "undated": 0, "total": 0}));
         };
@@ -873,15 +909,7 @@ async fn decades(State(state): State<Arc<AppState>>) -> Response {
         let total = rows.iter().map(|(_, n)| n).sum::<i64>();
         Ok(json!({"decades": dated, "undated": undated, "total": total}))
     })
-    .await;
-    match result {
-        Ok(Ok(value)) => {
-            let body = bytes::Bytes::from(value.to_string());
-            state.gallery_cache.insert(key, body.clone());
-            json_bytes_ok(body)
-        }
-        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
-    }
+    .await
 }
 
 /// `GET /api/gallery/books`: `{books: [[book id, photo count], ...]}` for every visible book with a photo, so the book
@@ -892,11 +920,8 @@ async fn books(State(state): State<Arc<AppState>>) -> Response {
         Err(response) => return response,
     };
     let key = cache_key("books", &settings, &filter, &values, "");
-    if let Some(body) = state.gallery_cache.get(&key) {
-        return json_bytes_ok(body);
-    }
     let app_db = state.app_db.clone();
-    let result = tokio::task::spawn_blocking(move || -> rusqlite::Result<serde_json::Value> {
+    cached(state, key, &QUERIES, move || -> rusqlite::Result<serde_json::Value> {
         let Some(conn) = reader(&app_db, &settings.metadata_db())? else {
             return Ok(json!({"books": [], "indexable": 0, "sitemap_page_size": SITEMAP_PAGE}));
         };
@@ -913,15 +938,7 @@ async fn books(State(state): State<Arc<AppState>>) -> Response {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"books": books, "indexable": indexable, "sitemap_page_size": SITEMAP_PAGE}))
     })
-    .await;
-    match result {
-        Ok(Ok(value)) => {
-            let body = bytes::Bytes::from(value.to_string());
-            state.gallery_cache.insert(key, body.clone());
-            json_bytes_ok(body)
-        }
-        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
-    }
+    .await
 }
 
 async fn one(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Response {
@@ -1245,6 +1262,23 @@ mod tests {
             assert_eq!(image::image_dimensions(&file).unwrap(), expected);
             assert_eq!(std::fs::read(&file).unwrap(), made);
         }
+    }
+
+    #[tokio::test]
+    async fn without_a_free_slot_only_cached_queries_are_answered() {
+        static NONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(dir.path().join("app.db"), 1));
+        state
+            .gallery_cache
+            .insert("hit".into(), bytes::Bytes::from_static(b"{}"));
+        let query = || -> Result<i64, ()> { panic!("no slot, no query") };
+        let hit = cached(state.clone(), "hit".into(), &NONE, query).await;
+        assert_eq!(hit.status(), StatusCode::OK);
+        let busy = cached(state, "miss".into(), &NONE, query).await;
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(busy.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(busy.headers().contains_key(header::RETRY_AFTER));
     }
 
     #[test]

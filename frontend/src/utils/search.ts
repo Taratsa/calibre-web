@@ -3,31 +3,44 @@ import { readDataJson } from '~/data/load';
 import type { BookSummary } from '~/data/types';
 import { reliablePubdate } from '~/utils/pubdate';
 
-export interface SearchableBook extends BookSummary {
-  /** Publication year, or null when the catalog only has Calibre's import-date placeholder. */
-  year: number | null;
+/** Stands for "no year": the catalog only has Calibre's import-date placeholder, or nothing. */
+const NO_YEAR = -32768;
+
+interface Catalog {
+  /** The canonical `books.json` objects, shared with `~/data`: never copied or mutated here. */
+  books: BookSummary[];
+  /** Book id to its position in `books` and the side tables. */
+  position: Map<number, number>;
+  /** Publication year, or `NO_YEAR`. */
+  years: Int16Array;
   /** Import time in ms, for "newest first". */
-  added: number;
+  added: Float64Array;
 }
 
-let slimCache: SearchableBook[] | null = null;
+let catalogCache: Catalog | null = null;
 
-function slimAllBooks(): SearchableBook[] {
-  if (slimCache) return slimCache;
+function catalog(): Catalog {
+  if (catalogCache) return catalogCache;
   const books = readDataJson<BookSummary[]>('books');
-  slimCache = books.map(b => {
-    const published = reliablePubdate(b);
+  const position = new Map<number, number>();
+  const years = new Int16Array(books.length);
+  const added = new Float64Array(books.length);
+  books.forEach((book, index) => {
+    position.set(book.id, index);
+    const published = reliablePubdate(book);
     const year = published ? Number.parseInt(published.slice(0, 4), 10) : Number.NaN;
-    const added = b.timestamp ? Date.parse(b.timestamp.slice(0, 10)) : Number.NaN;
-    return {
-      ...b,
-      languages: b.languages ?? [],
-      formats: (b.formats ?? []).map(f => f.toLowerCase()),
-      year: Number.isNaN(year) ? null : year,
-      added: Number.isNaN(added) ? 0 : added,
-    };
+    years[index] = Number.isNaN(year) ? NO_YEAR : year;
+    const time = book.timestamp ? Date.parse(book.timestamp.slice(0, 10)) : Number.NaN;
+    added[index] = Number.isNaN(time) ? 0 : time;
   });
-  return slimCache;
+  catalogCache = { books, position, years, added };
+  return catalogCache;
+}
+
+function catalogBook(id: number): BookSummary | undefined {
+  const { books, position } = catalog();
+  const index = position.get(id);
+  return index === undefined ? undefined : books[index];
 }
 
 interface IndexedDoc {
@@ -40,36 +53,31 @@ interface IndexedDoc {
 }
 
 let index: MiniSearch<IndexedDoc> | null = null;
-let byId: Map<number, SearchableBook> | null = null;
 
-function ensureIndex(): { ms: MiniSearch<IndexedDoc>; byId: Map<number, SearchableBook> } {
-  if (!index || !byId) {
-    const books = slimAllBooks();
-    const ms = new MiniSearch<IndexedDoc>({
-      fields: ['title', '_authors', '_tags', '_series', '_publisher'],
-      searchOptions: {
-        boost: { title: 4, _authors: 3, _tags: 2, _series: 2, _publisher: 1 },
-        prefix: true,
-        fuzzy: 0.2,
-        combineWith: 'AND',
-      },
+/** Built on the first request that has words to look up; sort- and filter-only requests never need it. */
+function ensureIndex(): MiniSearch<IndexedDoc> {
+  if (index) return index;
+  const ms = new MiniSearch<IndexedDoc>({
+    fields: ['title', '_authors', '_tags', '_series', '_publisher'],
+    searchOptions: {
+      boost: { title: 4, _authors: 3, _tags: 2, _series: 2, _publisher: 1 },
+      prefix: true,
+      fuzzy: 0.2,
+      combineWith: 'AND',
+    },
+  });
+  for (const b of catalog().books) {
+    ms.add({
+      id: b.id,
+      title: b.title,
+      _authors: (b.authors || []).map(a => a.name).join(' '),
+      _tags: (b.tags || []).join(' '),
+      _series: b.series?.name ?? '',
+      _publisher: b.publisher?.name ?? '',
     });
-    const map = new Map<number, SearchableBook>();
-    for (const b of books) {
-      ms.add({
-        id: b.id,
-        title: b.title,
-        _authors: (b.authors || []).map(a => a.name).join(' '),
-        _tags: (b.tags || []).join(' '),
-        _series: b.series?.name ?? '',
-        _publisher: b.publisher?.name ?? '',
-      });
-      map.set(b.id, b);
-    }
-    index = ms;
-    byId = map;
   }
-  return { ms: index, byId };
+  index = ms;
+  return ms;
 }
 
 // ── Query syntax ──────────────────────────────────────────────────────────
@@ -144,9 +152,18 @@ export interface SearchRequest {
   sort?: SortKey;
 }
 
+export interface PublicationCounts {
+  /** Books with a reliable publication year, per decade, newest decade first. */
+  decades: ReadonlyArray<{ from: number; count: number }>;
+  undated: number;
+}
+
 export interface SearchOutcome {
-  /** Every match, already sorted. */
-  matches: SearchableBook[];
+  /** Number of matches. */
+  total: number;
+  /** Matches `start` to `end` (exclusive) in the requested order; only this range is put in order. */
+  slice(start: number, end: number): BookSummary[];
+  publication: PublicationCounts;
   parsed: ParsedQuery;
   /** Words to highlight in titles. */
   highlight: string[];
@@ -177,20 +194,122 @@ export function hasAdvancedCriteria(request: SearchRequest): boolean {
   );
 }
 
-function containsPhrase(book: SearchableBook, phrase: string): boolean {
-  const needle = ` ${phrase} `;
-  const matches = (value: string) => ` ${normalizeText(value)} `.includes(needle);
-  if (matches(book.title) || matches((book.authors || []).map(a => a.name).join(' '))) return true;
-  for (const tag of book.tags || []) if (matches(tag)) return true;
-  return matches(book.series ? book.series.name : '') || matches(book.publisher ? book.publisher.name : '');
+let phraseText: Array<string | undefined> | null = null;
+
+/**
+ * A book's searchable fields, normalised once and kept (about 18 MB for 60,000 books, filled only for books a phrase
+ * query actually looks at). The newline between fields stops a phrase from matching across two of them.
+ */
+function phraseFields(index: number): string {
+  phraseText ??= new Array<string | undefined>(catalog().books.length);
+  let text = phraseText[index];
+  if (text === undefined) {
+    const book = catalog().books[index];
+    const fields = [
+      book.title,
+      (book.authors || []).map(a => a.name).join(' '),
+      ...(book.tags || []),
+      book.series?.name ?? '',
+      book.publisher?.name ?? '',
+    ];
+    text = ` ${fields.map(normalizeText).join(' \n ')} `;
+    phraseText[index] = text;
+  }
+  return text;
 }
+
+/** Order of two catalog positions. Every order ends on the unique id, so it is total. */
+type Compare = (a: number, b: number) => number;
+
+function byNewest(a: number, b: number): number {
+  const { books, added } = catalog();
+  return added[b] - added[a] || books[b].id - books[a].id;
+}
+
+const titleCollator = new Intl.Collator('id', { sensitivity: 'base' });
+
+const ORDERS: Record<Exclude<SortKey, 'relevance'>, Compare> = {
+  newest: byNewest,
+  title: (a, b) => {
+    const { books } = catalog();
+    return titleCollator.compare(books[a].title, books[b].title) || books[a].id - books[b].id;
+  },
+  // Books without a reliable year go last, whichever direction.
+  year: (a, b) => {
+    const { years } = catalog();
+    return Math.max(years[b], -1) - Math.max(years[a], -1) || byNewest(a, b);
+  },
+};
+
+const orderCache = new Map<keyof typeof ORDERS, Uint32Array>();
+
+/** Every catalog position in one of the fixed orders, sorted once per process. */
+function ordered(sort: keyof typeof ORDERS): Uint32Array {
+  let order = orderCache.get(sort);
+  if (!order) {
+    order = new Uint32Array(catalog().books.length).map((_, i) => i).sort(ORDERS[sort]);
+    orderCache.set(sort, order);
+  }
+  return order;
+}
+
+/**
+ * Elements `start` to `end` (exclusive) of `items` as sorted by the total order `compare`, without sorting the rest
+ * (quickselect). Reorders `items`.
+ */
+export function sortedRange(items: number[], start: number, end: number, compare: Compare): number[] {
+  const to = Math.min(end, items.length);
+  if (start >= to) return [];
+  // Move the `k` smallest of items[low..] in front of position `k`.
+  const select = (k: number, low: number): void => {
+    let high = items.length - 1;
+    while (low < high) {
+      const pivot = items[(low + high) >> 1];
+      let i = low;
+      let j = high;
+      while (i <= j) {
+        while (compare(items[i], pivot) < 0) i++;
+        while (compare(items[j], pivot) > 0) j--;
+        if (i <= j) {
+          const swap = items[i];
+          items[i++] = items[j];
+          items[j--] = swap;
+        }
+      }
+      if (k <= j) high = j;
+      else if (k >= i) low = i;
+      else return;
+    }
+  };
+  if (start > 0) select(start, 0);
+  if (to < items.length) select(to, start);
+  return items.slice(start, to).sort(compare);
+}
+
+function countPublication(matches: ArrayLike<number>): PublicationCounts {
+  const { years } = catalog();
+  const counts = new Map<number, number>();
+  let undated = 0;
+  for (let i = 0; i < matches.length; i++) {
+    const year = years[matches[i]];
+    if (year === NO_YEAR) {
+      undated++;
+      continue;
+    }
+    const decade = Math.floor(year / 10) * 10;
+    counts.set(decade, (counts.get(decade) ?? 0) + 1);
+  }
+  return { decades: [...counts].sort(([a], [b]) => b - a).map(([from, count]) => ({ from, count })), undated };
+}
+
+let catalogPublication: PublicationCounts | null = null;
 
 /**
  * Catalog search over the built MiniSearch index: free text with "phrases" and -exclusions, per-field boxes,
  * language/format/year filters and sorting. A request with only `q` behaves exactly like the old simple search.
  */
 export function searchCatalog(request: SearchRequest): SearchOutcome {
-  const { ms, byId: map } = ensureIndex();
+  const { books, position, years } = catalog();
   const parsed = parseQuery(request.q ?? '');
   const highlight = new Set<string>();
 
@@ -205,7 +324,7 @@ export function searchCatalog(request: SearchRequest): SearchOutcome {
   };
 
   if (parsed.words.length > 0) {
-    intersect(ms.search(parsed.words.join(' ')));
+    intersect(ensureIndex().search(parsed.words.join(' ')));
     for (const word of parsed.words) highlight.add(word.toLowerCase());
   }
   for (const key of Object.keys(FIELD_KEYS) as FieldRequestKey[]) {
@@ -213,66 +332,88 @@ export function searchCatalog(request: SearchRequest): SearchOutcome {
     if (!value) continue;
     // Field boxes filter precisely (prefix only): typo tolerance belongs to the main box, and here "aidit" must not
     // return "Audit" in a title or "Adit" as an author.
-    intersect(ms.search(value, { fields: [FIELD_KEYS[key]], fuzzy: 0 }));
+    intersect(ensureIndex().search(value, { fields: [FIELD_KEYS[key]], fuzzy: 0 }));
     if (key === 'title') for (const word of value.toLowerCase().split(/\s+/)) if (word) highlight.add(word);
   }
   for (const phrase of parsed.phrases) for (const word of phrase.split(' ')) highlight.add(word);
+  // TypeScript does not see the assignment inside `intersect`.
+  const candidates = scores as Map<number, number> | null;
 
-  // No text criteria at all: every book is a candidate and the filters below do the work.
-  if (scores === null) {
-    const all = new Map<number, number>();
-    for (const book of map.values()) all.set(book.id, 0);
-    scores = all;
-  }
-  const candidates: Map<number, number> = scores;
-
+  const excluded = new Set<number>();
   for (const word of parsed.notWords) {
-    for (const hit of ms.search(word, { fuzzy: 0, combineWith: 'OR' })) candidates.delete(hit.id);
+    for (const hit of ensureIndex().search(word, { fuzzy: 0, combineWith: 'OR' })) excluded.add(hit.id);
   }
 
   const wantedLang = (request.lang ?? '').trim();
   const wantedFormat = (request.format ?? '').trim().toLowerCase();
   const yearFilterApplied = request.yearFrom != null || request.yearTo != null;
-  let matches: SearchableBook[] = [];
-  for (const [id] of candidates) {
-    const book = map.get(id);
-    if (!book) continue;
-    if (wantedLang && !book.languages.includes(wantedLang)) continue;
-    if (wantedFormat && !book.formats.includes(wantedFormat)) continue;
+  const phrases = parsed.phrases.map(phrase => ` ${phrase} `);
+  const notPhrases = parsed.notPhrases.map(phrase => ` ${phrase} `);
+  const filtered = Boolean(wantedLang || wantedFormat || yearFilterApplied || phrases.length || notPhrases.length);
+  const accepts = (at: number): boolean => {
+    const book = books[at];
+    if (excluded.has(book.id)) return false;
+    if (wantedLang && !book.languages.includes(wantedLang)) return false;
+    if (wantedFormat && !book.formats.includes(wantedFormat)) return false;
     if (yearFilterApplied) {
-      if (book.year === null) continue;
-      if (request.yearFrom != null && book.year < request.yearFrom) continue;
-      if (request.yearTo != null && book.year > request.yearTo) continue;
+      const year = years[at];
+      if (year === NO_YEAR) return false;
+      if (request.yearFrom != null && year < request.yearFrom) return false;
+      if (request.yearTo != null && year > request.yearTo) return false;
     }
-    if (parsed.phrases.some(phrase => !containsPhrase(book, phrase))) continue;
-    if (parsed.notPhrases.some(phrase => containsPhrase(book, phrase))) continue;
-    matches.push(book);
-  }
+    if (phrases.length === 0 && notPhrases.length === 0) return true;
+    const text = phraseFields(at);
+    return phrases.every(phrase => text.includes(phrase)) && !notPhrases.some(phrase => text.includes(phrase));
+  };
 
   const hasText = parsed.words.length > 0 || Object.keys(FIELD_KEYS).some(k => (request[k as FieldRequestKey] ?? '').trim());
   const sort: SortKey = request.sort && SORT_KEYS.includes(request.sort) ? request.sort : 'relevance';
-  const byNewest = (a: SearchableBook, b: SearchableBook) => b.added - a.added || b.id - a.id;
-  if (sort === 'title') {
-    matches = matches.sort((a, b) => a.title.localeCompare(b.title, 'id', { sensitivity: 'base' }) || a.id - b.id);
-  } else if (sort === 'year') {
-    // Books without a reliable year go last, whichever direction.
-    matches = matches.sort((a, b) => (b.year ?? -1) - (a.year ?? -1) || byNewest(a, b));
-  } else if (sort === 'newest' || !hasText) {
-    matches = matches.sort(byNewest);
+
+  let matches: number[] | Uint32Array;
+  // Set only when `matches` still needs ordering: relevance depends on the query, so nothing is memoised for it.
+  let compare: Compare | null = null;
+  if (sort === 'relevance' && hasText) {
+    const ranked: number[] = [];
+    for (const id of candidates!.keys()) {
+      const at = position.get(id);
+      if (at !== undefined && accepts(at)) ranked.push(at);
+    }
+    matches = ranked;
+    compare = (a, b) => (candidates!.get(books[b].id) ?? 0) - (candidates!.get(books[a].id) ?? 0) || byNewest(a, b);
   } else {
-    matches = matches.sort((a, b) => (candidates.get(b.id) ?? 0) - (candidates.get(a.id) ?? 0) || byNewest(a, b));
+    const order = ordered(sort === 'relevance' ? 'newest' : sort);
+    matches =
+      candidates === null && excluded.size === 0 && !filtered
+        ? order
+        : order.filter(at => (candidates === null || candidates.has(books[at].id)) && accepts(at));
   }
 
-  return { matches, parsed, highlight: [...highlight], yearFilterApplied };
+  // The whole catalog has the same counts in every order.
+  const publication =
+    matches.length === books.length ? (catalogPublication ??= countPublication(matches)) : countPublication(matches);
+
+  return {
+    total: matches.length,
+    slice(start, end) {
+      const range = compare
+        ? sortedRange(matches as number[], start, end, compare)
+        : Array.from(matches.slice(start, end));
+      return range.map(at => books[at]);
+    },
+    publication,
+    parsed,
+    highlight: [...highlight],
+    yearFilterApplied,
+  };
 }
 
 export interface BookPathSuggestions {
   /** The book the slug's trailing "-<id>" points at, when it exists and its title shares a word with the slug. */
-  exact: SearchableBook | null;
+  exact: BookSummary | null;
   /** Words read from the slug, as searched. */
   query: string;
   /** Best title/author/tag matches for those words (any of them, best first), without `exact`. */
-  books: SearchableBook[];
+  books: BookSummary[];
 }
 
 /**
@@ -293,17 +434,15 @@ export function suggestForBookPath(pathname: string, limit = 12): BookPathSugges
   if (/^\d+$/.test(slug)) return null;
 
   const words = [...new Set(normalizeText(slug.replace(/-/g, ' ')).split(' ').filter(word => word.length >= 3 && !/^\d+$/.test(word)))].slice(0, MAX_SEARCH_TERMS);
-  const { ms, byId: map } = ensureIndex();
-
   const idMatch = /-(\d+)$/.exec(slug);
-  const candidate = idMatch ? map.get(Number(idMatch[1])) : undefined;
+  const candidate = idMatch ? catalogBook(Number(idMatch[1])) : undefined;
   const exact = candidate && normalizeText(candidate.title).split(' ').some(word => words.includes(word)) ? candidate : null;
 
-  const books: SearchableBook[] = [];
+  const books: BookSummary[] = [];
   if (words.length > 0) {
-    for (const hit of ms.search(words.join(' '), { combineWith: 'OR' })) {
+    for (const hit of ensureIndex().search(words.join(' '), { combineWith: 'OR' })) {
       if (hit.id === exact?.id) continue;
-      const book = map.get(hit.id);
+      const book = catalogBook(hit.id);
       if (book) books.push(book);
       if (books.length >= limit) break;
     }
@@ -331,14 +470,16 @@ export function searchFacets(): SearchFacets {
   const formats = new Map<string, number>();
   let yearMin: number | null = null;
   let yearMax: number | null = null;
-  for (const book of slimAllBooks()) {
+  const { books, years } = catalog();
+  books.forEach((book, at) => {
     for (const lang of book.languages) languages.set(lang, (languages.get(lang) ?? 0) + 1);
     for (const format of book.formats) formats.set(format, (formats.get(format) ?? 0) + 1);
-    if (book.year !== null) {
-      yearMin = yearMin === null ? book.year : Math.min(yearMin, book.year);
-      yearMax = yearMax === null ? book.year : Math.max(yearMax, book.year);
+    const year = years[at];
+    if (year !== NO_YEAR) {
+      yearMin = yearMin === null ? year : Math.min(yearMin, year);
+      yearMax = yearMax === null ? year : Math.max(yearMax, year);
     }
-  }
+  });
   const byCount = ([, a]: [string, number], [, b]: [string, number]) => b - a;
   facetsCache = {
     languages: [...languages].sort(byCount).map(([value, count]) => ({ value, count })),

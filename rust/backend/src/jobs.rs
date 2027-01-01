@@ -9,6 +9,9 @@
 //!
 //! Tasks run on `spawn_blocking`. A restart does not resume jobs.
 //!
+//! History is written by one thread of its own, in the order the snapshots were taken, so a slow or locked `app.db`
+//! never stalls a runtime worker. [`Queue::flush`] waits for it; the server calls that before it exits.
+//!
 //! One task at a time is the default. An administrator may raise the number of workers (`Queue::set_workers`, stored in
 //! app.db): a task then starts beside the running ones only when it says it is [`Job::parallel_safe`] and so are all
 //! running tasks, and never beside another task of the same kind. Any other task still runs alone. Start order stays
@@ -161,7 +164,8 @@ struct Shared {
     records: Mutex<Vec<Record>>,
     next: AtomicU64,
     database: Option<PathBuf>,
-    persistence: Mutex<()>,
+    /// The history writer thread; `None` without a database. It ends once this is dropped and the backlog is written.
+    history: Option<std::sync::mpsc::Sender<HistoryWrite>>,
     /// How many tasks may run at once (1 = strictly one at a time).
     workers: AtomicUsize,
     running: Mutex<Running>,
@@ -188,6 +192,68 @@ fn open_history(path: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
+enum HistoryWrite {
+    /// The next task ID to hand out after a restart.
+    Reserve(u64),
+    View(TaskView),
+    /// Answered once everything sent before it has been written (or given up on).
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+fn write_history(path: &Path, writes: std::sync::mpsc::Receiver<HistoryWrite>) {
+    for write in writes {
+        match write {
+            HistoryWrite::Reserve(next) => {
+                // Only a hint: start-up takes max(next_id, max(id) + 1), so a missed write cannot reuse an ID.
+                let result = open_history(path).and_then(|db| {
+                    db.execute(
+                        "UPDATE task_history_sequence SET next_id = max(next_id, ?1) WHERE id = 1",
+                        [next as i64],
+                    )
+                });
+                if let Err(error) = result {
+                    tracing::error!(%error, "could not reserve task ID");
+                }
+            }
+            HistoryWrite::View(view) => save_snapshot(path, &view),
+            HistoryWrite::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+/// Store one snapshot. A failed write is retried and never disables later ones: every write is a full-row upsert, so
+/// the next snapshot of this task repairs a miss.
+fn save_snapshot(path: &Path, view: &TaskView) {
+    let mut result = Ok(());
+    for attempt in 0..PERSIST_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        result = if view.hidden {
+            open_history(path).and_then(|db| {
+                db.execute("DELETE FROM task_history WHERE id = ?1", [view.num as i64])
+                    .map(|_| ())
+            })
+        } else {
+            save_view(path, view)
+        };
+        if result.is_ok() {
+            break;
+        }
+    }
+    match result {
+        Err(error) => {
+            tracing::error!(%error, task = view.num, name = %view.name, "could not persist task history");
+        }
+        Ok(()) if view.hidden && view.stat.dead() => {
+            tracing::info!(task = view.num, name = %view.name, "hidden task finished; no history row kept");
+        }
+        Ok(()) => {}
+    }
+}
+
 impl Shared {
     fn with<T>(&self, num: u64, change: impl FnOnce(&mut Record) -> T) -> Option<T> {
         let mut records = self.records.lock().expect("task list lock");
@@ -205,42 +271,14 @@ impl Shared {
             .retain(|record| !(record.hidden && record.stat.dead()));
     }
 
+    /// Queue a snapshot of the task for the history writer; never blocks on SQLite.
     fn persist(&self, num: u64) {
-        let Some(path) = &self.database else { return };
-        // Serialize snapshot creation and writes, so a later cancellation/completion cannot be overwritten
-        // by an older snapshot. The task-list lock is released before any SQLite operations.
-        let _guard = self.persistence.lock().expect("task persistence lock");
-        let Some(view) = self.with(num, |record| record.view.clone()) else {
-            return;
-        };
-        // A failed write is retried and never disables later ones: every write is a full-row upsert, so the next
-        // persist of this task repairs a miss.
-        let mut result = Ok(());
-        for attempt in 0..PERSIST_ATTEMPTS {
-            if attempt > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-            result = if view.hidden {
-                open_history(path).and_then(|db| {
-                    db.execute("DELETE FROM task_history WHERE id = ?1", [view.num as i64])
-                        .map(|_| ())
-                })
-            } else {
-                save_view(path, &view)
-            };
-            if result.is_ok() {
-                break;
-            }
-        }
-        match result {
-            Err(error) => {
-                tracing::error!(%error, task = num, name = %view.name, "could not persist task history");
-            }
-            Ok(()) if view.hidden && view.stat.dead() => {
-                tracing::info!(task = num, name = %view.name, "hidden task finished; no history row kept");
-            }
-            Ok(()) => {}
-        }
+        let Some(history) = &self.history else { return };
+        // Snapshot and send under the task-list lock, so a later cancellation/completion cannot be overwritten
+        // by an older snapshot.
+        self.with(num, |record| {
+            let _ = history.send(HistoryWrite::View(record.view.clone()));
+        });
     }
 
     /// Take a slot for a task of this kind if the rules allow it now.
@@ -274,19 +312,9 @@ impl Shared {
     }
 
     fn allocate(&self) -> u64 {
-        let _guard = self.persistence.lock().expect("task persistence lock");
         let num = self.next.fetch_add(1, Ordering::SeqCst);
-        if let Some(path) = &self.database {
-            // Only a hint: start-up takes max(next_id, max(id) + 1), so a missed write cannot reuse an ID.
-            let result = open_history(path).and_then(|db| {
-                db.execute(
-                    "UPDATE task_history_sequence SET next_id = ?1 WHERE id = 1",
-                    [(num + 1) as i64],
-                )
-            });
-            if let Err(error) = result {
-                tracing::error!(%error, "could not reserve task ID");
-            }
+        if let Some(history) = &self.history {
+            let _ = history.send(HistoryWrite::Reserve(num + 1));
         }
         num
     }
@@ -423,11 +451,19 @@ impl Queue {
             None => (None, Vec::new(), 1),
         };
         let workers = database.as_deref().and_then(read_workers).unwrap_or(1);
+        let history = database.clone().map(|path| {
+            let (sender, writes) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("task-history".to_owned())
+                .spawn(move || write_history(&path, writes))
+                .expect("task history thread");
+            sender
+        });
         let shared = Arc::new(Shared {
             records: Mutex::new(records),
             next: AtomicU64::new(next),
             database,
-            persistence: Mutex::new(()),
+            history,
             workers: AtomicUsize::new(workers),
             running: Mutex::new(Running::default()),
             wake: Notify::new(),
@@ -435,6 +471,17 @@ impl Queue {
         let (sender, receiver) = mpsc::unbounded_channel();
         tokio::spawn(worker(shared.clone(), receiver, sender.downgrade()));
         Self { shared, sender }
+    }
+
+    /// Block until every history write queued so far is done. Not for runtime worker threads.
+    pub fn flush(&self) {
+        let Some(history) = &self.shared.history else {
+            return;
+        };
+        let (done, written) = std::sync::mpsc::sync_channel(1);
+        if history.send(HistoryWrite::Flush(done)).is_ok() {
+            let _ = written.recv();
+        }
     }
 
     /// How many tasks may run at once.
@@ -1089,6 +1136,7 @@ mod tests {
         tracker.finish(Err("disk full".into()));
         let abandoned = queue.track(Some("bob"), "unfinished");
         drop(abandoned);
+        queue.flush();
         drop(queue);
 
         let restarted = Queue::start_persistent(path);
@@ -1132,9 +1180,11 @@ mod tests {
         db.execute_batch("ALTER TABLE task_history_sequence RENAME TO moved")
             .unwrap();
         let tracker = queue.track(Some("alice"), "import");
+        queue.flush();
         db.execute_batch("ALTER TABLE moved RENAME TO task_history_sequence")
             .unwrap();
         tracker.finish(Ok(()));
+        queue.flush();
         let stored: (i64, i64) = db
             .query_row(
                 "SELECT id, status FROM task_history WHERE name = 'import'",
@@ -1169,6 +1219,7 @@ mod tests {
             false,
         );
         assert!(queue.cancel(waiting));
+        queue.flush();
         let restarted = Queue::start_persistent(path);
         let tasks = restarted.tasks();
         assert_eq!(tasks.len(), 2);

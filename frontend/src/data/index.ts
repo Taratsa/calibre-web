@@ -31,7 +31,27 @@ const entityPagesData = (keep = true) => readDataJson<Record<string, EntityPage>
 export function getAllBooks(): BookSummary[] {
   return booksIndex as BookSummary[];
 }
+// Newest added first (`books.json` order); every index below keeps that order.
 const books = booksIndex as BookSummary[];
+
+let booksById: ReadonlyMap<number, BookSummary> | undefined;
+let booksBySlug: ReadonlyMap<string, BookSummary> | undefined;
+
+/** Every book by id. Built once per process and shared by all requests. */
+export function getBooksById(): ReadonlyMap<number, BookSummary> {
+  return (booksById ??= new Map(books.map((book) => [book.id, book])));
+}
+
+/** Every book that has a slug, by slug. Built once per process and shared by all requests. */
+export function getBooksBySlug(): ReadonlyMap<string, BookSummary> {
+  if (!booksBySlug) {
+    const map = new Map<string, BookSummary>();
+    for (const book of books) if (book.slug) map.set(book.slug, book);
+    booksBySlug = map;
+  }
+  return booksBySlug;
+}
+
 const booksByAuthorIndex = new Map<number, BookSummary[]>();
 const booksBySeriesIndex = new Map<number, BookSummary[]>();
 const booksByPublisherIndex = new Map<number, BookSummary[]>();
@@ -68,25 +88,6 @@ export function getEntityPage(category: string, slug: string): EntityPage | null
   return entityPagesData()[`${category}/${slug}`] ?? null;
 }
 
-let entityByName: Map<string, string> | null = null;
-
-/**
- * The path of a name's page, e.g. `/entitas/tokoh/sukarno/`, or null when the name has no page. Looked up by
- * `<category>:<lower-case name>`, the same merge the seed applies, so a book page can link the names it lists.
- */
-export function entityPath(category: string, name: string): string | null {
-  if (!entityByName) {
-    entityByName = new Map();
-    for (const [key, page] of Object.entries(entityPagesData(false))) {
-      entityByName.set(`${key.split('/')[0]}:${page.name.toLowerCase()}`, key);
-    }
-  }
-  const key = entityByName.get(`${category}:${name.trim().toLowerCase()}`);
-  if (!key) return null;
-  const [categoryKey, slug] = key.split('/');
-  return `/entitas/${kindPath(categoryKey)}/${slug}/`;
-}
-
 /** One row of a browse list: enough to render a link and its counts. */
 export interface EntityNameEntry {
   name: string;
@@ -95,17 +96,17 @@ export interface EntityNameEntry {
   slug: string;
 }
 
+let entityByName: Map<string, string> | null = null;
 let entityNamesByCategory: Map<string, EntityNameEntry[]> | null = null;
 
-/**
- * Every name with a page in `category`, most mentioned first. Built once from `entity-pages.json`, which already holds
- * every name (the ten-per-category cut applies to the homepage index only).
- */
-export function getEntityNames(category: string): EntityNameEntry[] {
-  if (!entityNamesByCategory) {
+/** Both lookups over `entity-pages.json`, from one parse that is not kept. */
+function entityLookups() {
+  if (!entityByName || !entityNamesByCategory) {
+    entityByName = new Map();
     entityNamesByCategory = new Map();
     for (const [key, page] of Object.entries(entityPagesData(false))) {
       const [categoryKey, slug] = key.split('/');
+      entityByName.set(`${categoryKey}:${page.name.toLowerCase()}`, key);
       const list = entityNamesByCategory.get(categoryKey) ?? [];
       list.push({ name: page.name, mentions: page.mentions, books: page.books.length, slug });
       entityNamesByCategory.set(categoryKey, list);
@@ -114,7 +115,26 @@ export function getEntityNames(category: string): EntityNameEntry[] {
       list.sort((a, b) => b.mentions - a.mentions || a.name.localeCompare(b.name, 'id'));
     }
   }
-  return entityNamesByCategory.get(category) ?? [];
+  return { byName: entityByName, byCategory: entityNamesByCategory };
+}
+
+/**
+ * The path of a name's page, e.g. `/entitas/tokoh/sukarno/`, or null when the name has no page. Looked up by
+ * `<category>:<lower-case name>`, the same merge the seed applies, so a book page can link the names it lists.
+ */
+export function entityPath(category: string, name: string): string | null {
+  const key = entityLookups().byName.get(`${category}:${name.trim().toLowerCase()}`);
+  if (!key) return null;
+  const [categoryKey, slug] = key.split('/');
+  return `/entitas/${kindPath(categoryKey)}/${slug}/`;
+}
+
+/**
+ * Every name with a page in `category`, most mentioned first. Built once from `entity-pages.json`, which already holds
+ * every name (the ten-per-category cut applies to the homepage index only).
+ */
+export function getEntityNames(category: string): EntityNameEntry[] {
+  return entityLookups().byCategory.get(category) ?? [];
 }
 
 export function getAllPublishers(): Publisher[] {
@@ -139,11 +159,27 @@ export function getShelves(): ShelfSummary[] {
   return shelvesIndex as ShelfSummary[];
 }
 
+let shelvesByBook: Map<number, ShelfSummary[]> | undefined;
+
+/** The public shelves holding a book, in shelf order. */
+export function getShelvesForBook(bookId: number): ShelfSummary[] {
+  if (!shelvesByBook) {
+    shelvesByBook = new Map();
+    for (const shelf of getShelves()) {
+      for (const id of new Set(shelf.book_ids)) {
+        const list = shelvesByBook.get(id);
+        if (list) list.push(shelf);
+        else shelvesByBook.set(id, [shelf]);
+      }
+    }
+  }
+  return shelvesByBook.get(bookId) ?? [];
+}
+
 interface PopularEntry { book_id: number; total_downloads: number }
 
 export function getPopularBooks(): BookSummary[] {
-  const allBooks = getAllBooks();
-  const bookMap = new Map<number, BookSummary>(allBooks.map(b => [b.id, b]));
+  const bookMap = getBooksById();
   const popular = popularIndex as PopularEntry[];
   return popular
     .map(p => bookMap.get(p.book_id))
@@ -189,6 +225,13 @@ export function booksByCategoryId(categoryId: number): BookSummary[] {
 }
 export function getCategoryById(id: number): Category | undefined {
   return getAllCategories().find(c => c.id === id);
+}
+let categoryIdsByName: Map<string, number> | undefined;
+
+/** The id of the category with this name, or undefined. */
+export function getCategoryId(name: string): number | undefined {
+  categoryIdsByName ??= new Map(getAllCategories().map((category) => [category.name, category.id]));
+  return categoryIdsByName.get(name);
 }
 export function booksByLanguage(langCode: string): BookSummary[] {
   return booksByLanguageIndex.get(langCode) || [];

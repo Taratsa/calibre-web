@@ -1,13 +1,7 @@
 ---
-import { getAllBooks } from '~/data';
-import { readDataJson } from '~/data/load';
+import { ocrCoverage } from '~/utils/ocr-coverage';
 
-const ready = readDataJson<Record<'pdf' | 'epub', Record<string, string>>>('ocr-ready');
-const coverage = (['pdf', 'epub'] as const).map(format => {
-  const books = getAllBooks().filter(book => book.formats.some(value => value.toLowerCase() === format));
-  const cached = books.filter(book => Boolean(ready[format]?.[book.id])).length;
-  return { format, total: books.length, cached, missing: books.length - cached };
-});
+const coverage = ocrCoverage();
 /** Decimal units (1 MB = 1 000 000 bytes), matching the backend's mb_per_second and mb_per_100_pages. */
 const formatDecimalBytes = (bytes: number): string => {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];

@@ -13,9 +13,7 @@ const categoryId = id && /^[1-9]\d*$/.test(id) ? Number(id) : NaN;
 const category = Number.isSafeInteger(categoryId) ? getCategoryById(categoryId) : undefined;
 if (!category) return new Response(null, { status: 404 });
 
-const all = booksByCategory(category.name).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByCategory(category.name);
 
 const base = `/category/${category.id}/`;
 const counts = decadeCounts(all);

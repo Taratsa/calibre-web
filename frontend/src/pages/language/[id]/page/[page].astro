@@ -8,14 +8,13 @@ const { id, page } = Astro.params;
 const language = getAllLanguages().find(l => l.lang_code === id);
 if (!language) return new Response(null, { status: 404 });
 const pageNum = page && /^[1-9]\d*$/.test(page) ? Number(page) : NaN;
+if (!Number.isSafeInteger(pageNum) || pageNum < 2) return new Response(null, { status: 404 });
 
-const all = booksByLanguage(language.lang_code).sort((a, b) =>
-  (b.timestamp || '').localeCompare(a.timestamp || '')
-);
+const all = booksByLanguage(language.lang_code);
 
 const { items, page: p, totalPages, total } = paginate(all, pageNum);
 
-if (!Number.isSafeInteger(pageNum) || pageNum < 2 || pageNum > totalPages) {
+if (pageNum > totalPages) {
   return new Response(null, { status: 404 });
 }
 ---

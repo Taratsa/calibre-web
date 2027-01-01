@@ -9,6 +9,7 @@ Disallow: /ajax/
 Disallow: /send/
 Disallow: /login
 Disallow: /me
+Disallow: /galeri/?*q=
 Content-Signal: ai-train=no, search=yes, ai-input=yes, use=reference
 
 Sitemap: ${site}/sitemap.xml

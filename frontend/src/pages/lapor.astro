@@ -1,12 +1,15 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import ReportForm from '~/components/ReportForm.astro';
-import { getAllBooks } from '~/data';
+import { getBooksById } from '~/data';
 import { bookPath } from '~/utils/book-url';
 import { emptyReport, submitReport } from '~/utils/report';
 
 const request = Astro.request;
-const byId = (value: string) => getAllBooks().find((book) => String(book.id) === value);
+const byId = (value: string) => {
+  const book = getBooksById().get(Number(value));
+  return book && String(book.id) === value ? book : undefined;
+};
 
 let values = emptyReport(Astro.url.searchParams.get('buku') ?? '');
 let error = '';

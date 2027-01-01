@@ -239,7 +239,9 @@ static MODEL: LazyLock<Mutex<Option<Loaded>>> = LazyLock::new(|| Mutex::new(None
 /// Lock the session slot. A panic inside inference poisons the mutex but leaves the session intact, so the next
 /// request takes the guard back instead of failing for the rest of the process's life.
 fn model_slot() -> std::sync::MutexGuard<'static, Option<Loaded>> {
-    MODEL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    MODEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// True once the model session exists, i.e. the next `spans` call does not have to load anything.

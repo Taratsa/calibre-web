@@ -2,14 +2,13 @@
 import BaseLayout from '~/layouts/BaseLayout.astro';
 import BookGrid from '~/components/BookGrid.astro';
 import Pagination from '~/components/Pagination.astro';
-import { getShelves, getAllBooks, paginate } from '~/data';
+import { getShelves, getBooksById, paginate } from '~/data';
 import type { BookSummary } from '~/data/types';
 
 const { id } = Astro.params;
 const shelf = getShelves().find(s => String(s.id) === id);
 if (!shelf) return new Response(null, { status: 404 });
-const allBooks = getAllBooks();
-const bookMap = new Map<number, BookSummary>(allBooks.map(b => [b.id, b]));
+const bookMap = getBooksById();
 const ordered: BookSummary[] = [];
 for (const id of shelf.book_ids) {
   const b = bookMap.get(id);

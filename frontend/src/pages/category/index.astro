@@ -1,23 +1,11 @@
 ---
 import BaseLayout from '~/layouts/BaseLayout.astro';
+import { letterGroups } from '~/utils/letter-groups';
 import { getAllCategories } from '~/data';
 
 const categories = getAllCategories();
 
-function firstLetter(name: string): string {
-  const c = name.trim().charAt(0).toUpperCase();
-  return /[A-Z]/.test(c) ? c : '#';
-}
-
-const letters = Array.from(new Set(categories.map(p => firstLetter(p.name)))).sort((a, b) => {
-  if (a === '#') return -1;
-  if (b === '#') return 1;
-  return a.localeCompare(b);
-});
-
-function categoriesFor(letter: string) {
-  return categories.filter(p => firstLetter(p.name) === letter);
-}
+const groups = letterGroups(categories, (p) => p.name);
 ---
 
 <BaseLayout title="Kategori" description="Daftar kategori buku di Pustaka Taratsa.">
@@ -28,16 +16,16 @@ function categoriesFor(letter: string) {
   ) : (
     <>
       <nav class="letter-nav" aria-label="Filter huruf">
-        {letters.map(l => (
+        {groups.map(([l]) => (
           <a href={`#letter-${l}`}>{l}</a>
         ))}
       </nav>
       <ul class="alpha-list">
-        {letters.map(l => (
+        {groups.map(([l, members]) => (
           <li class="alpha-group" id={`letter-${l}`}>
             <h2 class="alpha-letter">{l}</h2>
             <ul>
-              {categoriesFor(l).map(c => (
+              {members.map(c => (
                 <li><a href={`/category/${c.id}/`}>{c.name}</a></li>
               ))}
             </ul>

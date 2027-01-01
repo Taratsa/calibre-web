@@ -2,7 +2,8 @@ import { defineMiddleware } from 'astro:middleware';
 import { createHash } from 'node:crypto';
 import { renderLimit } from './utils/render-limit';
 
-const renderOcr = renderLimit(6);
+// A crawler or a restored tab set arrives as a burst, so OCR reader requests wait briefly for a slot before the 503.
+const renderOcr = renderLimit(6, { queue: 32, waitMs: 2000 });
 const renderSearch = renderLimit(8);
 
 const HTML_CACHE_CONTROL = 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400, stale-if-error=604800';
