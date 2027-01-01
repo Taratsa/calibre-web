@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 export interface MemorialList {
@@ -13,10 +13,50 @@ export interface MemorialList {
 
 export const memorialRoot = resolve('src/data/memorial');
 
-export async function loadMemorial<T>(file: string): Promise<T> {
-  const bytes = await Bun.zstdDecompress(await readFile(file));
-  return JSON.parse(bytes.toString('utf8'));
+/** Keeps parsed files shared between requests, evicting the least recently used beyond `budget` bytes of JSON. */
+export function jsonCache(budget: number) {
+  const entries = new Map<string, { version: string; bytes: number; value: Promise<unknown> }>();
+  let total = 0;
+  const drop = (file: string) => {
+    total -= entries.get(file)?.bytes ?? 0;
+    entries.delete(file);
+  };
+  return async <T>(file: string): Promise<T> => {
+    const { mtimeMs, size } = await stat(file);
+    const version = `${mtimeMs}:${size}`;
+    let entry = entries.get(file);
+    if (entry?.version === version) {
+      // Reinsert: a Map iterates oldest first, which makes it the eviction order.
+      entries.delete(file);
+      entries.set(file, entry);
+      return entry.value as Promise<T>;
+    }
+    drop(file);
+    const created = { version, bytes: 0, value: Promise.resolve() as Promise<unknown> };
+    entries.set(file, created);
+    created.value = (async () => {
+      const raw = await Bun.zstdDecompress(await readFile(file));
+      const value = JSON.parse(raw.toString('utf8'));
+      if (entries.get(file) === created) {
+        created.bytes = raw.length;
+        total += raw.length;
+        for (const [key, other] of entries) {
+          if (total <= budget) break;
+          if (key !== file && other.bytes) drop(key);
+        }
+      }
+      return value;
+    })();
+    created.value.catch(() => {
+      if (entries.get(file) === created) drop(file);
+    });
+    return created.value as Promise<T>;
+  };
 }
+
+// A parsed archive takes several times its JSON size in memory. The largest single file is about 25 MB.
+/** Callers share the returned object and MUST NOT modify it. */
+export const loadMemorial = jsonCache(48 * 1024 * 1024);
 
 /** Every mailing list in the snapshot; empty when the snapshot is missing. */
 export async function memorialLists(): Promise<MemorialList[]> {

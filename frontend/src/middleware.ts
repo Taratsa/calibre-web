@@ -5,6 +5,8 @@ import { renderLimit } from './utils/render-limit';
 // A crawler or a restored tab set arrives as a burst, so OCR reader requests wait briefly for a slot before the 503.
 const renderOcr = renderLimit(6, { queue: 32, waitMs: 2000 });
 const renderSearch = renderLimit(8);
+// Archive pages filter up to 160,000 message headers, and crawlers walk all of them.
+const renderMemorial = renderLimit(4, { queue: 32, waitMs: 2000 });
 
 const HTML_CACHE_CONTROL = 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400, stale-if-error=604800';
 // The gallery follows the scan and can be switched off, so unlike the catalogue it gets no stale window: a copy older
@@ -43,7 +45,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 export const onRequest = defineMiddleware(async (context, next) => {
   const path = context.url.pathname;
   const render = /^\/read\/[^/]+\/ocr\/[^/]+\/?$/.test(path) ? renderOcr
-    : /^\/search(?:\/text)?\/?$/.test(path) ? renderSearch : null;
+    : /^\/search(?:\/text)?\/?$/.test(path) ? renderSearch
+    : path.startsWith('/memorial/') ? renderMemorial : null;
   const response = await (render ? render(context.request.signal, next) : next());
   const csp = response.headers.get('x-reader-csp');
   if (csp) response.headers.delete('x-reader-csp');
