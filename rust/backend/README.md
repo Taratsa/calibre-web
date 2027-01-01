@@ -562,3 +562,9 @@ most two cover and four gallery conversions run at once, and a cover over 40 MP 
 (admin cover upload, embedded EPUB cover) are refused. PDF covers stay within 2000 px even when `pdfinfo` cannot read
 the page size. `/api/gallery/<id>/image` takes `?size=sm` (480 px) or `md` (960 px); a cached variant is served without
 reading the stored photo. Cover responses vary on `Accept` (WebP or JPEG).
+
+When scheduled cover generation is enabled, uploads and cover replacements also enqueue all three WebP sizes on a
+low-priority worker. The queue holds 512 pending books; overflow falls back to on-demand or scheduled generation.
+`taratsa_backend warm-thumbnails` fills missing WebP sizes newest ID first, leaving existing files and book folders
+untouched. Run as the service user, once at a time, outside the scheduled refresh. It reports progress every 500 books.
+`/metrics` exposes `taratsa_thumbnail_*` cache, queue and conversion metrics by size and format.

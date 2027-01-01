@@ -21,6 +21,21 @@ async fn main() {
     // recovery codes. It needs shell access to the host, which is the authority that already holds the database.
     let mut args = std::env::args().skip(1);
     let subcommand = args.next();
+    if subcommand.as_deref() == Some("warm-thumbnails") {
+        let app = PathBuf::from(
+            std::env::var_os("APP_DB_PATH").unwrap_or_else(|| "/config/app.db".into()),
+        );
+        let cache = PathBuf::from(
+            std::env::var_os("CACHE_DIRECTORY").unwrap_or_else(|| "/config/cache".into()),
+        );
+        if let Err(error) = tokio::task::block_in_place(|| {
+            taratsa_backend::thumbnail_job::warm_missing(&app, &cache)
+        }) {
+            eprintln!("warm-thumbnails: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if subcommand.as_deref() == Some("gateway") {
         if let Err(error) = taratsa_backend::gateway::run().await {
             eprintln!("gateway failed: {error:#}");

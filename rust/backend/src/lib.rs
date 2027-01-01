@@ -181,6 +181,7 @@ pub struct AppState {
     cached: Mutex<Option<(Instant, Arc<Settings>)>>,
     /// The background job queue (`jobs`), started on first use so a state built outside a Tokio runtime still works.
     queue: std::sync::OnceLock<jobs::Queue>,
+    pub(crate) thumbnail_worker: std::sync::OnceLock<thumbnail_job::Worker>,
 }
 
 impl AppState {
@@ -228,6 +229,7 @@ impl AppState {
             limits: crate::ratelimit::RateLimiter::new(),
             cached: Mutex::new(None),
             queue: std::sync::OnceLock::new(),
+            thumbnail_worker: std::sync::OnceLock::new(),
         }
     }
 

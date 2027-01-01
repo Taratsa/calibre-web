@@ -8,7 +8,7 @@
 //! Differences from Flask, on purpose (AGENTS.md): the content check is a table of magic bytes instead of libmagic
 //! (`validate_mime_type`), a format without a metadata reader keeps the file name as its title (Flask does the same for
 //! formats whose optional readers are missing), and nothing is queued on the worker (`TaskUpload` only listed the
-//! upload on `/tasks`; the thumbnail is made on first request or by the nightly task). Adding a FORMAT to an existing
+//! upload on `/tasks`; thumbnails warm on a separate worker). Adding a FORMAT to an existing
 //! book (`btn-upload-format`) stays on Flask's `/upload`.
 
 use crate::book_create::create_book;
@@ -300,6 +300,7 @@ async fn add_book(
     );
     let settings = settings.clone();
     let user = access.id;
+    let warmer = state.clone();
     let ip = twofa::client_ip(headers);
     let task = tokio::task::spawn_blocking(move || {
         let result = (|| {
@@ -333,6 +334,9 @@ async fn add_book(
         })();
         let _ = std::fs::remove_file(&temporary);
         let created = result?;
+        if created.has_cover {
+            crate::thumbnail_job::enqueue(&warmer, &settings, created.book_id);
+        }
         authdb::audit_resource(
             &app_db,
             user,

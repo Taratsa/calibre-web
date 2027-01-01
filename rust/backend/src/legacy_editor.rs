@@ -611,6 +611,7 @@ async fn update(
     );
     let metadata_db = settings.metadata_db();
     let cache = state.cache_directory.clone();
+    let warmer = state.clone();
     let saved = tokio::task::spawn_blocking(move || -> Result<(), bookedit::SaveError> {
         let mut conn = authors::open_library(
             &settings.metadata_db(),
@@ -625,6 +626,7 @@ async fn update(
         if let Some(bytes) = cover {
             replace_cover(&conn, settings.book_path(), &app_db, &cache, id, &bytes)
                 .map_err(bookedit::SaveError::Files)?;
+            crate::thumbnail_job::enqueue(&warmer, &settings, id);
         }
         mark_duplicates_pending(&app_db);
         Ok(())

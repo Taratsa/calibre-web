@@ -162,6 +162,7 @@ async fn upload(
         .flatten()
         .unwrap_or_else(|| "en".to_owned());
     let received = started.elapsed();
+    let warmer = state.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let created = create_book(
             &settings_copy,
@@ -173,6 +174,11 @@ async fn upload(
             &assets_dir,
         );
         let _ = std::fs::remove_file(&temporary);
+        if let Ok(book) = &created
+            && book.has_cover
+        {
+            crate::thumbnail_job::enqueue(&warmer, &settings_copy, book.book_id);
+        }
         created
     })
     .await;

@@ -337,17 +337,28 @@ async fn handle_as(
             .cache_directory
             .join("thumbnails")
             .join(format!("{stem}.{extension}"));
-        if !image_path.is_file() {
+        let resolution = i64::from(resolution);
+        let hit = image_path.is_file();
+        crate::metrics::thumbnail_cache(resolution, accept_webp, hit);
+        if !hit {
             let format = if accept_webp { "webp" } else { "jpeg" };
+            let queued = std::time::Instant::now();
             let made = convert_once(&cover_jpg, &image_path, move |source, target| {
-                crate::thumbnail_job::write_thumbnail(source, target, i64::from(resolution), format)
+                crate::metrics::thumbnail_queue_wait(
+                    resolution,
+                    accept_webp,
+                    queued.elapsed().as_secs_f64(),
+                );
+                crate::metrics::thumbnail_conversion(resolution, accept_webp, || {
+                    crate::thumbnail_job::write_thumbnail(source, target, resolution, format)
+                })
             })
             .await;
             if !made {
                 tracing::warn!("thumbnail generation failed for {}", cover_jpg.display());
             }
         }
-        if image_path.is_file() {
+        if hit || image_path.is_file() {
             return send_image(
                 &image_path,
                 &format!("{stem}.{extension}"),

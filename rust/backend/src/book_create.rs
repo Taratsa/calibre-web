@@ -41,6 +41,7 @@ pub(crate) fn author_names(author: &str, unknown: &str) -> Vec<String> {
 
 pub(crate) struct Created {
     pub(crate) book_id: i64,
+    pub(crate) has_cover: bool,
     pub(crate) title: String,
     pub(crate) author: String,
     pub(crate) description: String,
@@ -349,6 +350,7 @@ pub(crate) fn create_book(
     crate::fulltext_index::description_changed(&settings.metadata_db(), book_id);
     Ok(Created {
         book_id,
+        has_cover: real_cover,
         title,
         author,
         description,

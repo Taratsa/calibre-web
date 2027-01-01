@@ -16,9 +16,104 @@ use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 use uuid::Uuid;
 
 const RESOLUTIONS: [i64; 3] = [1, 2, 4];
+
+// One background decode at a time across the scheduled job and post-upload worker.
+static BACKGROUND: Mutex<()> = Mutex::new(());
+
+pub(crate) struct Worker {
+    sender: mpsc::SyncSender<GenerateCoverThumbnails>,
+    pending: Arc<Mutex<HashSet<i64>>>,
+}
+
+impl Worker {
+    fn start() -> Self {
+        let (sender, receiver) = mpsc::sync_channel::<GenerateCoverThumbnails>(512);
+        let pending = Arc::new(Mutex::new(HashSet::new()));
+        let ids = pending.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let result = std::thread::Builder::new()
+            .name("cover-warmer".into())
+            .spawn(move || {
+                let _runtime = runtime.enter();
+                #[cfg(target_os = "linux")]
+                // SAFETY: changes only this dedicated thread's nice value.
+                unsafe {
+                    libc::nice(10);
+                }
+                for job in receiver {
+                    // A replacement while decoding needs a second pass, not a discarded notification.
+                    ids.lock().unwrap().remove(&job.book_id);
+                    if let Err(error) = job.warm_one() {
+                        tracing::warn!(book = job.book_id, %error, "cannot warm cover");
+                    }
+                }
+            });
+        if let Err(error) = result {
+            tracing::warn!(%error, "cannot start cover warmer");
+        }
+        Self { sender, pending }
+    }
+}
+
+pub(crate) fn enqueue(state: &crate::AppState, settings: &Settings, id: i64) {
+    if settings.use_google_drive || !settings.schedule_generate_book_covers {
+        return;
+    }
+    let worker = state.thumbnail_worker.get_or_init(Worker::start);
+    let mut pending = worker.pending.lock().unwrap();
+    if pending.insert(id) {
+        let job = GenerateCoverThumbnails::from_settings(
+            state.app_db.clone(),
+            settings,
+            state.cache_directory.clone(),
+            id,
+        );
+        if worker.sender.try_send(job).is_err() {
+            pending.remove(&id);
+            tracing::warn!(
+                book = id,
+                "cover warmer unavailable; deferring to scheduled pass"
+            );
+        }
+    }
+}
+
+/// Cache-only backfill: no thumbnail rows, source files or existing cached images are modified.
+pub fn warm_missing(app_db: &Path, cache: &Path) -> Result<(), String> {
+    let settings = crate::settings::load(app_db).map_err(|e| e.to_string())?;
+    if settings.use_google_drive || settings.book_path().as_os_str().is_empty() {
+        return Err("requires a local library".into());
+    }
+    let books = load_books(&settings.metadata_db(), -1)?;
+    let mut generated = 0;
+    let mut failed = 0;
+    for (index, book) in books.iter().enumerate() {
+        let source = settings.book_path().join(&book.path).join("cover.jpg");
+        match generate(&source, cache, book.id, &[], false) {
+            Ok(count) => generated += count,
+            Err(error) => {
+                failed += 1;
+                tracing::warn!(book = book.id, %error, "thumbnail backfill failed");
+            }
+        }
+        if (index + 1) % 500 == 0 || index + 1 == books.len() {
+            eprintln!(
+                "{}/{} books, {generated} thumbnails, {failed} failures",
+                index + 1,
+                books.len()
+            );
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} books failed"));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 struct Book {
@@ -44,6 +139,14 @@ pub struct GenerateCoverThumbnails {
 }
 
 impl GenerateCoverThumbnails {
+    fn warm_one(&self) -> Result<(), String> {
+        if let Some(book) = load_books(&self.metadata_db, self.book_id)?.first() {
+            let source = self.book_path.join(&book.path).join("cover.jpg");
+            generate(&source, &self.cache_directory, book.id, &[], false)?;
+        }
+        Ok(())
+    }
+
     pub fn from_settings(
         app_db: PathBuf,
         settings: &Settings,
@@ -119,7 +222,7 @@ fn load_books(metadata_db: &Path, book_id: i64) -> Result<Vec<Book>, String> {
         )
     } else {
         (
-            "SELECT id, path, last_modified FROM books WHERE has_cover = 1 ORDER BY id",
+            "SELECT id, path, last_modified FROM books WHERE has_cover = 1 ORDER BY id DESC",
             Vec::new(),
         )
     };
@@ -194,32 +297,100 @@ fn process_book(
             generated += 1;
         }
     }
-    for row in rows {
-        if !RESOLUTIONS.contains(&row.resolution) {
-            continue;
+    let stale: Vec<_> = rows
+        .iter()
+        .filter(|row| book.last_modified > row.generated_at)
+        .map(|row| row.resolution)
+        .collect();
+    generated += generate(&source, cache_directory, book.id, &stale, true)?;
+    if generated > 0 {
+        for row in rows {
+            if RESOLUTIONS.contains(&row.resolution) {
+                app.execute(
+                    "UPDATE thumbnail SET generated_at = ?1 WHERE uuid = ?2",
+                    params![now_string(), row.uuid],
+                )
+                .map_err(|error| error.to_string())?;
+            }
         }
-        let jpeg = public_thumbnail(cache_directory, book.id, row.resolution, "jpg");
-        let webp = public_thumbnail(cache_directory, book.id, row.resolution, "webp");
-        let stale = book.last_modified > row.generated_at || !webp.is_file();
-        if stale {
-            // WebP is what every client gets for `Accept: */*`; the JPEG fallback is generated on demand by
-            // `cover.rs` for clients that do not accept WebP. A stale fallback is removed, never pre-written.
-            let _ = fs::remove_file(&jpeg);
-            write_thumbnail(&source, &webp, row.resolution, "webp")?;
-            app.execute(
-                "UPDATE thumbnail SET generated_at = ?1 WHERE uuid = ?2",
-                params![now_string(), row.uuid],
-            )
-            .map_err(|error| error.to_string())?;
-            generated += 1;
-        }
-    }
-    let original_webp = book_path.join(&book.path).join("cover.webp");
-    if !original_webp.is_file() {
-        convert_webp(&source, &original_webp)?;
-        generated += 1;
     }
     Ok(generated)
+}
+
+/// Acquire target locks before the decoder permit, just like HTTP misses. Never wait for a
+/// second target while holding a permit needed by its owner. All batches use resolution order.
+fn generate(
+    source: &Path,
+    cache: &Path,
+    id: i64,
+    stale: &[i64],
+    original: bool,
+) -> Result<usize, String> {
+    let original_path = source.with_extension("webp");
+    let targets = RESOLUTIONS.map(|r| (r, public_thumbnail(cache, id, r, "webp")));
+    if stale.is_empty()
+        && (!original || original_path.is_file())
+        && targets.iter().all(|(_, path)| path.is_file())
+    {
+        return Ok(0);
+    }
+    let _background = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+    let runtime = tokio::runtime::Handle::current();
+    let start = Instant::now();
+    let mut needed = Vec::new();
+    for (r, target) in targets {
+        let guard = runtime.block_on(crate::rasters::single_flight(&target));
+        if stale.contains(&r) || !target.is_file() {
+            needed.push((r, target, guard));
+        }
+    }
+    let full_guard = if original && !original_path.is_file() {
+        Some(runtime.block_on(crate::rasters::single_flight(&original_path)))
+    } else {
+        None
+    };
+    let full = full_guard.is_some() && !original_path.is_file();
+    if needed.is_empty() && !full {
+        return Ok(0);
+    }
+    fs::create_dir_all(cache.join("thumbnails")).map_err(|e| e.to_string())?;
+    let _permit = runtime.block_on(crate::rasters::cover_permit(source));
+    let waited = start.elapsed().as_secs_f64();
+    let mut rgb = None;
+    let count = needed.len() + usize::from(full);
+    use std::os::unix::fs::MetadataExt;
+    let identity = || fs::metadata(source).map(|m| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec()));
+    let before = identity().map_err(|e| e.to_string())?;
+    for (r, target, _guard) in needed {
+        if stale.contains(&r) {
+            let _ = fs::remove_file(target.with_extension("jpg"));
+        }
+        crate::metrics::thumbnail_queue_wait(r, true, waited);
+        crate::metrics::thumbnail_conversion(r, true, || {
+            if rgb.is_none() {
+                rgb = Some(crate::rasters::open(source).map_err(|e| e.to_string())?);
+            }
+            resize_and_publish(rgb.as_ref().unwrap(), &target, r, false)?;
+            // The editor atomically replaces cover.jpg and invalidates the old files. Never
+            // leave an old decode behind if that happened while this batch was rendering.
+            if identity().ok() != Some(before) {
+                let _ = fs::remove_file(&target);
+                return Err("cover changed during thumbnail generation".into());
+            }
+            Ok(())
+        })?;
+    }
+    if full {
+        match rgb {
+            Some(image) => publish(&image, &original_path, false)?,
+            None => convert_webp(source, &original_path)?,
+        }
+        if identity().ok() != Some(before) {
+            let _ = fs::remove_file(&original_path);
+            return Err("cover changed during WebP generation".into());
+        }
+    }
+    Ok(count)
 }
 
 /// The public thumbnail name `/cover_thumb/<id>/<size>` serves: `cover_<book>_r<resolution>.<ext>`.
@@ -256,26 +427,37 @@ pub(crate) fn write_thumbnail(
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let height = 255 * resolution;
-    let (width, source_height) = identify_size(source)?;
     let jpeg = format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg");
-    if source_height <= height && jpeg {
+    if jpeg && identify_size(source)?.1 <= height {
         return atomically(target, |temporary| {
             fs::copy(source, temporary)?;
             Ok(())
         });
     }
-    let mut rgb = crate::rasters::open(source).map_err(|error| error.to_string())?;
+    let rgb = crate::rasters::open(source).map_err(|error| error.to_string())?;
+    resize_and_publish(&rgb, target, resolution, jpeg)
+}
+
+fn resize_and_publish(
+    rgb: &image::RgbImage,
+    target: &Path,
+    resolution: i64,
+    jpeg: bool,
+) -> Result<(), String> {
+    let height = 255 * resolution;
+    let source_height = i64::from(rgb.height());
     if source_height > height {
-        let width = (width * height / source_height).max(1);
+        let width = (i64::from(rgb.width()) * height / source_height).max(1);
         let even = (width + width % 2) as u32;
-        rgb = image::imageops::resize(
-            &rgb,
+        let resized = image::imageops::resize(
+            rgb,
             even,
             height as u32,
             image::imageops::FilterType::Lanczos3,
         );
+        return publish(&resized, target, jpeg);
     }
-    publish(&rgb, target, jpeg)
+    publish(rgb, target, jpeg)
 }
 
 const WEBP_QUALITY: f32 = 80.0;
@@ -318,6 +500,72 @@ fn identify_size(path: &Path) -> Result<(i64, i64), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn committed_covers_warm_and_replacements_use_the_new_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            calibre_dir: dir.path().to_owned(),
+            schedule_generate_book_covers: true,
+            ..Settings::default()
+        };
+        Connection::open(settings.metadata_db()).unwrap().execute_batch(
+            "CREATE TABLE books(id INTEGER PRIMARY KEY, path TEXT, last_modified TEXT, has_cover INTEGER);
+             INSERT INTO books VALUES(7, 'book', '', 1);"
+        ).unwrap();
+        let folder = dir.path().join("book");
+        fs::create_dir(&folder).unwrap();
+        let mut state = crate::AppState::new(dir.path().join("app.db"), 1);
+        state.cache_directory = dir.path().join("cache");
+        for height in [60, 120] {
+            crate::rasters::jpeg(&image::RgbImage::new(40, height), &folder.join("cover.jpg"))
+                .unwrap();
+            let paths = RESOLUTIONS.map(|r| public_thumbnail(&state.cache_directory, 7, r, "webp"));
+            if height == 120 {
+                for path in &paths {
+                    fs::remove_file(path).unwrap();
+                }
+            }
+            enqueue(&state, &settings, 7);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !paths[2].exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            for path in paths {
+                assert_eq!(image::image_dimensions(path).unwrap(), (40, height));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn backfill_preserves_existing_sizes_and_does_not_write_into_the_book_folder() {
+        tokio::task::spawn_blocking(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("cover.jpg");
+            let cache = dir.path().join("cache");
+            fs::create_dir_all(cache.join("thumbnails")).unwrap();
+            let medium = public_thumbnail(&cache, 7, 2, "webp");
+            fs::write(&medium, b"existing").unwrap();
+            crate::rasters::jpeg(&image::RgbImage::new(200, 300), &source).unwrap();
+            assert_eq!(generate(&source, &cache, 7, &[], false).unwrap(), 2);
+            assert_eq!(fs::read(medium).unwrap(), b"existing");
+            assert_eq!(
+                image::image_dimensions(public_thumbnail(&cache, 7, 1, "webp")).unwrap(),
+                (170, 255)
+            );
+            assert_eq!(
+                image::image_dimensions(public_thumbnail(&cache, 7, 4, "webp")).unwrap(),
+                (200, 300)
+            );
+            assert!(!source.with_extension("webp").exists());
+            assert_eq!(generate(&source, &cache, 7, &[], false).unwrap(), 0);
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn cache_paths_use_the_first_two_filename_bytes() {

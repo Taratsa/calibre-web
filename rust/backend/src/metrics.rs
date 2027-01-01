@@ -39,6 +39,7 @@ const REQUEST_LATENCY_BUCKETS: &[f64] = &[
 ];
 const DB_QUERY_BUCKETS: &[f64] = &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5];
 const COVER_CONVERSION_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5];
+const THUMBNAIL_LABELS: &[&str] = &["resolution", "format"];
 const RESPONSE_SIZE_BUCKETS: &[f64] = &[
     100.0,
     1000.0,
@@ -58,6 +59,7 @@ const SLOW_DB_QUERY_SECONDS: f64 = 0.1;
 enum Kind {
     Counter,
     Histogram,
+    Gauge,
 }
 
 struct Series {
@@ -145,7 +147,7 @@ impl Family {
     }
 }
 
-/// The module-level metric objects of `cps/web.py`, in their definition order.
+/// The metric objects of `cps/web.py` in definition order, followed by Rust thumbnail metrics.
 struct Registry {
     request_count: Family,
     request_latency: Family,
@@ -156,6 +158,13 @@ struct Registry {
     cover_conversion_time: Family,
     response_size: Family,
     slow_db_query_count: Family,
+    thumbnail_hits: Family,
+    thumbnail_misses: Family,
+    thumbnail_conversions: Family,
+    thumbnail_errors: Family,
+    thumbnail_conversion_time: Family,
+    thumbnail_queue_wait: Family,
+    thumbnail_inflight: Family,
 }
 
 impl Registry {
@@ -224,10 +233,59 @@ impl Registry {
                 &["query_type", "threshold_ms"],
                 &[],
             ),
+            thumbnail_hits: Family::new(
+                "taratsa_thumbnail_cache_hits",
+                "Thumbnail requests served from the initial cache lookup",
+                Kind::Counter,
+                THUMBNAIL_LABELS,
+                &[],
+            ),
+            thumbnail_misses: Family::new(
+                "taratsa_thumbnail_cache_misses",
+                "Thumbnail requests missing the cache, including concurrent misses",
+                Kind::Counter,
+                THUMBNAIL_LABELS,
+                &[],
+            ),
+            thumbnail_conversions: Family::new(
+                "taratsa_thumbnail_conversions",
+                "Completed thumbnail conversion attempts, including failures",
+                Kind::Counter,
+                THUMBNAIL_LABELS,
+                &[],
+            ),
+            thumbnail_errors: Family::new(
+                "taratsa_thumbnail_generation_errors",
+                "Failed thumbnail conversion attempts",
+                Kind::Counter,
+                THUMBNAIL_LABELS,
+                &[],
+            ),
+            thumbnail_conversion_time: Family::new(
+                "taratsa_thumbnail_conversion_seconds",
+                "Thumbnail generation time excluding queue wait",
+                Kind::Histogram,
+                THUMBNAIL_LABELS,
+                REQUEST_LATENCY_BUCKETS,
+            ),
+            thumbnail_queue_wait: Family::new(
+                "taratsa_thumbnail_queue_wait_seconds",
+                "Time waiting to start an actual thumbnail conversion",
+                Kind::Histogram,
+                THUMBNAIL_LABELS,
+                REQUEST_LATENCY_BUCKETS,
+            ),
+            thumbnail_inflight: Family::new(
+                "taratsa_thumbnail_inflight",
+                "Thumbnail conversions currently running",
+                Kind::Gauge,
+                THUMBNAIL_LABELS,
+                &[],
+            ),
         }
     }
 
-    fn families(&self) -> [&Family; 9] {
+    fn families(&self) -> [&Family; 16] {
         [
             &self.request_count,
             &self.request_latency,
@@ -238,6 +296,13 @@ impl Registry {
             &self.cover_conversion_time,
             &self.response_size,
             &self.slow_db_query_count,
+            &self.thumbnail_hits,
+            &self.thumbnail_misses,
+            &self.thumbnail_conversions,
+            &self.thumbnail_errors,
+            &self.thumbnail_conversion_time,
+            &self.thumbnail_queue_wait,
+            &self.thumbnail_inflight,
         ]
     }
 }
@@ -341,6 +406,70 @@ pub fn observe_cover_conversion(resolution: &str, seconds: f64) {
         .observe(&[resolution], seconds);
 }
 
+fn thumbnail_labels(resolution: i64, webp: bool) -> [&'static str; 2] {
+    let size = match resolution {
+        1 => "sm",
+        2 => "md",
+        4 => "lg",
+        _ => "other",
+    };
+    [size, if webp { "webp" } else { "jpeg" }]
+}
+
+pub(crate) fn thumbnail_cache(resolution: i64, webp: bool, hit: bool) {
+    let labels = thumbnail_labels(resolution, webp);
+    if hit {
+        registry().thumbnail_hits.inc(&labels);
+    } else {
+        registry().thumbnail_misses.inc(&labels);
+    }
+}
+
+pub(crate) fn thumbnail_queue_wait(resolution: i64, webp: bool, seconds: f64) {
+    registry()
+        .thumbnail_queue_wait
+        .observe(&thumbnail_labels(resolution, webp), seconds);
+}
+
+/// Keep the gauge tied to the blocking work, even on unwind or client disconnect.
+struct ThumbnailConversion {
+    labels: [&'static str; 2],
+    started: Instant,
+    succeeded: bool,
+}
+
+impl Drop for ThumbnailConversion {
+    fn drop(&mut self) {
+        let seconds = self.started.elapsed().as_secs_f64();
+        let mut metrics = registry();
+        metrics.thumbnail_inflight.series_for(&self.labels).value -= 1.0;
+        metrics.thumbnail_conversions.inc(&self.labels);
+        metrics
+            .thumbnail_conversion_time
+            .observe(&self.labels, seconds);
+        if !self.succeeded {
+            metrics.thumbnail_errors.inc(&self.labels);
+        }
+    }
+}
+
+pub(crate) fn thumbnail_conversion(
+    resolution: i64,
+    webp: bool,
+    convert: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let labels = thumbnail_labels(resolution, webp);
+    registry().thumbnail_inflight.inc(&labels);
+    let mut attempt = ThumbnailConversion {
+        labels,
+        started: Instant::now(),
+        succeeded: false,
+    };
+    let result = convert();
+    attempt.succeeded = result.is_ok();
+    result
+}
+
 /// The `after_request` hook: wrap the router with `axum::middleware::from_fn(metrics::track)`.
 pub async fn track(request: Request, next: Next) -> Response {
     let started = Instant::now();
@@ -427,13 +556,14 @@ fn render_family(out: &mut String, family: &Family) {
     let (exposed, kind) = match family.kind {
         Kind::Counter => (format!("{}_total", family.name), "counter"),
         Kind::Histogram => (family.name.to_owned(), "histogram"),
+        Kind::Gauge => (family.name.to_owned(), "gauge"),
     };
     let help = escape_help(family.help);
     let _ = writeln!(out, "# HELP {exposed} {help}");
     let _ = writeln!(out, "# TYPE {exposed} {kind}");
     for series in &family.series {
         match family.kind {
-            Kind::Counter => sample(out, &exposed, &series.labels, series.value),
+            Kind::Counter | Kind::Gauge => sample(out, &exposed, &series.labels, series.value),
             Kind::Histogram => {
                 let mut cumulative = 0.0;
                 let mut total = 0.0;
@@ -451,7 +581,7 @@ fn render_family(out: &mut String, family: &Family) {
         }
     }
     // `generate_latest` moves the `_created` samples into a gauge of their own after the family (only when it has samples).
-    if family.series.is_empty() {
+    if family.kind == Kind::Gauge || family.series.is_empty() {
         return;
     }
     let _ = writeln!(out, "# HELP {}_created {help}", family.name);
@@ -677,6 +807,31 @@ mod tests {
         assert!(text.contains("# TYPE calibre_cover_requests_total counter\n"));
         assert!(!text.contains("calibre_slow_db_queries_created"));
         assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn failed_thumbnail_conversion_releases_gauge_and_counts_error() {
+        // Non-route sizes share a bounded label and cannot overlap real conversions.
+        let result = thumbnail_conversion(999, false, || {
+            let text = render(&registry(), 1.0, 100.0);
+            assert!(text.contains(
+                "taratsa_thumbnail_inflight{format=\"jpeg\",resolution=\"other\"} 1.0\n"
+            ));
+            Err("decode failed".to_owned())
+        });
+        assert_eq!(result.unwrap_err(), "decode failed");
+        let text = render(&registry(), 1.0, 100.0);
+        for (name, value) in [
+            ("inflight", 0),
+            ("conversions_total", 1),
+            ("generation_errors_total", 1),
+            ("conversion_seconds_count", 1),
+        ] {
+            assert!(text.contains(&format!(
+                "taratsa_thumbnail_{name}{{format=\"jpeg\",resolution=\"other\"}} {value}.0\n"
+            )));
+        }
+        assert!(!text.contains("taratsa_thumbnail_inflight_created"));
     }
 
     #[test]
