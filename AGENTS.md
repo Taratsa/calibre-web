@@ -329,7 +329,7 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   `fulltext_index::book_changed` / `titles_changed` and `Luxir::delete_book`. A schema change to any collection needs a
   reindex into a new volume.
 - **Luxir 0.2.0-dev** nightly `32b74b1` (`docker/luxir/Dockerfile`: mutable URL, update SHA-256 with URL;
-  expect reindex on upgrade). Volume `luxir_data_v41` (index format 41, 2027-01-01). Older notes: `f7532e9` reads index format 40 only and `3a98c2b` wrote 37: NEVER recreate `luxir` from
+  expect reindex on upgrade). Volume `luxir_data_v41s` (index format 41, search-feature schema, 2027-01-02). Older notes: `f7532e9` reads index format 40 only and `3a98c2b` wrote 37: NEVER recreate `luxir` from
   a rebuilt image on the old `luxir_data` volume (every collection fails to load, search is down); index into a new
   volume first (`taratsa_backend fulltext-reindex` with `LUXIR_URL`/`LUXIR_ADMIN_URL` at a side instance), then swap.
   `f7532e9` streams results over 100 documents as one JSON object per line (`luxir::parse_response` joins them).
