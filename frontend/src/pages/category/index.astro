@@ -1,85 +1,16 @@
 ---
+import AlphaIndex from '~/components/AlphaIndex.astro';
 import BaseLayout from '~/layouts/BaseLayout.astro';
-import { letterGroups } from '~/utils/letter-groups';
 import { getAllCategories } from '~/data';
-
-const categories = getAllCategories();
-
-const groups = letterGroups(categories, (p) => p.name);
 ---
 
 <BaseLayout title="Kategori" description="Daftar kategori buku di Pustaka Taratsa.">
   <h1 class="text-2xl font-bold mb-6">Kategori</h1>
-
-  {categories.length === 0 ? (
-    <p>Belum ada kategori.</p>
-  ) : (
-    <>
-      <nav class="letter-nav" aria-label="Filter huruf">
-        {groups.map(([l]) => (
-          <a href={`#letter-${l}`}>{l}</a>
-        ))}
-      </nav>
-      <ul class="alpha-list">
-        {groups.map(([l, members]) => (
-          <li class="alpha-group" id={`letter-${l}`}>
-            <h2 class="alpha-letter">{l}</h2>
-            <ul>
-              {members.map(c => (
-                <li><a href={`/category/${c.id}/`}>{c.name}</a></li>
-              ))}
-            </ul>
-          </li>
-        ))}
-      </ul>
-    </>
-  )}
+  <AlphaIndex
+    items={getAllCategories()}
+    label={(category) => category.name}
+    href={(category) => `/category/${category.id}/`}
+    empty="Belum ada kategori."
+    compact
+  />
 </BaseLayout>
-
-<style>
-  .letter-nav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem;
-    margin-bottom: 1.5rem;
-  }
-  .letter-nav a {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    border-radius: 4px;
-    text-decoration: none;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--fg);
-    border: 1px solid var(--border);
-    background: var(--surface);
-  }
-  .letter-nav a:hover {
-    background: var(--fg);
-    color: var(--inverse-fg);
-  }
-  .alpha-list {
-    list-style: none;
-    padding: 0;
-    margin: 1rem 0;
-  }
-  .alpha-group { margin-bottom: 1.5rem; }
-  .alpha-group ul {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    columns: 3 200px;
-  }
-  .alpha-group ul li { padding: 0.2rem 0; break-inside: avoid; overflow-wrap: anywhere; }
-  .alpha-group ul li a { display: inline-block; max-width: 100%; min-height: 24px; min-width: 24px; line-height: 24px; }
-  .alpha-letter {
-    font-size: 1.25rem;
-    font-weight: 700;
-    margin: 0 0 0.5rem;
-    padding-bottom: 0.25rem;
-    border-bottom: 2px solid var(--border);
-  }
-</style>

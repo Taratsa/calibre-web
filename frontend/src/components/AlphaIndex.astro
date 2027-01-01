@@ -1,0 +1,88 @@
+---
+import { letterGroups } from '~/utils/letter-groups';
+
+// An A–Z index with a jump bar, shared by the author, category and publisher pages.
+interface Props<Item> {
+  items: readonly Item[];
+  label: (item: Item) => string;
+  href: (item: Item) => string;
+  empty: string;
+  /** 24px rows instead of the site-wide 44px link height, for the long category list. */
+  compact?: boolean;
+}
+
+const { items, label, href, empty, compact } = Astro.props;
+const groups = letterGroups(items, label);
+---
+
+{items.length === 0 ? (
+  <p>{empty}</p>
+) : (
+  <>
+    <nav class="letter-nav" aria-label="Filter huruf">
+      {groups.map(([letter]) => (
+        <a href={`#letter-${letter}`}>{letter}</a>
+      ))}
+    </nav>
+    <ul class:list={['alpha-list', { 'alpha-list--compact': compact }]}>
+      {groups.map(([letter, members]) => (
+        <li class="alpha-group" id={`letter-${letter}`}>
+          <h2 class="alpha-letter">{letter}</h2>
+          <ul>
+            {members.map((item) => (
+              <li><a href={href(item)}>{label(item)}</a></li>
+            ))}
+          </ul>
+        </li>
+      ))}
+    </ul>
+  </>
+)}
+
+<style>
+  .letter-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin-bottom: 1.5rem;
+  }
+  .letter-nav a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 4px;
+    text-decoration: none;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--fg);
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .letter-nav a:hover {
+    background: var(--fg);
+    color: var(--inverse-fg);
+  }
+  .alpha-list {
+    list-style: none;
+    padding: 0;
+    margin: 1rem 0;
+  }
+  .alpha-group { margin-bottom: 1.5rem; }
+  .alpha-group ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    columns: 3 200px;
+  }
+  .alpha-group ul li { padding: 0.2rem 0; break-inside: avoid; overflow-wrap: anywhere; }
+  .alpha-list--compact .alpha-group ul li a { display: inline-block; max-width: 100%; min-height: 24px; min-width: 24px; line-height: 24px; }
+  .alpha-letter {
+    font-size: 1.25rem;
+    font-weight: 700;
+    margin: 0 0 0.5rem;
+    padding-bottom: 0.25rem;
+    border-bottom: 2px solid var(--border);
+  }
+</style>
