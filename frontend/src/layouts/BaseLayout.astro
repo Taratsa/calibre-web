@@ -1,5 +1,6 @@
 ---
 import { Font } from 'astro:assets';
+import SearchSuggest from '~/components/SearchSuggest.astro';
 import EcoBar from '~/components/EcoBar.astro';
 import { getAllLanguages, getAllSeries, getShelves } from '~/data';
 import { clippings } from '~/data/clippings';
@@ -288,8 +289,9 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
             </details>
           </nav>
           <form action="/search/" method="GET" role="search" aria-label="Formulir pencarian" class="topnav__search">
-            <input type="search" name="q" placeholder="Buku, penulis, teks, video…" aria-label="Kata kunci pencarian" autocomplete="off" />
+            <input type="search" id="nav-q" name="q" placeholder="Buku, penulis, teks, video…" aria-label="Kata kunci pencarian" autocomplete="off" />
             <button type="submit">Cari</button>
+            <SearchSuggest input="nav-q" />
           </form>
           <div class="topnav__tools">
             <a href="/admin/books" class="topnav__upload" rel="nofollow" hidden title="Unggah buku (PDF atau EPUB) lewat Kelola Buku">Unggah</a>
@@ -373,7 +375,7 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
         for (const menu of menus) if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
       });
       document.addEventListener('keydown', (event) => {
-        if (event.key !== 'Escape') return;
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
         if (navOpen) navOpen.checked = false;
         for (const menu of menus) {
           if (!menu.open) continue;
