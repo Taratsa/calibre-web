@@ -353,9 +353,10 @@ impl Pool {
     /// back: with a window of `engines + 1` a remote page that takes 8-25 s left the local engine idle after two quick
     /// pages (measured 2026-12-21: 0.09 pages/s with both engines up, against 0.45 for the local one alone). The
     /// window must cover what the fastest engine finishes while the slowest holds one page, so it is generous:
-    /// four per engine plus two, i.e. ten pages (about 13 MB each as RGB) for the local model and one server.
+    /// four per answering engine plus two. Engines that are down hold no page and are not counted, since every page
+    /// in flight costs about 13 MB as RGB.
     pub(crate) fn window(&self) -> usize {
-        self.kinds.len() * 4 + 2
+        self.shared.alive.load(Ordering::SeqCst) * 4 + 2
     }
 
     /// Pages an engine handed back because its server stopped answering, since the pool started.
@@ -707,6 +708,7 @@ mod tests {
             pool.submit(page(), 0.45).is_err(),
             "nothing more is accepted once all are down"
         );
+        assert_eq!(pool.window(), 2, "a down engine holds no page in flight");
     }
 
     #[test]
