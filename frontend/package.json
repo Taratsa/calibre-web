@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "seed": "bun scripts/seed.ts",
-    "predev": "bun scripts/pdfjs-assets.ts",
+    "predev": "bun scripts/pdfjs-assets.ts && bun scripts/fetch-fonts.ts",
     "dev": "bun scripts/seed.ts && astro dev",
-    "prebuild": "bun scripts/pdfjs-assets.ts",
+    "prebuild": "bun scripts/pdfjs-assets.ts && bun scripts/fetch-fonts.ts",
     "build": "astro build",
     "analyze": "ANALYZE=1 astro build",
     "preview": "bun ./dist/server/entry.mjs",

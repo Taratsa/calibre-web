@@ -91,3 +91,5 @@ frontend/public/pdfjs/
 !/frontend/src/data/memorial/*/
 !/frontend/src/data/memorial/lists.json.zst
 !/frontend/src/data/memorial/*/*.json.zst
+# Licensed font files, fetched by scripts/fetch-fonts.ts.
+frontend/src/assets/fonts/

@@ -107,6 +107,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   Forge-generated code under production load (vendor claims -21 to -28%), tests beyond `--lib`.
 
 ### Frontend data and builds
+- **Styling: plain CSS, no Tailwind** (removed 2026-12): reset + utility classes in `src/styles/base.css` (cascade
+  layers, so unlayered site CSS wins). A new utility class must be added there.
+- **Font: Gill Sans**, as on taratsa.id (Astro `fonts` in `astro.config.ts`, `--font-sans`). Licensed from Monotype and
+  this repo is public: NEVER commit the files. `scripts/fetch-fonts.ts` downloads them (pinned SHA-256) into the
+  git-ignored `src/assets/fonts/` before `dev`/`build`, so an image build needs taratsa.id reachable.
 - **All seed output is bind-mounted, not baked**: `docker-compose.yml` mounts `./frontend/src/data` read-only at
   `/app/src/data` in `pustaka-astro`; `frontend/.dockerignore` excludes `src/data/*.json`, `books/`, `clippings/`,
   `video-transcripts/`. Image holds code only (`src/data/*.ts` bundled, stay); reseed = seed + restart; build runs

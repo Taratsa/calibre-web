@@ -1,4 +1,5 @@
 ---
+import { Font } from 'astro:assets';
 import EcoBar from '~/components/EcoBar.astro';
 import { getAllLanguages, getAllSeries, getShelves } from '~/data';
 import { clippings } from '~/data/clippings';
@@ -75,6 +76,7 @@ const groupActive = (links: NavLink[]) => links.some((link) => isActive(link.hre
 <html lang="id">
   <head>
     <meta charset="utf-8" />
+    <Font cssVariable="--font-sans" preload={[{ weight: 400, style: 'normal' }]} />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
     <meta name="mobile-web-app-capable" content="yes" />

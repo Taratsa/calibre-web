@@ -21,6 +21,7 @@ const TYPES: Record<string, string> = {
   ".mjs": "text/javascript; charset=utf-8",
   ".mp3": "audio/mpeg",
   ".mp4": "video/mp4",
+  ".otf": "font/otf",
   ".pdf": "application/pdf",
   ".pfb": "application/x-font-type1",
   ".png": "image/png",
