@@ -1,7 +1,15 @@
 ---
 import BaseLayout from "~/layouts/BaseLayout.astro";
+import aboutJson from "~/utils/memorial-about.json";
+const about: Record<string, string> = aboutJson;
 import { extractedEntities, memorialEntities } from "~/utils/memorial-entities";
-import { loadMemorial as load, memorialLists, memorialRoot as root, memorialTotal as total, type MemorialList as List } from "~/utils/memorial";
+import {
+  loadMemorial as load,
+  memorialLists,
+  memorialRoot as root,
+  memorialTotal as total,
+  type MemorialList as List,
+} from "~/utils/memorial";
 export const prerender = false;
 type Row = [string, string, string, string];
 const lists = await memorialLists();
@@ -52,12 +60,14 @@ const [source, body] = msg
 const epub = list?.slug === "indowli" ? 55698 : list?.books[ym];
 const title = msg?.[2] || list?.name || "Memorial";
 const visible = filtered.slice((pg - 1) * 40, pg * 40);
-const extracted = list && !msg && !q && visible.length
-  ? extractedEntities(epub ? [epub] : Object.values(list.books))
-  : [];
-const entities = extracted.length || !visible.length ? extracted : memorialEntities(
-  msg ? [msg[2], msg[3], body ?? ""] : visible.flatMap(x => [x[2], x[3]]),
-);
+const extracted =
+  list && !msg && !q && visible.length
+    ? extractedEntities(epub ? [epub] : Object.values(list.books))
+    : [];
+const entities =
+  extracted.length || !visible.length
+    ? extracted
+    : memorialEntities(msg ? [msg[2], msg[3], body ?? ""] : visible.flatMap((x) => [x[2], x[3]]));
 const related = msg
   ? filtered.filter((x) => x !== msg && topic(x[2]) === topic(msg[2])).slice(0, 10)
   : [];
@@ -94,6 +104,7 @@ const related = msg
     ) : (
       <>
         <h1>{list.name}</h1>
+        {about[list.slug] && <p class="about">{about[list.slug]}</p>}
         <p>
           {span(list)} · {num(total(list))} entri · {list.note}
         </p>
@@ -116,7 +127,9 @@ const related = msg
           />
           <select name="urut" aria-label="Urutan">
             <option value="tanggal">Terbaru</option>
-            <option value="terlama" selected={sort === "terlama"}>Terlama</option>
+            <option value="terlama" selected={sort === "terlama"}>
+              Terlama
+            </option>
             <option value="topik" selected={sort === "topik"}>
               Menurut subjek
             </option>
@@ -139,14 +152,31 @@ const related = msg
           <section class="entities">
             <h2>Entitas terkait</h2>
             {extracted.length ? (
-              <p>Entitas direktori yang diekstrak otomatis dari {month && list.books[month] ? `EPUB ${label(month)}` : "koleksi EPUB milis ini"}. Angka menunjukkan jumlah sebutan yang tercatat.</p>
+              <p>
+                Entitas direktori yang diekstrak otomatis dari{" "}
+                {month && list.books[month] ? `EPUB ${label(month)}` : "koleksi EPUB milis ini"}.
+                Angka menunjukkan jumlah sebutan yang tercatat.
+              </p>
             ) : (
-              <p>Nama yang cocok dengan direktori entitas dalam {msg && body ? "subjek, pengirim, dan isi pesan" : "subjek dan pengirim di halaman ini"}.</p>
+              <p>
+                Nama yang cocok dengan direktori entitas dalam{" "}
+                {msg && body
+                  ? "subjek, pengirim, dan isi pesan"
+                  : "subjek dan pengirim di halaman ini"}
+                .
+              </p>
             )}
             {entities.map(({ label, entries }) => (
-              <div><strong>{label}:</strong> {entries.map(([entry, count], i) => (
-                <>{i > 0 && " · "}<a href={entry.href}>{entry.name}</a>{count > 1 && ` (${num(count)})`}</>
-              ))}</div>
+              <div>
+                <strong>{label}:</strong>{" "}
+                {entries.map(([entry, count], i) => (
+                  <>
+                    {i > 0 && " · "}
+                    <a href={entry.href}>{entry.name}</a>
+                    {count > 1 && ` (${num(count)})`}
+                  </>
+                ))}
+              </div>
             ))}
           </section>
         )}
@@ -218,8 +248,14 @@ const related = msg
     padding: 1rem 0;
     line-height: 1.65;
   }
-  .entities h2 { margin: 0; font-size: 1.2rem; }
-  .entities p { margin: 0.25rem 0 0.5rem; color: var(--muted); }
+  .entities h2 {
+    margin: 0;
+    font-size: 1.2rem;
+  }
+  .entities p {
+    margin: 0.25rem 0 0.5rem;
+    color: var(--muted);
+  }
   .mail {
     padding: 2rem 0;
     overflow-wrap: anywhere;
