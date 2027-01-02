@@ -536,3 +536,55 @@ async fn the_markdown_preview_is_rendered_here_sanitised_and_admin_only() {
         "{html}"
     );
 }
+
+#[tokio::test]
+async fn the_editor_uploads_an_image_that_is_then_served_as_webp() {
+    let _guard = ENV_LOCK.lock().await;
+    let f = fixture();
+    unsafe { std::env::set_var("CLIPPINGS_DIR", f.dir.path().join("clippings")) };
+    let (cookie, token) = sign_in(&f).await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(4, 4)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut body =
+        b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\n"
+            .to_vec();
+    body.extend(png.into_inner());
+    body.extend(b"\r\n--b--\r\n");
+    let upload = |csrf: &str| {
+        Request::post("/admin/clippings/media")
+            .header(header::HOST, "pustaka.example")
+            .header(header::USER_AGENT, AGENT)
+            .header("x-forwarded-for", IP)
+            .header(header::COOKIE, &cookie)
+            .header("x-csrftoken", csrf)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from(body.clone()))
+            .unwrap()
+    };
+    let forged = f.app.clone().oneshot(upload("wrong")).await.unwrap();
+    assert_eq!(forged.status(), StatusCode::BAD_REQUEST);
+    let stored = f.app.clone().oneshot(upload(&token)).await.unwrap();
+    assert_eq!(stored.status(), StatusCode::CREATED);
+    let json: serde_json::Value =
+        serde_json::from_slice(&stored.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let name = json["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("/kliping/media/")
+        .unwrap();
+    let served = request(
+        &f,
+        "GET",
+        &format!("/api/clippings/media/{name}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(served.status, StatusCode::OK);
+    assert_eq!(
+        served.headers.get(header::CONTENT_TYPE).unwrap(),
+        "image/webp"
+    );
+}

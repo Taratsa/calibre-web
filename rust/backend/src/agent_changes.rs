@@ -536,7 +536,10 @@ pub fn approve(
         Ok(value) => value,
         Err(error) => return fail(format!("stored change is not valid JSON: {error}")),
     };
-    let result = if let Some(file) = changes.get("replacement") {
+    let mut clipping_id = None;
+    let result = if let Some(clipping) = changes.get("clipping") {
+        crate::clipping_media::create(app_db, clipping).map(|id| clipping_id = Some(id))
+    } else if let Some(file) = changes.get("replacement") {
         let result = crate::agent_files::apply(app_db, settings, id, book_id, file);
         crate::agent_files::discard(app_db, id);
         result.map_err(|e| e.to_string())
@@ -572,6 +575,18 @@ pub fn approve(
                 "UPDATE agent_change SET status = 'applied', applied_at = ?2, error = NULL WHERE id = ?1",
                 params![id, stamp()],
             )?;
+            if let Some(clipping_id) = clipping_id {
+                authdb::audit_resource(
+                    app_db,
+                    admin,
+                    "agent_change",
+                    "clipping",
+                    Some(&clipping_id),
+                    &format!("Approved agent change #{id}: new clipping"),
+                    ip,
+                );
+                return Ok(ApproveOutcome::Applied { book_id });
+            }
             let _ = done.execute(
                 "INSERT INTO duplicate_index_cache (id, scan_pending) VALUES (1, 1)
                  ON CONFLICT(id) DO UPDATE SET scan_pending = 1",

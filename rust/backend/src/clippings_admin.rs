@@ -34,6 +34,13 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/admin/clippings/new", get(new_form).post(new_save))
         .route("/admin/clippings/preview", post(preview))
         .route(
+            "/admin/clippings/media",
+            post(upload_media).layer(DefaultBodyLimit::max(
+                crate::clipping_media::MAX_UPLOAD_BYTES + 64 * 1024,
+            )),
+        )
+        .route("/api/clippings/media/{name}", get(media))
+        .route(
             "/admin/clippings/import",
             post(import).layer(DefaultBodyLimit::max(MAX_IMPORT_BODY)),
         )
@@ -84,20 +91,6 @@ fn not_found(admin: &Admin) -> Response {
     )
 }
 
-/// Where the files live: `$CLIPPINGS_DIR`, else `<app.db dir>/clippings`.
-fn root(state: &AppState) -> PathBuf {
-    std::env::var("CLIPPINGS_DIR")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            state
-                .app_db
-                .parent()
-                .map_or_else(|| PathBuf::from("clippings"), |dir| dir.join("clippings"))
-        })
-}
-
 /// One store per directory, so its parse cache survives between requests (as `_stores` does in Flask).
 static STORES: LazyLock<Mutex<HashMap<PathBuf, Store>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -107,18 +100,21 @@ async fn with_store<T: Send + 'static>(
     state: &Arc<AppState>,
     job: impl FnOnce(&mut Store) -> T + Send + 'static,
 ) -> T {
-    let root = root(state);
-    tokio::task::spawn_blocking(move || {
-        let mut stores = STORES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let store = stores
-            .entry(root.clone())
-            .or_insert_with(|| Store::new(root));
-        job(store)
-    })
-    .await
-    .expect("store task")
+    let root = crate::clipping_media::root(&state.app_db);
+    tokio::task::spawn_blocking(move || locked(root, job))
+        .await
+        .expect("store task")
+}
+
+/// Run a job against the one store of `root`, so two writers cannot take the same clipping number.
+pub(crate) fn locked<T>(root: PathBuf, job: impl FnOnce(&mut Store) -> T) -> T {
+    let mut stores = STORES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let store = stores
+        .entry(root.clone())
+        .or_insert_with(|| Store::new(root));
+    job(store)
 }
 
 // --------------------------------------------------------------------------- list
@@ -588,6 +584,18 @@ fn editor_html(
             del = e(t(l, "Delete", "Hapus")), ask = e(t(l, "Move this clipping to the trash?", "Pindahkan kliping ini ke tempat sampah?")), id = e(&clipping.id), csrf = e(csrf)
         ));
     }
+    out.push_str(&format!(
+        "<section class=\"plain-section\">\n  <label for=\"clipping_image\">{}</label>\n  \
+         <input type=\"file\" id=\"clipping_image\" accept=\"image/jpeg,image/png,image/webp,image/bmp\" multiple>\n  \
+         <p class=\"plain-muted\" id=\"clipping_image_status\" role=\"status\">{}</p>\n</section>\n\
+         <style>#clipping_preview img{{max-width:100%;height:auto}}</style>\n",
+        e(t(l, "Add images", "Tambah gambar")),
+        e(t(
+            l,
+            "Stored as WebP and inserted at the cursor. JPEG, PNG, WebP or BMP, up to 10 MiB each.",
+            "Disimpan sebagai WebP dan disisipkan di posisi kursor. JPEG, PNG, WebP, atau BMP, maksimal 10 MiB."
+        )),
+    ));
     out.push_str(PREVIEW_SCRIPT);
     out
 }
@@ -616,6 +624,29 @@ const PREVIEW_SCRIPT: &str = r#"<script>
     }
   }
   body.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(render, 400); });
+  const picker = document.getElementById('clipping_image');
+  const status = document.getElementById('clipping_image_status');
+  picker.addEventListener('change', async () => {
+    for (const file of picker.files) {
+      status.textContent = file.name + '…';
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        const response = await fetch('/admin/clippings/media', {
+          method: 'POST', credentials: 'same-origin', headers: {'X-CSRFToken': token}, body: form
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        body.setRangeText('\n![](' + data.url + ')\n', body.selectionStart, body.selectionEnd, 'end');
+        status.textContent = file.name + ' ✓';
+        render();
+      } catch (error) {
+        status.textContent = file.name + ': ' + error.message;
+        break;
+      }
+    }
+    picker.value = '';
+  });
   render();
 })();
 </script>
@@ -953,6 +984,89 @@ async fn raw(
             response
         }
         Err(_) => not_found(&admin),
+    }
+}
+
+// --------------------------------------------------------------------------- images
+
+/// `GET /api/clippings/media/<name>`: a published image, proxied to the public as `/kliping/media/<name>`.
+async fn media(State(state): State<Arc<AppState>>, Path(name): Path<String>) -> Response {
+    let path = crate::clipping_media::find(&state.app_db, &name, false);
+    crate::clipping_media::response(path, "public, max-age=31536000, immutable").await
+}
+
+fn json_reply(status: StatusCode, value: serde_json::Value) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "private, no-store")],
+        axum::Json(value),
+    )
+        .into_response()
+}
+
+/// `POST /admin/clippings/media` (multipart `file`): store one image for the editor.
+async fn upload_media(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    mut form: Multipart,
+) -> Response {
+    let admin = match require_admin(&state, &headers, "/admin/clippings", FORBIDDEN).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let token = headers
+        .get("x-csrftoken")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let checked = vec![("csrf_token".to_owned(), token.to_owned())];
+    let error = |status, message: &str| json_reply(status, serde_json::json!({ "error": message }));
+    if !csrf_ok(&state, &headers, &checked, &admin.secret, now()).await {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "The form expired. Reload the page.",
+        );
+    }
+    let mut data = None;
+    while let Ok(Some(field)) = form.next_field().await {
+        if field.name() == Some("file") {
+            data = field.bytes().await.ok();
+        }
+    }
+    let Some(data) = data else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "No image, or it is larger than 10 MiB",
+        );
+    };
+    let app_db = state.app_db.clone();
+    let stored =
+        tokio::task::spawn_blocking(move || crate::clipping_media::store(&app_db, &data, false))
+            .await;
+    match stored {
+        Ok(Ok(name)) => {
+            audit(
+                &state,
+                &admin,
+                &headers,
+                "clipping_image_uploaded",
+                String::new(),
+                name.clone(),
+            );
+            json_reply(
+                StatusCode::CREATED,
+                serde_json::json!({ "url": crate::clipping_media::url(&name) }),
+            )
+        }
+        Ok(Err(crate::clipping_media::Refusal::Invalid(message))) => {
+            error(StatusCode::BAD_REQUEST, message)
+        }
+        other => {
+            tracing::warn!(?other, "clipping image could not be stored");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The image could not be stored",
+            )
+        }
     }
 }
 

@@ -973,6 +973,11 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 ### Clippings admin (`/admin/clippings`)
 - Admin-only dashboard (sidebar "Clippings", `role_admin`) for press clippings ("kliping"). One Markdown file `<id>.md` per clipping: YAML frontmatter metadata + Markdown body; files are the only source of truth (no DB table).
 - `$CLIPPINGS_DIR`, default `<app.db dir>/clippings` (`/config/clippings` = `./data/clippings` on host via `./data:/config`). Delete moves to `clippings/.trash/<timestamp>_<id>.md`, never unlinks.
+- Images (`rust/backend/src/clipping_media.rs`): uploads become WebP `clippings/media/<sha256>.webp`, referenced as
+  `/kliping/media/<sha256>.webp` (Astro `pages/kliping/media/[hash].webp.ts` proxies `/api/clippings/media/<name>`).
+  Agent uploads wait in `media/.pending/` (admin-only preview; unreferenced ones pruned after 24 h). Agent clippings are
+  `agent_change` rows with `book_id` 0 and `changes.clipping`; images must be uploaded ones. Removing an image from a
+  clipping keeps its file.
 - Frontmatter (`rust/backend/src/clippings.rs: KNOWN_KEYS`): `number` (int, store-assigned), `title` (required), `publication`, `date` (`YYYY`/`YYYY-MM`/`YYYY-MM-DD`), `issue`, `page`, `authors[]`, `tags[]`, `language`, `source_url` (http/https), `status` (`draft`|`published`, default `draft`). Unknown keys preserved. `id` = filename from `<date>-<ascii title slug>` (`-2`, `-3` collision), immutable on edit.
 - `create()` sets `number` = highest ever used (live + `.trash`) + 1; deleted numbers never reused; `update()` keeps it. `/kliping/<number>/` 308->`/kliping/<id>/` (`pages/kliping/[id].astro`, `clippingByNumber()`); slug canonical. Seed drops duplicate `number` with `[seed]` warning.
 - Rust store `clippings.rs` (port of deleted `cps/clippings_store.py`) + pages `clippings_admin.rs`; `tests/data/clippings.json` = 55 Flask vectors, `tests/clippings.rs` = routes. Writer reproduces PyYAML `safe_dump` bytes. `POST /admin/clippings/preview` uses `pulldown-cmark` + `ammonia` (soft breaks `<br>`, `<del>` `<s>`), can differ from markdown2+nh3. No `flash()`: results `?saved=1`/`?deleted=1`/`?imported=N`/`?error=…`, 302. Bulk import uploads `.md`.

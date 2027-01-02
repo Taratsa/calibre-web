@@ -13,7 +13,7 @@ if (!clipping && id && /^[1-9]\d{0,8}$/.test(id)) {
 if (!clipping) return new Response(null, { status: 404 })
 
 const html = renderBody(clipping.body)
-const description = clipping.body.replace(/[#>*_`~|\[\]()!]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200)
+const description = clipping.body.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/[#>*_`~|\[\]()!]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200)
 const meta = [clipping.publication, clipping.issue, formatDate(clipping.date), clipping.page && `hlm. ${clipping.page}`].filter(Boolean)
 const canonical = clippingPath(clipping.id)
 const lang = clipping.language ? languageTag(clipping.language) : 'id'

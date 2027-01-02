@@ -35,10 +35,16 @@ const dir = join(process.cwd(), 'src', 'data', 'clippings')
 // (html: false) and markdown-it's link validator rejects javascript:, vbscript: and data: URLs.
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true })
 const defaultLinkOpen = md.renderer.rules.link_open
+const defaultImage = md.renderer.rules.image
 md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   tokens[idx].attrSet('rel', 'noopener noreferrer nofollow')
   tokens[idx].attrSet('target', '_blank')
   return defaultLinkOpen ? defaultLinkOpen(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
+}
+
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  tokens[idx].attrSet('loading', 'lazy')
+  return defaultImage!(tokens, idx, options, env, self)
 }
 
 export function renderBody(body: string): string {

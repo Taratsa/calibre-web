@@ -51,6 +51,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/admin/agent-changes", get(list))
         .route("/admin/agent-changes/{id}/file", get(download_file))
+        .route("/admin/agent-changes/media/{name}", get(clipping_image))
         .route("/admin/agent-changes/{id}/approve", post(approve))
         .route("/admin/agent-changes/{id}/reject", post(reject))
         .route("/admin/agent-changes/apply", post(apply_many))
@@ -442,6 +443,19 @@ async fn download_file(
         axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file)),
     )
         .into_response()
+}
+
+/// An image of a clipping proposal, for the review page; it is not public until the proposal is approved.
+async fn clipping_image(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(response) = require_admin(&state, &headers, PAGE, FORBIDDEN).await {
+        return *response;
+    }
+    let path = crate::clipping_media::find(&state.app_db, &name, true);
+    crate::clipping_media::response(path, "private, no-store").await
 }
 
 async fn approve(

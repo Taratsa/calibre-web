@@ -5,6 +5,17 @@ export interface AgentProposal {
   book_id: number;
   book_title: string;
   changes: Record<string, unknown> & {
+    clipping?: {
+      title: string;
+      body: string;
+      status?: 'draft' | 'published';
+      publication?: string;
+      date?: string;
+      page?: string;
+      authors?: string[];
+      tags?: string[];
+      source_url?: string;
+    };
     replacement?: {
       format: 'PDF' | 'EPUB';
       size: number;

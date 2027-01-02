@@ -23,7 +23,7 @@ use crate::{AppState, entity_stats, ocr_stats};
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path as PathParam, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as PathParam, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -76,6 +76,22 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/admin/v1/books/{id}/replacements/{format}",
             post(replace_file).fallback(not_found),
+        )
+        .route(
+            "/api/admin/v1/clippings",
+            post(propose_clipping)
+                .fallback(not_found)
+                .layer(DefaultBodyLimit::max(
+                    crate::clippings::MAX_DOCUMENT_BYTES + 64 * 1024,
+                )),
+        )
+        .route(
+            "/api/admin/v1/clippings/media",
+            post(clipping_image)
+                .fallback(not_found)
+                .layer(DefaultBodyLimit::max(
+                    crate::clipping_media::MAX_UPLOAD_BYTES,
+                )),
         )
         .route("/api/admin/v1/changes", read_only(changes))
         .route("/api/admin/v1/changes/{id}", read_only(change))
@@ -238,6 +254,8 @@ async fn index(
                 "book": "books/<id> — one book's metadata",
                 "propose": "POST books/<id>/changes {\"changes\":{field:value},\"note\":\"...\"} — pending superadmin approval; no delete or clear",
                 "replacement": "POST books/<id>/replacements/<pdf|epub>?note=... — raw file bytes, existing format only, max 180 MiB, individual approval required",
+                "clipping_image": "POST clippings/media — raw JPEG/PNG/WebP/BMP bytes (max 10 MiB), stored as WebP; returns the Markdown to put in a clipping body",
+                "clipping": "POST clippings {\"clipping\":{\"title\":...,\"body\":\"markdown\",\"publication\",\"date\",\"issue\",\"page\",\"authors\":[],\"tags\":[],\"language\",\"source_url\",\"status\":\"draft|published\"},\"note\":\"...\"} — new entry, pending superadmin approval",
                 "changes": "?status=pending|applying|applied|rejected|failed&book_id=N&limit=N",
                 "change": "changes/<id>",
             }
@@ -798,22 +816,9 @@ async fn propose(
         Ok(changes) => changes,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
-    let note = match object.get("note") {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => {
-            let trimmed = text.trim();
-            if trimmed.chars().count() > crate::agent_changes::MAX_NOTE_CHARS {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "note must be at most 500 characters",
-                );
-            }
-            if trimmed.chars().any(char::is_control) {
-                return error(StatusCode::BAD_REQUEST, "note contains control characters");
-            }
-            trimmed.to_owned()
-        }
-        Some(_) => return error(StatusCode::BAD_REQUEST, "note must be a string"),
+    let note = match note_of(object.get("note")) {
+        Ok(note) => note,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
     };
     let settings = match metadata_settings(&state).await {
         Ok(settings) => settings,
@@ -852,6 +857,124 @@ async fn propose(
             )
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+    }
+}
+
+/// `POST /api/admin/v1/clippings/media`: an image for a later clipping proposal, private until one is approved.
+async fn clipping_image(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    gate!(state, peer, headers);
+    let rate_key = format!("admin-api-proposals:{}", client_key(peer, &headers));
+    let window = Duration::from_secs(3600);
+    if !state.limits.allow(&rate_key, PROPOSALS_PER_HOUR, window) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many uploads; try again later",
+        );
+    }
+    let app_db = state.app_db.clone();
+    match tokio::task::spawn_blocking(move || crate::clipping_media::store(&app_db, &body, true))
+        .await
+    {
+        Ok(Ok(name)) => {
+            let url = crate::clipping_media::url(&name);
+            let markdown = format!("![]({url})");
+            reply(
+                StatusCode::CREATED,
+                json!({ "url": url, "markdown": markdown }),
+            )
+        }
+        Ok(Err(crate::clipping_media::Refusal::Invalid(message))) => {
+            error(StatusCode::BAD_REQUEST, message)
+        }
+        Ok(Err(crate::clipping_media::Refusal::Full)) => error(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Too many images are waiting for approval",
+        ),
+        other => {
+            tracing::warn!(?other, "admin api clipping image failed");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The image could not be stored",
+            )
+        }
+    }
+}
+
+/// `POST /api/admin/v1/clippings`: propose a new clipping (`book_id` 0 in the proposal table).
+async fn propose_clipping(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    gate!(state, peer, headers);
+    let rate_key = format!("admin-api-proposals:{}", client_key(peer, &headers));
+    let window = Duration::from_secs(3600);
+    if !state.limits.allow(&rate_key, PROPOSALS_PER_HOUR, window) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many change proposals; try again later",
+        );
+    }
+    let Ok(Value::Object(payload)) = serde_json::from_slice::<Value>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object",
+        );
+    };
+    if payload
+        .keys()
+        .any(|key| !matches!(key.as_str(), "clipping" | "note"))
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "only 'clipping' and 'note' are accepted",
+        );
+    }
+    let note = match note_of(payload.get("note")) {
+        Ok(note) => note,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
+    };
+    let app_db = state.app_db.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let proposed = payload.get("clipping").unwrap_or(&Value::Null);
+        let changes = crate::clipping_media::canonicalize(&app_db, proposed)?;
+        let id = crate::agent_changes::create(&app_db, 0, &changes, &note).map_err(|failure| {
+            tracing::warn!(%failure, "admin api clipping proposal failed");
+            String::new()
+        })?;
+        Ok::<_, String>(json!({ "id": id, "status": "pending", "changes": changes, "note": note }))
+    })
+    .await;
+    match outcome {
+        Ok(Ok(value)) => reply(StatusCode::CREATED, value),
+        Ok(Err(message)) if !message.is_empty() => error(StatusCode::BAD_REQUEST, &message),
+        _ => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The proposal could not be saved",
+        ),
+    }
+}
+
+fn note_of(value: Option<&Value>) -> Result<String, &'static str> {
+    match value {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.chars().count() > crate::agent_changes::MAX_NOTE_CHARS {
+                Err("note must be at most 500 characters")
+            } else if trimmed.chars().any(char::is_control) {
+                Err("note contains control characters")
+            } else {
+                Ok(trimmed.to_owned())
+            }
+        }
+        Some(_) => Err("note must be a string"),
     }
 }
 

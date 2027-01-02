@@ -2,6 +2,7 @@
 import AdminLayout from '~/layouts/AdminLayout.astro';
 import { dashboard } from '~/utils/admin-dashboard';
 import { agentChanges } from '~/utils/agent-changes';
+import { renderBody } from '~/data/clippings';
 import { pageWindow } from '~/utils/pagination';
 
 const account = await dashboard(Astro.request, '/admin/agent-changes');
@@ -67,6 +68,9 @@ const lastShown = pending.length ? firstShown + pending.length - 1 : 0;
 const pageHref = (target: number) => (target > 1 ? `/admin/agent-changes?page=${target}` : '/admin/agent-changes');
 
 const pager = pageWindow(pageNumber, pageCount);
+// Proposed images are private until approval, so the review loads them through the admin route.
+const clippingPreview = (body: string) =>
+  renderBody(body).replaceAll('src="/kliping/media/', 'src="/admin/agent-changes/media/');
 const bytes = new Intl.NumberFormat(english ? 'en' : 'id');
 
 const notices: [string, string, string][] = [
@@ -156,8 +160,8 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
         </form>
         <ol class="agent-list">
           {pending.map((proposal) => {
-            const { replacement } = proposal.changes;
-            const fields = replacement ? [] : Object.entries(proposal.changes);
+            const { replacement, clipping } = proposal.changes;
+            const fields = replacement || clipping ? [] : Object.entries(proposal.changes);
             return (
               <li class="agent-item" id={`proposal-${proposal.id}`}>
                 <div class="agent-item-head">
@@ -168,7 +172,11 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
                   <div class="agent-item-main">
                     <p class="agent-title">
                       <span class="plain-badge">#{proposal.id}</span>{' '}
-                      <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
+                      {clipping ? (
+                        <strong>{t('New clipping', 'Kliping baru')}: {clipping.title}</strong>
+                      ) : (
+                        <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
+                      )}
                     </p>
                     <p class="agent-meta plain-muted">
                       {t('Proposed', 'Diusulkan')} {proposal.created_at} UTC{proposal.note ? ` — ${proposal.note}` : ''}
@@ -195,7 +203,20 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
                     </form>
                   </div>
                 </div>
-                {replacement ? (
+                {clipping ? (
+                  <details class="agent-diff">
+                    <summary>
+                      <span class="agent-preview">
+                        {[clipping.status ?? 'draft', clipping.publication, clipping.date, clipping.page, clipping.authors?.join(', '), clipping.tags?.join(', ')]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                      <span class="agent-diff-hint">{t('Read', 'Baca')}</span>
+                    </summary>
+                    {clipping.source_url && <p class="plain-muted">{clipping.source_url}</p>}
+                    <div class="agent-clipping" set:html={clippingPreview(clipping.body)} />
+                  </details>
+                ) : replacement ? (
                   <div class="agent-diff">
                     <a href={`/admin/agent-changes/${proposal.id}/file`} download>
                       {t(`Download proposed ${replacement.format}`, `Unduh usulan ${replacement.format}`)}
@@ -295,7 +316,11 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
               <tr>
                 <td>{proposal.id}</td>
                 <td>
-                  <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
+                  {proposal.changes.clipping ? (
+                    `${t('New clipping', 'Kliping baru')}: ${proposal.changes.clipping.title}`
+                  ) : (
+                    <a href={`/admin/book/${proposal.book_id}`}>#{proposal.book_id} {proposal.book_title || `book ${proposal.book_id}`}</a>
+                  )}
                   {proposal.changes.replacement && ` · ${t('File replacement', 'Penggantian berkas')} (${proposal.changes.replacement.format})`}
                 </td>
                 <td><span class="plain-badge">{STATUS_LABELS[proposal.status] ?? proposal.status}</span></td>
@@ -310,3 +335,7 @@ const bulkSkipped = Number.isFinite(skippedCount) && skippedCount > 0 ? skippedC
     )}
   </section>
 </AdminLayout>
+
+<style>
+  .agent-clipping :global(img) { max-width: 100%; height: auto; }
+</style>

@@ -25,6 +25,7 @@ pub mod books_admin;
 pub mod books_bulk;
 pub mod books_delete;
 pub mod books_merge;
+pub mod clipping_media;
 pub mod clippings;
 pub mod clippings_admin;
 pub mod config_admin;
