@@ -74,3 +74,35 @@ export function memorialSlugs(): string[] {
 
 /** Entries across the months that have messages. */
 export const memorialTotal = (list: MemorialList): number => Object.values(list.months).reduce((n, count) => n + count, 0);
+
+const plain = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** The subject without the list's own `[tag]`, which every message of a list repeats. Other tags stay. */
+export function mailSubject(subject: string, list: Pick<MemorialList, 'slug' | 'name'>): string {
+  const own = new Set([plain(list.slug), plain(list.name)]);
+  const cleaned = subject.replace(/\[([^\]]{1,60})\]\s*/g, (tag, name: string) => (own.has(plain(name)) ? '' : tag)).trim();
+  return cleaned || subject.trim() || '(tanpa subjek)';
+}
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+/** `2012-11-02 22:30`, `2012-11-02` or `2012-11` for reading; any other text comes back unchanged. */
+export function mailDate(value: string): string {
+  const parts = /^(\d{4})-(\d{2})(?:-(\d{2}))?(?: (\d{2}):(\d{2}))?$/.exec(value);
+  const month = parts && MONTH_NAMES[Number(parts[2]) - 1];
+  if (!parts || !month) return value;
+  const [, year, , day, hour, minute] = parts;
+  return `${day ? `${Number(day)} ` : ''}${month} ${year}${hour ? `, ${hour}.${minute}` : ''}`;
+}
+
+/** Consecutive lines of a message body, split into the author's own text and `>` quotations. */
+export function quoteBlocks(body: string): { quoted: boolean; text: string }[] {
+  const blocks: { quoted: boolean; text: string }[] = [];
+  for (const line of body.split('\n')) {
+    const quoted = line.startsWith('>');
+    const last = blocks.at(-1);
+    if (last && last.quoted === quoted) last.text += `\n${line}`;
+    else blocks.push({ quoted, text: line });
+  }
+  return blocks;
+}
