@@ -174,12 +174,12 @@ fn render(
              <a class=\"button\" href=\"/admin/pdf-audit?book={id}\">{audit}</a></div></form></section>\n",
             heading = l("PDF compression", "Kompresi PDF"),
             hint = l(
-                "Replacement deletes the original. Compression protects 2500 px on the long edge or the original size if smaller. OCR accuracy is not checked.",
-                "Penggantian menghapus berkas asli. Kompresi mempertahankan 2500 piksel pada sisi panjang atau ukuran asli bila lebih kecil. Akurasi OCR tidak diuji."
+                "The original is kept for 30 days. Compression protects 2500 px on the long edge or the original size if smaller. OCR accuracy is not checked.",
+                "Berkas asli disimpan 30 hari. Kompresi mempertahankan 2500 piksel pada sisi panjang atau ukuran asli bila lebih kecil. Akurasi OCR tidak diuji."
             ),
             confirm = l(
-                "Replace the library PDF with the compressed one? The original is deleted and cannot be recovered from this server.",
-                "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli dihapus dan tidak dapat dipulihkan dari server ini."
+                "Replace the library PDF with the compressed one? The original is kept for 30 days.",
+                "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli disimpan 30 hari."
             ),
             lossy = l(
                 "Also shrink large page images (long edge 3000 px). Re-encodes pixels: text edges get softer. Use for oversized scans.",

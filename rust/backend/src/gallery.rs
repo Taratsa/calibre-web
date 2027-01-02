@@ -130,13 +130,13 @@ fn json_bytes_ok(body: bytes::Bytes) -> Response {
 
 /// Runs the CPU-heavy scan at a lower Linux nice value so request handler threads win under host contention. The
 /// detector's ONNX threads and `pdf_render` children inherit it. Dropping the guard restores the blocking worker thread.
-struct LowerPriority {
+pub(crate) struct LowerPriority {
     #[cfg(target_os = "linux")]
     previous: libc::c_int,
 }
 
 impl LowerPriority {
-    fn enter() -> Option<Self> {
+    pub(crate) fn enter() -> Option<Self> {
         #[cfg(target_os = "linux")]
         {
             // SAFETY: PRIO_PROCESS with who=0 addresses the calling thread; both calls take scalar arguments.

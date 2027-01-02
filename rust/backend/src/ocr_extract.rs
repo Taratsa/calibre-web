@@ -255,6 +255,43 @@ fn prune_superseded(cache_dir: &Path, current: &str, book_id: i64, format: &str)
     }
 }
 
+/// A PDF rewritten with the same pages keeps its OCR text: move the entry of the old file identity (`(size, mtime
+/// ns)`) to the new one. `false` when the old file had none.
+pub(crate) fn carry_pdf_cache(
+    cache_dir: &Path,
+    book_id: i64,
+    name: &str,
+    old: (u64, u128),
+    new: (u64, u128),
+) -> std::io::Result<bool> {
+    let file = |(size, mtime_ns)| {
+        cache_file_name(&CacheKey {
+            book_id,
+            format: "PDF",
+            name,
+            size,
+            mtime_ns,
+        })
+    };
+    let (from, to) = (file(old), file(new));
+    let Some(path) = crate::ocr_cache::locate(cache_dir, &from) else {
+        return Ok(false);
+    };
+    // The modification time is the "last read by OCR" date of the sitemap and statistics.
+    let written = std::fs::metadata(&path)?.modified()?;
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&crate::ocr_cache::read_bytes(&path)?)?;
+    document["request"]["size"] = new.0.into();
+    document["request"]["mtime_ns"] = u64::try_from(new.1).unwrap_or(u64::MAX).into();
+    let stored = crate::ocr_cache::write(cache_dir, &to, &serde_json::to_vec(&document)?)?;
+    std::fs::File::options()
+        .write(true)
+        .open(stored)?
+        .set_modified(written)?;
+    crate::ocr_cache::remove(cache_dir, &from)?;
+    Ok(true)
+}
+
 /// `ready_ocr_entries`: `(book id, lower-case format, newest mtime ns)` of every ready cache file of the current version.
 pub fn ready_ocr_entries(cache_dir: &Path) -> Vec<(i64, String, u128)> {
     let mut entries: BTreeMap<(i64, String), u128> = BTreeMap::new();

@@ -867,7 +867,7 @@ fn encode_webp(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
 }
 
 /// Read exactly one binary P6 frame. Even whitespace and '#' are pixels after the maxval separator.
-fn read_ppm(input: &mut impl BufRead) -> Result<RgbImage> {
+pub(crate) fn read_ppm(input: &mut impl BufRead) -> Result<RgbImage> {
     fn number(input: &mut impl BufRead) -> Result<u32> {
         let mut value: Option<u32> = None;
         loop {

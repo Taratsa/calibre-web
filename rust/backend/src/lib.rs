@@ -92,6 +92,7 @@ pub mod opds_guard;
 pub mod password;
 pub mod pdf_audit;
 mod pdf_renderer;
+mod pdf_verify;
 pub mod plain;
 pub mod profile;
 pub mod pyjson;

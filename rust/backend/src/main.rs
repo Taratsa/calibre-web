@@ -585,6 +585,19 @@ async fn main() {
     // The second-factor columns live in `app.db`'s `user` table and are Rust's to create (Flask's ORM ignores them).
     taratsa_backend::authdb::ensure_schema(&app_db);
     let state = Arc::new(AppState::new(app_db, max_exports));
+    // Replaced PDF originals expire whether or not anyone compresses again.
+    let library_state = state.clone();
+    tokio::spawn(async move {
+        let mut daily = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+        loop {
+            daily.tick().await;
+            if let Ok(settings) = library_state.settings().await
+                && !settings.book_path().as_os_str().is_empty()
+            {
+                taratsa_backend::pdf_audit::purge_originals(settings.book_path());
+            }
+        }
+    });
     let listener = match tokio::net::TcpListener::bind(&listen).await {
         Ok(listener) => listener,
         Err(error) => {

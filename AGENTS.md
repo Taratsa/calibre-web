@@ -463,14 +463,15 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - **Backup**: `scripts/backup.sh run|status|restore-test` (restic/rclone, `~/.config/pustaka/backup.env`): fixity
   first, refuses corrupt/changed/lost, snapshots both DBs, `.key`, clippings, verifies, writes
   `data/backup/confirmed.sha256` (`/config/backup` in container).
-- **PDF replace DELETES original**: `PdfCompress` with `replace` requires a baseline match via `fixity::gate_replace`,
-  compresses to temp, refuses gain <1 MiB and <5%, atomic-renames in. Nothing retained: original SHA-256 in
-  `CompressionRecord.original_sha256`, `pdf_compress` audit row, `fixity_file.previous_sha256`. No off-host backup (bad
-  replace unrecoverable).
-- **OCR floor**: drawn image size (repeated placements, form transforms); Ghostscript's single PDF-wide resolution lets
-  small placements raise the 300 dpi or 3000 px long-edge target. Preserve 2500 px long edge (~214 dpi A4) or smaller
-  original; unmeasurable placements (inline images) abort. Test:
-  `pdf_audit::tests::compression_targets_and_ocr_floor_use_actual_draw_sizes`.
+- **PDF replace** (`PdfCompress` with `replace`): needs a baseline match (`fixity::gate_replace`), writes a temp file,
+  refuses gain <1 MiB and <5%, then `pdf_verify::same_content` (every page rendered at 600 px, tile difference; `pdftotext`
+  text kept) before an atomic rename. The original is hard-linked to `<book files>/.pdf-originals/<book>-<time>.pdf` for
+  30 days (`purge_originals`, daily and per job; `POST /admin/pdf-audit/restore`). OCR text and gallery scan identity move
+  to the new file (`carry_derived`). No off-host backup. Torrent staging links point at the library path, so a replaced
+  file no longer matches older torrents.
+- **OCR floor**: drawn image size (repeated placements, form transforms, inline images); each image is sized for its
+  largest draw, never below a 2500 px long edge or its original size. Test:
+  `pdf_audit::tests::small_scans_and_the_ocr_floor_are_kept`.
 
 ### Duplicate detection (`/duplicates`)
 - Rust owns all: `duplicate_index.rs`, `duplicates_admin.rs`, `duplicates_resolve.rs`. Key contract
@@ -1112,9 +1113,10 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
 - Single book: "One book" form + per-row Audit/Compress. `POST /admin/pdf-audit/book/audit` re-audits **synchronously**
   (`audit_book`, merges into report); `POST /admin/pdf-audit/book/compress` queues `PDF Compression: book <id>`
   (`PdfCompress`, cancellable). Both need admin + CSRF; book must have PDF format and existing file
-- Compression: Ghostscript pass (`gs_command`): colour/grey >300 dpi downsampled (Bicubic, threshold 1.0), mono left
-  (`-dDownsampleMonoImages=false`), `-sDEVICE=pdfwrite -dCompatibilityLevel=1.7`; gs 10.05.1 in runtime image.
-  `compress_pdf` refuses and deletes output if gs fails (stderr tail), page count changes, or result not smaller
+- Compression (`compress_pdf`, no Ghostscript): re-encodes JPEG (must save 10%) and 8-bit grey/RGB Flate scan images (must
+  save 50%) at JPEG quality 75 in place with `lopdf`, downsampling those above 300 dpi. Text, fonts and page content are
+  untouched. Ghostscript `pdfwrite` was dropped: it lost 2-9% of the words of the hidden OCR text layer on 2027-01-02
+  samples. Refused books show `refused`/`unverifiable` in the audit instead of `candidate`.
 - **`/admin/pdf-audit` leads with changing files**: opens with "Compress a book": book ID, "Also shrink large page images"
   (`lossy=1`), **Compress and replace PDF** (`replace=1`, confirm) and **Make a copy only**; then "Compression results"
   and candidate table ("Compress…" links to `/admin/pdf-audit?book=<id>#compress`). Measuring tools in closed `<details>`
@@ -1123,10 +1125,10 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   no-store`), never pruned; replace keeps no copy. Test:
   `pdf_audit::tests::the_page_leads_with_changing_files_and_keeps_the_audit_behind_a_fold`
 - Tests: `pdf_audit::tests`; ignored `live_sample` (`PDF_AUDIT_FILES=a.pdf:b.pdf`), `live_compress`
-  (`PDF_COMPRESS_FILE=a.pdf`, needs gs)
+  (`PDF_COMPRESS_FILE=a.pdf`, needs `pdftotext` and `pdf_render`)
 - LIVE 2026-12-11 (image `calibre-web:local`; rollback `calibre-web:pre-pdf-audit-fix-20261210`): routes 303 to login
   anonymously; `live_compress` ran in the image; authenticated browser click-through not done
-- Audit is an estimate; Ghostscript pass has no quality comparison or per-page report
+- Audit is an estimate; files whose bytes are mostly 1-bit or already small JPEG gain nothing.
 
 ## Caching Configuration
 

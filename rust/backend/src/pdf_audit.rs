@@ -7,12 +7,12 @@
 //! Effective resolution is derived from the image's pixel size against the page's MediaBox, which is exact for a
 //! full-page scan (the library's dominant shape) and an upper bound for a smaller placed image; the report says so.
 //!
-//! The estimate is deliberately conservative: output ≈ input × 1.1 × (300/dpi)², the 1.1 factoring the measured
-//! Ghostscript re-encode overhead. A rerun reuses an entry whose size and mtime are unchanged, so only new or changed
-//! files are parsed.
+//! The estimate is rough: output ≈ input × 1.05 × (300/dpi)². A rerun reuses an entry whose size and mtime are
+//! unchanged, so only new or changed files are parsed.
 //!
-//! The job prototype reads with `lopdf` (the same parser the upload metadata and the OCR fallback use), so it cannot
-//! decode encrypted files, JPEG 2000 or inline images; those are counted as skipped, never as savings.
+//! Compression re-encodes image streams in place with `lopdf` and never rewrites text, fonts or page content.
+//! A replacement is compared page by page with its original (`pdf_verify`), keeps that original for 30 days and moves
+//! the OCR text to the new file.
 
 use crate::AppState;
 use crate::admin::{csrf_value, require_admin};
@@ -32,14 +32,13 @@ use rusqlite::{OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
 /// Bump when the meaning of a stored entry changes; an older file is ignored as a whole.
-pub const REPORT_VERSION: u32 = 1;
+pub const REPORT_VERSION: u32 = 2;
 /// TurboOCR keeps a 300 dpi floor when it rebuilds an undecodable page, so 300 dpi is the OCR-safe target.
 const TARGET_DPI: f64 = 300.0;
 /// Long-edge floor for colour/grey scans (~214 dpi on A4). Smaller sources must not shrink.
@@ -52,6 +51,12 @@ const REENCODE_OVERHEAD: f64 = 1.05;
 const MIN_SAVING_BYTES: i64 = 1024 * 1024;
 /// A checkpoint every this many books keeps a cancelled or crashed run useful.
 const SAVE_EVERY: usize = 10;
+/// How long a replaced original stays restorable.
+const KEEP_ORIGINAL_DAYS: i64 = 30;
+/// Hidden folder at the root of the book files; on their volume, so keeping an original is a hard link.
+const ORIGINALS_DIR: &str = ".pdf-originals";
+/// JPEG quality of a re-encoded image.
+const JPEG_QUALITY: u8 = 75;
 /// Default scope: the largest PDFs, where the compression candidates are. `0` audits the whole library.
 pub const DEFAULT_LIMIT: usize = 500;
 /// Upper bound for the form value, so a typo cannot turn a bounded run into an accidental full pass.
@@ -69,6 +74,7 @@ const FORBIDDEN: (&str, &str) = (
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/admin/pdf-audit", get(page))
+        .route("/admin/pdf-audit/restore", post(restore))
         .route("/admin/pdf-audit/run", post(run))
         .route("/admin/pdf-audit/book/audit", post(book_audit))
         .route("/admin/pdf-audit/book/compress", post(book_compress))
@@ -212,9 +218,12 @@ pub struct CompressionRecord {
     pub at: String,
     #[serde(default)]
     pub replaced: bool,
-    /// SHA-256 of the library PDF a replacement overwrote. The original itself is not kept.
+    /// SHA-256 of the library PDF a replacement overwrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_sha256: Option<String>,
+    /// The replaced original, restorable until [`KEEP_ORIGINAL_DAYS`] pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 /// `<app.db dir>/processed_books/pdf_compression`, beside the other processed-book backups.
@@ -258,36 +267,6 @@ pub fn list_compressions(root: &Path) -> Vec<CompressionRecord> {
     records
 }
 
-/// The Ghostscript pass: colour and grey images above 300 dpi are downsampled, 1-bit scans (CCITT/JBIG2) are left
-/// alone because the audit never counts them as savings. `-dDetectDuplicateImages` (default) keeps shared images once.
-pub fn gs_command(program: &str, source: &Path, output: &Path, ppi: f64) -> Command {
-    let mut command = Command::new(program);
-    command
-        .args([
-            "-q",
-            "-dNOPAUSE",
-            "-dBATCH",
-            "-dSAFER",
-            "-sDEVICE=pdfwrite",
-            "-dCompatibilityLevel=1.7",
-            "-dAutoRotatePages=/None",
-            "-dDownsampleColorImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dDownsampleGrayImages=true",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dDownsampleMonoImages=false",
-        ])
-        // Ghostscript's -d switches take integers: "-dColorImageResolution=48.8" is ignored and nothing is
-        // downsampled (measured on book 28549). Round up so the long edge stays at or above the cap.
-        .arg(format!("-dColorImageResolution={}", ppi.ceil() as i64))
-        .arg(format!("-dGrayImageResolution={}", ppi.ceil() as i64))
-        .arg(format!("-sOutputFile={}", output.display()))
-        .arg(source);
-    command
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Compressed {
     pub pages: i64,
@@ -295,87 +274,46 @@ pub struct Compressed {
     pub after: i64,
 }
 
-fn tail_of(path: &Path, limit: usize) -> String {
-    let Ok(bytes) = std::fs::read(path) else {
-        return String::new();
-    };
-    let start = bytes.len().saturating_sub(limit);
-    String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
-}
-
-/// Compress one PDF into `output`. Removes `output` and fails when Ghostscript fails, the page count changes, or the
-/// result is not smaller. `cancelled` is polled while Ghostscript runs, and the child is killed when it turns true.
+/// Compress one PDF into `output` by re-encoding its JPEG and lossless scan images, downsampling the oversized ones. Only image streams change: text,
+/// fonts and page content are carried over as they are. (Rewriting through Ghostscript was measured to drop 2-9% of
+/// the words of scanned books' hidden text layer.) Fails, writing nothing, when the result would not be smaller.
 pub fn compress_pdf(
     source: &Path,
     output: &Path,
     lossy: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Compressed, String> {
-    compress_with("gs", source, output, lossy, cancelled)
-}
-
-/// [`compress_pdf`] with an explicit program, so a test can stand a script in for Ghostscript.
-fn compress_with(
-    program: &str,
-    source: &Path,
-    output: &Path,
-    lossy: bool,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Compressed, String> {
     let before = std::fs::metadata(source)
-        .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
+        .map(|metadata| metadata.len())
         .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
-    let document = Document::load(source)
+    if before > MAX_DOCUMENT_BYTES {
+        return Err("the file is too large to compress".to_owned());
+    }
+    let before = i64::try_from(before).unwrap_or(i64::MAX);
+    let mut document = Document::load(source)
         .map_err(|error| format!("cannot parse {}: {error}", source.display()))?;
+    if document.is_encrypted() {
+        return Err("the file is encrypted".to_owned());
+    }
     let pages = document.get_pages().len() as i64;
-    let ppi = compression_ppi(&document, lossy)?;
-    drop(document);
+    let mut changed = 0usize;
+    for (id, scale) in image_scales(&document, lossy)? {
+        if cancelled() {
+            return Err("cancelled".to_owned());
+        }
+        changed += usize::from(downsample(&mut document, id, scale));
+    }
+    if changed == 0 {
+        return Err("no gain: no image can be made smaller".to_owned());
+    }
     if let Some(directory) = output.parent() {
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     }
-    let log_path = output.with_extension("gs.log");
-    let log = std::fs::File::create(&log_path)
-        .map_err(|error| format!("cannot write {}: {error}", log_path.display()))?;
-    let mut child = gs_command(program, source, output, ppi)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(log))
-        .spawn()
-        .map_err(|error| format!("ghostscript is not available: {error}"))?;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if cancelled() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = std::fs::remove_file(output);
-                    let _ = std::fs::remove_file(&log_path);
-                    return Err("cancelled".to_owned());
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(output);
-                let _ = std::fs::remove_file(&log_path);
-                return Err(format!("ghostscript failed: {error}"));
-            }
-        }
-    };
-    if !status.success() {
-        let tail = tail_of(&log_path, 2000);
+    if let Err(error) = document.save(output) {
         let _ = std::fs::remove_file(output);
-        let _ = std::fs::remove_file(&log_path);
-        let reason = if tail.is_empty() {
-            format!("ghostscript failed ({status})")
-        } else {
-            format!("ghostscript failed ({status}): {tail}")
-        };
-        return Err(reason);
+        return Err(format!("cannot write {}: {error}", output.display()));
     }
-    let _ = std::fs::remove_file(&log_path);
+    drop(document);
     let after = std::fs::metadata(output)
         .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX))
         .unwrap_or(0);
@@ -404,6 +342,115 @@ fn compress_with(
     })
 }
 
+/// Re-encode one 8-bit grey or RGB image XObject as JPEG, downsampled by `scale` when below one. JPEG images must
+/// get a tenth smaller; lossless (Flate) ones at least half, which scans do and flat line art does not. Anything else
+/// (other codecs, CMYK, palettes, colour-key masks, premultiplied soft masks) is left as it is.
+fn downsample(document: &mut Document, id: ObjectId, scale: f64) -> bool {
+    let Ok(stream) = document.get_object(id).and_then(Object::as_stream) else {
+        return false;
+    };
+    let colour_key = stream
+        .dict
+        .get(b"Mask")
+        .ok()
+        .and_then(|mask| document.dereference(mask).ok())
+        .is_some_and(|(_, mask)| mask.as_array().is_ok());
+    let matte = stream
+        .dict
+        .get(b"SMask")
+        .ok()
+        .and_then(|mask| document.dereference(mask).ok())
+        .and_then(|(_, mask)| mask.as_stream().ok())
+        .is_some_and(|mask| mask.dict.has(b"Matte"));
+    if colour_key || matte {
+        return false;
+    }
+    let filters = filter_names(document, &stream.dict);
+    let (decoded, lossless) = if filters == [b"DCTDecode".to_vec()] {
+        let jpeg =
+            image::load_from_memory_with_format(&stream.content, image::ImageFormat::Jpeg).ok();
+        (jpeg, false)
+    } else if filters == [b"FlateDecode".to_vec()] {
+        (flate_image(document, stream), true)
+    } else {
+        return false;
+    };
+    let Some(decoded) = decoded
+        .filter(|image| matches!(image.color(), image::ColorType::L8 | image::ColorType::Rgb8))
+    else {
+        return false;
+    };
+    let size = |pixels: u32| ((f64::from(pixels) * scale).ceil() as u32).max(1);
+    let (width, height) = (size(decoded.width()), size(decoded.height()));
+    let resized = if scale < 1.0 {
+        decoded.resize_exact(width, height, image::imageops::FilterType::CatmullRom)
+    } else {
+        decoded
+    };
+    let mut bytes = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+    let limit = stream.content.len() * if lossless { 5 } else { 9 } / 10;
+    if resized.write_with_encoder(encoder).is_err() || bytes.len() >= limit {
+        return false;
+    }
+    let Ok(stream) = document.get_object_mut(id).and_then(Object::as_stream_mut) else {
+        return false;
+    };
+    stream.dict.set("Width", i64::from(width));
+    stream.dict.set("Height", i64::from(height));
+    stream.dict.set("BitsPerComponent", 8i64);
+    stream
+        .dict
+        .set("Filter", Object::Name(b"DCTDecode".to_vec()));
+    stream.dict.remove(b"DecodeParms");
+    stream.set_content(bytes);
+    true
+}
+
+/// The pixels of a Flate image in a grey or RGB colour space (device or ICC). `None` for anything whose samples are
+/// not plainly `width * height * components` bytes.
+fn flate_image(document: &Document, stream: &lopdf::Stream) -> Option<image::DynamicImage> {
+    let dict = &stream.dict;
+    if number(document, dict, b"BitsPerComponent") != Some(8) || dict.has(b"Decode") {
+        return None;
+    }
+    // lopdf undoes the PNG predictors, not the TIFF one.
+    let tiff_predictor = dict
+        .get(b"DecodeParms")
+        .ok()
+        .and_then(|value| document.dereference(value).ok())
+        .and_then(|(_, value)| value.as_dict().ok())
+        .and_then(|parms| number(document, parms, b"Predictor"))
+        == Some(2);
+    if tiff_predictor {
+        return None;
+    }
+    let (_, space) = document.dereference(dict.get(b"ColorSpace").ok()?).ok()?;
+    let components = match space {
+        Object::Name(name) if name == b"DeviceGray" => 1,
+        Object::Name(name) if name == b"DeviceRGB" => 3,
+        Object::Array(items) if items.first()?.as_name().ok()? == b"ICCBased" => {
+            let (_, profile) = document.dereference(items.get(1)?).ok()?;
+            number(document, &profile.as_stream().ok()?.dict, b"N")?
+        }
+        _ => return None,
+    };
+    let width = u32::try_from(number(document, dict, b"Width")?).ok()?;
+    let height = u32::try_from(number(document, dict, b"Height")?).ok()?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(usize::try_from(components).ok()?)?;
+    let pixels = stream.decompressed_content_with_limit(expected).ok()?;
+    if pixels.len() != expected {
+        return None;
+    }
+    match components {
+        1 => image::GrayImage::from_raw(width, height, pixels).map(Into::into),
+        3 => image::RgbImage::from_raw(width, height, pixels).map(Into::into),
+        _ => None,
+    }
+}
+
 // ------------------------------------------------------------------------------------------------ analysis
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -415,6 +462,8 @@ pub struct Facts {
     pub hi_res_bytes: i64,
     pub text_pages: i64,
     pub estimate: i64,
+    /// Every image placement can be read, which compression requires.
+    pub verifiable: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -468,7 +517,7 @@ enum Operand {
 }
 
 /// The pixel-scale factor the re-encode would use for one placed image: `1.0` when neither dimension is above
-/// [`TARGET_DPI`], smaller when it is. Ghostscript scales both dimensions independently to the target.
+/// [`TARGET_DPI`], smaller when it is. Both dimensions are judged on their own.
 pub fn scale_factor(dpi_x: f64, dpi_y: f64) -> f64 {
     if !(dpi_x.is_finite() && dpi_y.is_finite()) || dpi_x <= 0.0 || dpi_y <= 0.0 {
         return 1.0;
@@ -523,7 +572,10 @@ pub fn analyse_pdf(path: &Path, size: i64) -> Result<Facts, &'static str> {
 }
 
 pub fn analyse_document(document: &Document) -> Facts {
-    let mut facts = Facts::default();
+    let mut facts = Facts {
+        verifiable: image_scales(document, false).is_ok(),
+        ..Facts::default()
+    };
     let mut factors: std::collections::HashMap<ObjectId, f64> = std::collections::HashMap::new();
     for (_, page_id) in document.get_pages() {
         facts.pages += 1;
@@ -572,48 +624,50 @@ pub fn analyse_document(document: &Document) -> Facts {
 /// cut 37% of a 12-page sample at 42.7 dB PSNR against the original, 2048 px cut 64% at 41.3 dB.
 pub const LOSSY_MAX_EDGE_PX: f64 = 3000.0;
 
-/// Ghostscript uses one resolution for the document. Every draw (including repeated uses
-/// at different sizes) contributes a lower bound. Never guess from MediaBox for a rewrite.
-fn compression_ppi(document: &Document, lossy: bool) -> Result<f64, String> {
-    let mut floor = 0.0_f64;
-    let mut largest = LOSSY_MAX_EDGE_PX;
-    let mut target = None;
-    let mut highest = 0.0_f64;
+/// The scale of each colour or grey image: below one when it is placed above the target. An image is sized for its largest draw: normal
+/// mode keeps [`TARGET_DPI`], lossy mode also caps the long edge at [`LOSSY_MAX_EDGE_PX`], and both keep the OCR
+/// floor of [`OCR_MIN_EDGE_PX`] (or every pixel of a smaller image). Fails when a page cannot be read, because an
+/// image might be drawn large there.
+fn image_scales(document: &Document, lossy: bool) -> Result<Vec<(ObjectId, f64)>, String> {
+    // Per image: the long edge in pixels and the scale its most demanding draw needs.
+    let mut images: BTreeMap<ObjectId, (f64, f64)> = BTreeMap::new();
     let mut form_path = Vec::new();
     for (page, page_id) in document.get_pages() {
-        let mut visit = |_: ObjectId, image: ImageFacts, matrix: Matrix| {
-            if image.mono {
+        let mut visit = |id: ObjectId, image: ImageFacts, matrix: Matrix| {
+            // Inline images have no object and stay in their content stream.
+            if image.mono || id == (0, 0) {
                 return;
             }
-            let (edge, points) = if image.width > image.height {
-                (image.width, matrix.a.hypot(matrix.b))
-            } else {
-                (image.height, matrix.c.hypot(matrix.d))
-            };
-            let edge = edge as f64;
-            let dpi = edge * 72.0 / points;
-            floor = floor.max(edge.min(OCR_MIN_EDGE_PX) * 72.0 / points);
-            highest = highest.max(dpi);
-            if edge > largest {
-                largest = edge;
-                target = Some(LOSSY_MAX_EDGE_PX * 72.0 / points);
-            }
+            let dpi_x = image.width as f64 * 72.0 / matrix.a.hypot(matrix.b);
+            let dpi_y = image.height as f64 * 72.0 / matrix.c.hypot(matrix.d);
+            let needed = TARGET_DPI / dpi_x.min(dpi_y);
+            let entry = images
+                .entry(id)
+                .or_insert((image.width.max(image.height) as f64, 0.0));
+            entry.1 = entry.1.max(needed);
         };
         walk_page_content(document, page_id, &mut visit, &mut form_path)
             .ok_or_else(|| format!("cannot verify image placement on page {page} for OCR"))?;
     }
-    let wanted = if lossy {
-        target.ok_or_else(|| format!("no colour or grey image exceeds {LOSSY_MAX_EDGE_PX} px"))?
-    } else {
-        TARGET_DPI
-    };
-    let ppi = wanted.max(floor).ceil();
-    if !ppi.is_finite() || (lossy && ppi >= highest) {
-        return Err(format!(
-            "cannot shrink images within the {OCR_MIN_EDGE_PX} px OCR floor"
-        ));
-    }
-    Ok(ppi)
+    Ok(images
+        .into_iter()
+        .map(|(id, (edge, needed))| {
+            let mut scale = needed;
+            if lossy {
+                scale = scale.min(LOSSY_MAX_EDGE_PX / edge);
+            }
+            scale = scale.max(OCR_MIN_EDGE_PX.min(edge) / edge);
+            // A few percent is not worth resampling.
+            (
+                id,
+                if scale.is_finite() && scale < 0.95 {
+                    scale
+                } else {
+                    1.0
+                },
+            )
+        })
+        .collect())
 }
 
 /// Walk the page's content operators, tracking `cm`/`q`/`Q` and resolving `Do` to image and form XObjects.
@@ -676,7 +730,14 @@ fn walk_content(
                 current = matrix.multiply(current);
             }
         }
-        b"BI" => complete = false,
+        // An inline image: `BI <dictionary> ID <data> EI`, drawn like any other at the current matrix.
+        b"ID" => match inline_image(operands) {
+            Some(facts) => {
+                visit((0, 0), facts, current);
+                seen += 1;
+            }
+            None => complete = false,
+        },
         b"Do" => {
             let Some(Operand::Name(name)) = operands.last() else {
                 complete = false;
@@ -755,6 +816,30 @@ fn walk_content(
         _ => {}
     });
     complete.then_some(seen)
+}
+
+/// Size of an inline image from the operands between `BI` and `ID`.
+fn inline_image(operands: &[Operand]) -> Option<ImageFacts> {
+    let value = |long: &[u8], short: &[u8]| {
+        operands.windows(2).find_map(|pair| match pair {
+            [Operand::Name(key), Operand::Number(value)] if key == long || key == short => {
+                Some(*value as i64)
+            }
+            _ => None,
+        })
+    };
+    let (width, height) = (value(b"Width", b"W")?, value(b"Height", b"H")?);
+    (width > 0 && height > 0).then(|| ImageFacts {
+        bytes: 0,
+        width,
+        height,
+        // A stencil mask has no bit depth; `/IM true` is not a number or a name, so it leaves `/IM` alone.
+        mono: value(b"BitsPerComponent", b"BPC") == Some(1)
+            || operands.windows(2).any(|pair| {
+                matches!(pair, [Operand::Name(key), Operand::Name(value)]
+                    if (key == b"IM" || key == b"ImageMask") && value == b"true")
+            }),
+    })
 }
 
 fn xobject<'a>(
@@ -1097,11 +1182,29 @@ fn iterate_operators(data: &[u8], mut visit: impl FnMut(&[u8], &[Operand])) {
                     operands.push(Operand::Number(value));
                     continue;
                 }
+                if matches!(token, b"true" | b"false" | b"null") {
+                    operands.push(Operand::Name(token.to_vec()));
+                    continue;
+                }
                 visit(token, &operands);
                 operands.clear();
+                if token == b"ID" {
+                    index = after_inline_data(data, index);
+                }
             }
         }
     }
+}
+
+/// The position after the `EI` that ends inline image data starting at `from`: binary data is not operators.
+fn after_inline_data(data: &[u8], from: usize) -> usize {
+    (from + 1..data.len().saturating_sub(1))
+        .find(|&at| {
+            data[at..].starts_with(b"EI")
+                && data[at - 1].is_ascii_whitespace()
+                && data.get(at + 2).is_none_or(|&next| is_delimiter(next))
+        })
+        .map_or(data.len(), |at| at + 2)
 }
 
 fn is_delimiter(byte: u8) -> bool {
@@ -1212,7 +1315,11 @@ fn audit_entry(book: &PdfBook, library: &Path, previous: Option<&BookAudit>) -> 
                     hi_res_bytes: facts.hi_res_bytes,
                     text_pages: facts.text_pages,
                     estimate: facts.estimate,
-                    reason: reason(size, facts.images, facts.text_pages, facts.estimate).to_owned(),
+                    reason: match reason(size, facts.images, facts.text_pages, facts.estimate) {
+                        "candidate" if !facts.verifiable => "unverifiable",
+                        reason => reason,
+                    }
+                    .to_owned(),
                     ..BookAudit::default()
                 },
                 Err(reason) => BookAudit {
@@ -1397,6 +1504,8 @@ pub struct PdfCompress {
     pub library: PathBuf,
     pub root: PathBuf,
     pub app_db: PathBuf,
+    pub ocr_cache: PathBuf,
+    pub report_path: PathBuf,
     pub user_id: i64,
     pub ip: String,
     pub replace: bool,
@@ -1429,6 +1538,8 @@ impl PdfCompress {
             library: settings.book_path().to_path_buf(),
             root: compression_root(&state.app_db),
             app_db: state.app_db.clone(),
+            ocr_cache: state.ocr_cache_directory.clone(),
+            report_path: report_path(state),
             user_id: actor.0,
             ip: actor.1,
             replace,
@@ -1447,12 +1558,40 @@ impl Job for PdfCompress {
     }
 
     fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        self.compress(ctx)
+    }
+}
+
+/// A book whose file was refused (unreadable placement, no gain, visible difference) stops being offered as a
+/// candidate until the file changes. Failures of the machine, such as a full disk, leave it listed.
+fn mark_refused(report_path: &Path, book: i64) {
+    let Some(mut report) = load_report(report_path) else {
+        return;
+    };
+    let Some(entry) = report.books.get_mut(&book.to_string()) else {
+        return;
+    };
+    if entry.reason != "candidate" {
+        return;
+    }
+    entry.reason = "refused".to_owned();
+    report.summary = summarize(&report, report.summary.elapsed_seconds as u64);
+    if let Err(error) = save_report(report_path, &report) {
+        tracing::warn!(book, %error, "cannot update the PDF audit report");
+    }
+}
+
+impl PdfCompress {
+    fn compress(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        // Behind page serving: a large scan is minutes of image work.
+        let _priority = crate::gallery::LowerPriority::enter();
+        purge_originals(&self.library);
         let book = load_pdf(&self.metadata_db, self.book)?
             .ok_or_else(|| format!("Book {} has no PDF format", self.book))?;
         let source = find_pdf(&self.library, &book.path, &book.name)
             .ok_or_else(|| format!("The PDF of book {} is missing on disk", self.book))?;
         // A replace must start from an intact original (it matches its recorded checksum); its hash goes to the audit
-        // row because the original is DELETED by the swap. Checked before Ghostscript runs, so a refusal costs seconds.
+        // row because the original is DELETED by the swap. Checked before compressing, so a refusal costs seconds.
         let original_sha256 = if self.replace {
             ctx.message(format!(
                 "Checking the original of book {} against its checksum",
@@ -1484,9 +1623,18 @@ impl Job for PdfCompress {
             book.id,
             megabytes(book.size)
         ));
-        let compressed = compress_pdf(&source, &output, self.lossy, &|| ctx.cancelled())?;
+        let compressed = compress_pdf(&source, &output, self.lossy, &|| ctx.cancelled())
+            .inspect_err(|error| {
+                if ["cannot verify image placement", "no gain", "did not verify"]
+                    .iter()
+                    .any(|refusal| error.contains(refusal))
+                {
+                    mark_refused(&self.report_path, book.id);
+                }
+            })?;
         if self.replace && !worth_replacing(compressed.before, compressed.after) {
             let _ = std::fs::remove_file(&output);
+            mark_refused(&self.report_path, book.id);
             return Err(format!(
                 "gain too small to replace the library PDF: {} -> {} (needs at least {} and {}%); the original is unchanged",
                 megabytes(compressed.before),
@@ -1495,8 +1643,24 @@ impl Job for PdfCompress {
                 MIN_SAVING_PERCENT
             ));
         }
+        let mut kept = None;
         if let Some(hash) = &original_sha256 {
-            // Ghostscript can take minutes. Don't overwrite a newer file or commit a cancelled job.
+            ctx.message(format!(
+                "Comparing {} pages of book {} with the original",
+                compressed.pages, book.id
+            ));
+            if let Err(error) =
+                crate::pdf_verify::same_content(&source, &output, compressed.pages, &|| {
+                    ctx.cancelled()
+                })
+            {
+                let _ = std::fs::remove_file(&output);
+                if !ctx.cancelled() {
+                    mark_refused(&self.report_path, book.id);
+                }
+                return Err(format!("{error}; the original is unchanged"));
+            }
+            // Compression can take minutes. Don't overwrite a newer file or commit a cancelled job.
             let current = crate::fixity::scan_file(&source, "pdf", &|| ctx.cancelled());
             if !matches!(&current, Ok(Some(scan)) if scan.sha256 == *hash) || ctx.cancelled() {
                 let _ = std::fs::remove_file(&output);
@@ -1508,14 +1672,27 @@ impl Job for PdfCompress {
                     _ => "cancelled".to_owned(),
                 });
             }
+            let original = original_path(&self.library, book.id)?;
+            let old = identity(&source)?;
+            let old_source = crate::gallery::source(&source);
             replace_library_pdf(
                 &self.metadata_db,
                 &self.app_db,
                 &source,
                 &output,
+                &original,
                 book.id,
                 compressed.after,
             )?;
+            carry_derived(
+                &self.ocr_cache,
+                &self.app_db,
+                &book,
+                &source,
+                old,
+                old_source.ok(),
+            );
+            kept = Some(original.display().to_string());
             crate::fixity::record_path(&self.app_db, &self.library, book.id, "PDF", &source);
             crate::authdb::audit_resource(
                 &self.app_db,
@@ -1524,7 +1701,7 @@ impl Job for PdfCompress {
                 "book",
                 Some(&book.id.to_string()),
                 &format!(
-                    "{} -> {} bytes, {} pages; library PDF replaced, original deleted (sha256 {}){}",
+                    "{} -> {} bytes, {} pages; library PDF replaced, original kept {KEEP_ORIGINAL_DAYS} days (sha256 {}){}",
                     compressed.before,
                     compressed.after,
                     compressed.pages,
@@ -1549,6 +1726,7 @@ impl Job for PdfCompress {
             at: Utc::now().to_rfc3339(),
             replaced: self.replace,
             original_sha256,
+            kept,
         };
         save_compression(&self.root, &record)?;
         ctx.progress(1.0);
@@ -1561,7 +1739,7 @@ impl Job for PdfCompress {
                 / compressed.before.max(1) as f64,
             compressed.pages,
             if self.replace {
-                "; the library PDF was replaced and the original was deleted"
+                "; the library PDF was replaced; the original can be restored for 30 days"
             } else {
                 "; the library file is unchanged"
             }
@@ -1575,7 +1753,7 @@ pub const BULK_MAX_BOOKS: usize = 100;
 
 const BULK_NAME: &str = "PDF Bulk Compression";
 
-/// Many [`PdfCompress`] runs as one task, one book at a time, so Ghostscript never runs several times at once. A book
+/// Many [`PdfCompress`] runs as one task, one book at a time, so several large files are never in memory at once. A book
 /// that fails (gain too small, changed checksum, missing file) is counted and the rest continue.
 pub struct PdfBulkCompress {
     pub books: Vec<PdfCompress>,
@@ -1624,24 +1802,101 @@ impl Job for PdfBulkCompress {
     }
 }
 
-/// Both paths are unique siblings of the library PDF. A hard link keeps the original inode
-/// available for atomic rollback without copying it or reusing a previous job's backup.
+/// `<book files>/.pdf-originals/<book>-<unix seconds>.pdf`, a new name for one replaced original.
+fn original_path(library: &Path, book: i64) -> Result<PathBuf, String> {
+    let directory = library.join(ORIGINALS_DIR);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    let mut stamp = Utc::now().timestamp();
+    loop {
+        let path = directory.join(format!("{book}-{stamp}.pdf"));
+        if !path.exists() {
+            return Ok(path);
+        }
+        stamp += 1;
+    }
+}
+
+/// Delete originals older than [`KEEP_ORIGINAL_DAYS`]. The age is in the name: a hard link keeps the file's own mtime.
+pub fn purge_originals(library: &Path) {
+    let Ok(directory) = std::fs::read_dir(library.join(ORIGINALS_DIR)) else {
+        return;
+    };
+    let oldest = Utc::now().timestamp() - KEEP_ORIGINAL_DAYS * 24 * 3600;
+    for entry in directory.flatten() {
+        let name = entry.file_name();
+        let stamp = name.to_str().and_then(|name| {
+            name.strip_suffix(".pdf")?
+                .split_once('-')?
+                .1
+                .parse::<i64>()
+                .ok()
+        });
+        if stamp.is_some_and(|stamp| stamp < oldest)
+            && let Err(error) = std::fs::remove_file(entry.path())
+        {
+            tracing::warn!(path = %entry.path().display(), %error, "cannot remove an expired PDF original");
+        }
+    }
+}
+
+fn identity(path: &Path) -> Result<(u64, u128), String> {
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    let mtime =
+        crate::ocr_status::mtime_ns(&metadata).ok_or("the file has no modification time")?;
+    Ok((metadata.len(), mtime))
+}
+
+/// OCR text and scanned photographs belong to the pages, not to the bytes: move both to the new file identity.
+fn carry_derived(
+    ocr_cache: &Path,
+    app_db: &Path,
+    book: &PdfBook,
+    path: &Path,
+    old: (u64, u128),
+    old_source: Option<String>,
+) {
+    let carried = identity(path).and_then(|new| {
+        crate::ocr_extract::carry_pdf_cache(ocr_cache, book.id, &book.name, old, new)
+            .map_err(|error| error.to_string())
+    });
+    if let Err(error) = carried {
+        tracing::warn!(book = book.id, %error, "cannot carry the OCR text to the rewritten PDF");
+    }
+    let (Some(old_source), Ok(new_source)) = (old_source, crate::gallery::source(path)) else {
+        return;
+    };
+    if !crate::gallery::path(app_db).is_file() {
+        return;
+    }
+    if let Err(error) = crate::gallery::open(app_db).and_then(|conn| {
+        conn.execute(
+            "UPDATE scans SET source = ?3 WHERE book = ?1 AND format = 'pdf' AND source = ?2",
+            rusqlite::params![book.id, old_source, new_source],
+        )
+    }) {
+        tracing::warn!(book = book.id, %error, "cannot keep the scanned photographs of the rewritten PDF");
+    }
+}
+
+/// `compressed` is a unique sibling of the library PDF. `original` is linked to the original inode first, which both
+/// keeps it restorable and makes rollback atomic.
 fn replace_library_pdf(
     metadata_db: &Path,
     app_db: &Path,
     source: &Path,
     compressed: &Path,
+    original: &Path,
     book: i64,
     size: i64,
 ) -> Result<(), String> {
-    let backup = compressed.with_extension("rollback");
-    if let Err(error) = std::fs::hard_link(source, &backup) {
+    if let Err(error) = std::fs::hard_link(source, original) {
         let _ = std::fs::remove_file(compressed);
         return Err(format!("cannot stage the original for rollback: {error}"));
     }
     if let Err(error) = std::fs::rename(compressed, source) {
         let _ = std::fs::remove_file(compressed);
-        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::remove_file(original);
         return Err(format!("cannot replace the library PDF: {error}"));
     }
     let update = (|| -> rusqlite::Result<()> {
@@ -1666,14 +1921,14 @@ fn replace_library_pdf(
         tx.commit()
     })();
     if let Err(error) = update {
-        if std::fs::rename(&backup, source).is_ok() {
+        if std::fs::rename(original, source).is_ok() {
             return Err(format!(
                 "metadata update failed ({error}); the original was restored"
             ));
         }
         return Err(format!(
             "library PDF replaced but the metadata update failed ({error}) and the original could not be restored; it is at {}",
-            backup.display()
+            original.display()
         ));
     }
     // The book's format changed size; the duplicate scan recomputes it (see format_upload).
@@ -1683,9 +1938,6 @@ fn replace_library_pdf(
              ON CONFLICT(id) DO UPDATE SET scan_pending = 1",
             [],
         );
-    }
-    if let Err(error) = std::fs::remove_file(&backup) {
-        tracing::warn!(path = %backup.display(), %error, "PDF replaced but original could not be removed");
     }
     Ok(())
 }
@@ -1909,7 +2161,7 @@ async fn book_audit(
     }
 }
 
-/// Queue Ghostscript for one book. `replace=1` (the editor's button) swaps the library PDF; the audit page's buttons
+/// Queue the compression of one book. `replace=1` (the editor's button) swaps the library PDF; the audit page's buttons
 /// leave the library alone and only keep the copy.
 async fn book_compress(
     State(state): State<Arc<AppState>>,
@@ -1921,14 +2173,10 @@ async fn book_compress(
             Ok(value) => value,
             Err(response) => return response,
         };
-    let already = state
-        .queue()
-        .tasks()
-        .iter()
-        .any(|task| {
-            !task.stat.dead()
-                && (task.name == BULK_NAME || task.name == format!("PDF Compression: book {id}"))
-        });
+    let already = state.queue().tasks().iter().any(|task| {
+        !task.stat.dead()
+            && (task.name == BULK_NAME || task.name == format!("PDF Compression: book {id}"))
+    });
     if already {
         return redirect(&format!("/admin/pdf-audit?book={id}&compressing=1"), None);
     }
@@ -1971,9 +2219,8 @@ async fn bulk_compress(
     }
     let flag = |name: &str, on: &str| form.iter().any(|(key, value)| key == name && value == on);
     let (replace, lossy) = (flag("replace", "1"), flag("lossy", "1"));
-    let refuse = |message: &str| {
-        redirect(&format!("/admin/pdf-audit?error={}", encode(message)), None)
-    };
+    let refuse =
+        |message: &str| redirect(&format!("/admin/pdf-audit?error={}", encode(message)), None);
     let mut ids: Vec<i64> = form
         .iter()
         .filter(|(key, _)| key == "ids")
@@ -1988,7 +2235,7 @@ async fn bulk_compress(
         return refuse("At most 100 books at a time");
     }
     if replace && !flag("confirm", "yes") {
-        return refuse("Tick the box confirming that the originals will be deleted");
+        return refuse("Tick the box confirming that the library PDFs will be replaced");
     }
     if state.queue().tasks().iter().any(|task| {
         !task.stat.dead()
@@ -2004,13 +2251,114 @@ async fn bulk_compress(
     let books = ids
         .iter()
         .map(|&id| {
-            PdfCompress::from_state(&state, &settings, id, (admin.id, ip.clone()), replace, lossy)
+            PdfCompress::from_state(
+                &state,
+                &settings,
+                id,
+                (admin.id, ip.clone()),
+                replace,
+                lossy,
+            )
         })
         .collect();
     state
         .queue()
         .add(Some(&admin.name), PdfBulkCompress { books }, false);
     redirect("/admin/pdf-audit?compressing=1", None)
+}
+
+/// Put the kept original back in place of the compressed PDF of one book.
+fn restore_original(job: &PdfCompress) -> Result<(), String> {
+    let mut record = load_compression(&job.root, job.book)
+        .ok_or_else(|| format!("Book {} has no compression record", job.book))?;
+    let original = record
+        .kept
+        .as_ref()
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .ok_or_else(|| format!("The original of book {} is no longer kept", job.book))?;
+    let book = load_pdf(&job.metadata_db, job.book)?
+        .ok_or_else(|| format!("Book {} has no PDF format", job.book))?;
+    let source = find_pdf(&job.library, &book.path, &book.name)
+        .ok_or_else(|| format!("The PDF of book {} is missing on disk", job.book))?;
+    // Only undo what this replacement wrote: a newer upload must not be overwritten.
+    crate::fixity::gate_replace(&job.app_db, &job.library, book.id, "PDF", &source, &|| {
+        false
+    })?;
+    if identity(&source)?.0 != record.after as u64 {
+        return Err("the library PDF changed after it was compressed".to_owned());
+    }
+    let old = identity(&source)?;
+    let old_source = crate::gallery::source(&source).ok();
+    let staged = source.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::hard_link(&original, &staged)
+        .map_err(|error| format!("cannot stage the original: {error}"))?;
+    let undone = original_path(&job.library, book.id)?;
+    let size = i64::try_from(identity(&original)?.0).unwrap_or(i64::MAX);
+    replace_library_pdf(
+        &job.metadata_db,
+        &job.app_db,
+        &source,
+        &staged,
+        &undone,
+        book.id,
+        size,
+    )?;
+    let _ = std::fs::remove_file(&undone);
+    let _ = std::fs::remove_file(&original);
+    carry_derived(&job.ocr_cache, &job.app_db, &book, &source, old, old_source);
+    crate::fixity::record_path(&job.app_db, &job.library, book.id, "PDF", &source);
+    crate::authdb::audit_resource(
+        &job.app_db,
+        job.user_id,
+        "pdf_restore",
+        "book",
+        Some(&book.id.to_string()),
+        &format!("original restored: {} -> {size} bytes", record.after),
+        &job.ip,
+    );
+    record.replaced = false;
+    record.kept = None;
+    save_compression(&job.root, &record)
+}
+
+async fn restore(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    let (admin, id, _, _) =
+        match book_form(&state, &headers, &body, "/admin/pdf-audit/restore").await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+    let busy = state.queue().tasks().iter().any(|task| {
+        !task.stat.dead()
+            && (task.name == BULK_NAME || task.name == format!("PDF Compression: book {id}"))
+    });
+    let outcome = if busy {
+        Err("A compression of this book is queued or running".to_owned())
+    } else {
+        match state.settings().await {
+            Ok(settings) => {
+                let job = PdfCompress::from_state(
+                    &state,
+                    &settings,
+                    id,
+                    (admin.id, request_ip(&headers)),
+                    false,
+                    false,
+                );
+                tokio::task::spawn_blocking(move || restore_original(&job))
+                    .await
+                    .unwrap_or_else(|_| Err("the restore failed".to_owned()))
+            }
+            Err(_) => Err("settings".to_owned()),
+        }
+    };
+    match outcome {
+        Ok(()) => redirect(&format!("/admin/pdf-audit?restored={id}"), None),
+        Err(message) => redirect(
+            &format!("/admin/pdf-audit?error={}", encode(&message)),
+            None,
+        ),
+    }
 }
 
 /// The compressed copy of one book, as a download. `private, no-store`: the object is derived data the admin asked for.
@@ -2105,18 +2453,29 @@ fn render_page(
     let english = admin.locale.starts_with("en");
     let label = |en: &'static str, id: &'static str| if english { en } else { id };
     let result = |record: &CompressionRecord| {
-        if record.output.is_some() {
+        if record.replaced
+            && record
+                .kept
+                .as_ref()
+                .is_some_and(|path| Path::new(path).is_file())
+        {
+            format!(
+                "<form method=\"post\" action=\"/admin/pdf-audit/restore\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{}\">\
+                 <input type=\"hidden\" name=\"book\" value=\"{}\">\
+                 <button type=\"submit\">{}</button></form>",
+                e(csrf),
+                record.book,
+                label("Restore original", "Pulihkan berkas asli")
+            )
+        } else if record.output.is_some() {
             format!(
                 "<a href=\"/admin/pdf-audit/compressed/{}\">{}</a>",
                 record.book,
                 label("Download", "Unduh")
             )
         } else {
-            label(
-                "Library PDF replaced; original deleted",
-                "PDF perpustakaan diganti; berkas asli dihapus",
-            )
-            .to_owned()
+            label("Library PDF replaced", "PDF perpustakaan diganti").to_owned()
         }
     };
     let mut out = String::new();
@@ -2150,6 +2509,15 @@ fn render_page(
             label(
                 "Audit queued. Watch its progress on the Tasks page.",
                 "Audit dimasukkan ke antrean. Pantau kemajuannya di halaman Tasks."
+            )
+        ));
+    }
+    if query.contains_key("restored") {
+        out.push_str(&format!(
+            "<p role=\"status\">{}</p>",
+            label(
+                "The original PDF was restored.",
+                "PDF asli sudah dipulihkan."
             )
         ));
     }
@@ -2230,8 +2598,8 @@ fn render_page(
          onclick=\"return confirm('{}')\">{}</button>\
          <button type=\"submit\">{}</button></div></form>",
         label(
-            "Replace the library PDF with the compressed one? The original is deleted and cannot be recovered from this server.",
-            "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli dihapus dan tidak dapat dipulihkan dari server ini."
+            "Replace the library PDF with the compressed one? The original is kept for 30 days.",
+            "Ganti PDF di perpustakaan dengan yang terkompresi? Berkas asli disimpan 30 hari."
         ),
         label("Compress and replace PDF", "Kompres dan ganti PDF"),
         label("Make a copy only", "Hanya buat salinan"),
@@ -2239,10 +2607,12 @@ fn render_page(
     out.push_str(&format!(
         "<p class=\"plain-muted\">{}</p>",
         label(
-            "Replacement deletes the original and requires savings of at least 1 MiB and 5%. Both modes protect \
+            "Replacement requires savings of at least 1 MiB and 5%, compares every page and the text layer with the original, and keeps the original for 30 days. JPEG and lossless scan images \
+             are re-encoded at quality 75; text and page content are untouched. Both modes protect \
              2500 px on the long edge or the original size if smaller. OCR accuracy is not checked. Choose a copy \
              to review the result before changing the library.",
-            "Penggantian menghapus berkas asli dan harus menghemat minimal 1 MiB dan 5%. Kedua mode mempertahankan \
+            "Penggantian harus menghemat minimal 1 MiB dan 5%, membandingkan setiap halaman dan lapisan teks dengan berkas asli, dan menyimpan berkas asli 30 hari. Gambar JPEG dan pindaian tanpa rugi \
+             dikodekan ulang pada mutu 75; teks dan isi halaman tidak diubah. Kedua mode mempertahankan \
              2500 piksel pada sisi panjang atau ukuran asli bila lebih kecil. Akurasi OCR tidak diuji. Buat salinan \
              untuk memeriksa hasil tanpa mengubah perpustakaan."
         )
@@ -2448,8 +2818,8 @@ fn render_page(
                         "Perkecil juga gambar halaman besar (target sisi panjang 3000 px). Tepi teks bisa kurang tajam."
                     ),
                     label(
-                        "For replacement: I understand the original PDFs are deleted and cannot be recovered from this server.",
-                        "Untuk penggantian: saya paham PDF asli dihapus dan tidak dapat dipulihkan dari server ini."
+                        "For replacement: I understand the library PDFs are replaced; originals are kept for 30 days.",
+                        "Untuk penggantian: saya paham PDF di perpustakaan diganti; berkas asli disimpan 30 hari."
                     ),
                     label("Compress and replace selected", "Kompres dan ganti yang dipilih"),
                     label("Make copies only", "Hanya buat salinan"),
@@ -2530,13 +2900,17 @@ mod tests {
         let compressed = book_dir.join(".compressed.tmp");
         std::fs::write(&compressed, b"smaller").unwrap();
 
-        assert!(replace_library_pdf(&metadata, &app, &source, &compressed, 2, 7).is_err());
+        let original = dir.path().join("kept.pdf");
+        assert!(
+            replace_library_pdf(&metadata, &app, &source, &compressed, &original, 2, 7).is_err()
+        );
         assert_eq!(std::fs::read(&source).unwrap(), b"original-bytes");
         assert_eq!(std::fs::read_dir(&book_dir).unwrap().count(), 1);
 
         std::fs::write(&compressed, b"smaller").unwrap();
-        replace_library_pdf(&metadata, &app, &source, &compressed, 1, 7).unwrap();
+        replace_library_pdf(&metadata, &app, &source, &compressed, &original, 1, 7).unwrap();
         assert_eq!(std::fs::read(&source).unwrap(), b"smaller");
+        assert_eq!(std::fs::read(&original).unwrap(), b"original-bytes");
         assert_eq!(std::fs::read_dir(&book_dir).unwrap().count(), 1);
         let conn = rusqlite::Connection::open(&metadata).unwrap();
         let (size, dirty, modified): (i64, i64, String) = conn
@@ -2817,26 +3191,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ghostscript_command_downsamples_colour_and_grey_only() {
-        let command = gs_command("gs", Path::new("/in.pdf"), Path::new("/out x.pdf"), 300.0);
-        let args: Vec<String> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        for expected in [
-            "-sDEVICE=pdfwrite",
-            "-dColorImageResolution=300",
-            "-dGrayImageResolution=300",
-            "-dDownsampleMonoImages=false",
-            "-sOutputFile=/out x.pdf",
-            "/in.pdf",
-        ] {
-            assert!(args.iter().any(|arg| arg == expected), "{expected}");
-        }
-        assert_eq!(args.last().map(String::as_str), Some("/in.pdf"));
-    }
-
-    #[test]
     fn the_page_leads_with_changing_files_and_keeps_the_audit_behind_a_fold() {
         let admin = crate::admin::Admin {
             settings: crate::settings::Settings::default(),
@@ -2881,39 +3235,118 @@ mod tests {
         assert!(!worth_replacing(100_000_000, 100_000_000));
     }
 
-    #[test]
-    fn compression_targets_and_ocr_floor_use_actual_draw_sizes() {
-        let mut doc = document_with(4096, 5536, vec![0; 1000]);
-        assert_eq!(compression_ppi(&doc, true).unwrap(), 273.0);
-        assert_eq!(compression_ppi(&doc, false).unwrap(), 300.0);
-        let page = doc.get_pages()[&1];
-        // The same scan drawn again at half size, rotated: 2500 pixels across 5.5 inches.
-        doc.change_page_content(
-            page,
-            b"q 612 0 0 792 0 0 cm /Im0 Do Q q 0 306 -396 0 396 0 cm /Im0 Do Q".to_vec(),
-        )
-        .unwrap();
-        for lossy in [false, true] {
-            assert_eq!(compression_ppi(&doc, lossy).unwrap(), 455.0);
-        }
-        doc.change_page_content(page, b"BI /W 1 /H 1 ID x EI".to_vec())
+    /// A 3600x4800 JPEG page with a line of text and a small inline image.
+    fn scanned_page(directory: &Path) -> PathBuf {
+        let picture = image::RgbImage::from_fn(3600, 4800, |x, y| {
+            image::Rgb([((x * 7 + y * 13) % 251) as u8; 3])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&picture)
             .unwrap();
-        assert!(compression_ppi(&doc, false).is_err());
+        let mut document = document_with(3600, 4800, jpeg);
+        let page = document.get_pages()[&1];
+        document
+            .change_page_content(
+                page,
+                b"q 612 0 0 792 0 0 cm /Im0 Do Q BT (hidden words) Tj ET \
+                  q 8 0 0 8 0 0 cm BI /W 8 /H 8 /BPC 8 ID \x00Do) EI Q"
+                    .to_vec(),
+            )
+            .unwrap();
+        let path = directory.join("scan.pdf");
+        document.save(&path).unwrap();
+        path
     }
 
     #[test]
-    fn smaller_scans_keep_their_pixels() {
-        for edge in [1500, 2500, 2700] {
-            let mut doc = document_with(1200, edge, vec![0; 1000]);
-            let page = doc.get_pages()[&1];
-            doc.change_page_content(page, b"120 0 0 144 0 0 cm /Im0 Do".to_vec())
+    fn only_the_oversized_image_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = scanned_page(directory.path());
+        let output = directory.path().join("100% out.pdf");
+        let compressed = compress_pdf(&source, &output, false, &|| false).unwrap();
+        assert!(compressed.after < compressed.before);
+        let (before, after) = (
+            Document::load(&source).unwrap(),
+            Document::load(&output).unwrap(),
+        );
+        let content = |document: &Document| document.get_page_content(document.get_pages()[&1]);
+        assert_eq!(content(&before), content(&after));
+        let image = after
+            .objects
+            .values()
+            .filter_map(|object| object.as_stream().ok())
+            .find(|stream| stream.dict.has(b"Width"))
+            .unwrap();
+        // 300 dpi on 8.5 x 11 inches is 2550 x 3300; the axis that needs the most pixels decides.
+        assert_eq!(number(&after, &image.dict, b"Width"), Some(2550));
+        assert_eq!(number(&after, &image.dict, b"Height"), Some(3400));
+        // Compressing the result again has nothing left to do.
+        let again = directory.path().join("again.pdf");
+        assert!(
+            compress_pdf(&output, &again, false, &|| false)
+                .unwrap_err()
+                .contains("no gain")
+        );
+        assert!(!again.exists());
+    }
+
+    #[test]
+    fn a_lossless_scan_becomes_jpeg_and_flat_art_stays() {
+        // Noisy paper compresses badly without loss; two flat colours compress far better than JPEG does.
+        let mut seed = 1u32;
+        let noisy: Vec<u8> = (0..600 * 800)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                200 + ((seed >> 16) % 24) as u8
+            })
+            .collect();
+        let flat: Vec<u8> = (0..600 * 800)
+            .map(|i| if i < 100 { 0 } else { 255 })
+            .collect();
+        for (pixels, converted) in [(noisy, true), (flat, false)] {
+            let mut document = document_with(600, 800, Vec::new());
+            let (id, stream) = document
+                .objects
+                .iter_mut()
+                .find_map(|(id, object)| {
+                    let stream = object.as_stream_mut().ok()?;
+                    stream.dict.has(b"Width").then_some((*id, stream))
+                })
                 .unwrap();
-            assert_eq!(
-                compression_ppi(&doc, false).unwrap(),
-                edge.min(2500) as f64 / 2.0
-            );
-            assert!(compression_ppi(&doc, true).is_err());
+            stream
+                .dict
+                .set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
+            stream.dict.remove(b"Filter");
+            stream.allows_compression = true;
+            stream.set_plain_content(pixels);
+            stream.compress().unwrap();
+            assert_eq!(downsample(&mut document, id, 1.0), converted);
         }
+    }
+
+    #[test]
+    fn small_scans_and_the_ocr_floor_are_kept() {
+        for (edge, lossy, expected) in [
+            (2400, false, Some(1.0)),
+            (2400, true, Some(1.0)),
+            // Drawn two inches wide, far above 300 dpi: 2500 px is still kept.
+            (4000, false, Some(2500.0 / 4000.0)),
+        ] {
+            let mut document = document_with(1200, edge, vec![0; 1000]);
+            let page = document.get_pages()[&1];
+            document
+                .change_page_content(page, b"120 0 0 144 0 0 cm /Im0 Do".to_vec())
+                .unwrap();
+            let scales = image_scales(&document, lossy).unwrap();
+            assert_eq!(scales.first().map(|(_, scale)| *scale), expected);
+        }
+        let mut unreadable = document_with(4000, 5000, vec![0; 1000]);
+        let page = unreadable.get_pages()[&1];
+        unreadable
+            .change_page_content(page, b"BI ID x EI".to_vec())
+            .unwrap();
+        assert!(image_scales(&unreadable, false).is_err());
     }
 
     #[test]
@@ -2932,6 +3365,7 @@ mod tests {
             at: "2026-12-11T00:00:00+00:00".to_owned(),
             replaced: false,
             original_sha256: None,
+            kept: None,
         };
         save_compression(&root, &record).unwrap();
         let loaded = load_compression(&root, 5).unwrap();
@@ -2954,56 +3388,9 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    fn fake_program(directory: &Path, script: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let program = directory.join("gs");
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        program
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_failing_ghostscript_reports_stderr_and_removes_its_output() {
-        let directory = tempfile::tempdir().unwrap();
-        let program = fake_program(directory.path(), "#!/bin/sh\necho 'boom' >&2\nexit 3\n");
-        let source = directory.path().join("in.pdf");
-        document_with(1224, 1584, vec![0u8; 40_000])
-            .save(&source)
-            .unwrap();
-        let output = directory.path().join("out/compressed.pdf");
-        let error = compress_with(program.to_str().unwrap(), &source, &output, false, &|| {
-            false
-        })
-        .unwrap_err();
-        assert!(error.contains("ghostscript failed"), "{error}");
-        assert!(error.contains("boom"), "{error}");
-        assert!(!output.exists());
-        assert!(!output.with_extension("gs.log").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_empty_ghostscript_output_is_rejected() {
-        let directory = tempfile::tempdir().unwrap();
-        let program = fake_program(directory.path(), "#!/bin/sh\nexit 0\n");
-        let source = directory.path().join("in.pdf");
-        document_with(1224, 1584, vec![0u8; 40_000])
-            .save(&source)
-            .unwrap();
-        let output = directory.path().join("out/compressed.pdf");
-        let error = compress_with(program.to_str().unwrap(), &source, &output, false, &|| {
-            false
-        })
-        .unwrap_err();
-        assert!(error.contains("did not verify"), "{error}");
-        assert!(!output.exists());
-    }
-
     /// Real file: `PDF_COMPRESS_FILE=a.pdf cargo test --release --lib pdf_audit::tests::live_compress -- --ignored`.
     #[test]
-    #[ignore = "runs Ghostscript on a real PDF from PDF_COMPRESS_FILE"]
+    #[ignore = "compresses a real PDF from PDF_COMPRESS_FILE"]
     fn live_compress_writes_a_verified_smaller_copy() {
         let source = std::env::var("PDF_COMPRESS_FILE").expect("PDF_COMPRESS_FILE is set");
         let directory = tempfile::tempdir().unwrap();
@@ -3021,6 +3408,15 @@ mod tests {
             compressed.before,
             compressed.after,
             (compressed.before - compressed.after) as f64 * 100.0 / compressed.before as f64,
+            started.elapsed().as_millis()
+        );
+        let started = Instant::now();
+        let verdict =
+            crate::pdf_verify::same_content(Path::new(&source), &output, compressed.pages, &|| {
+                false
+            });
+        println!(
+            "comparison: {verdict:?} in {} ms",
             started.elapsed().as_millis()
         );
     }
@@ -3074,5 +3470,121 @@ mod tests {
         assert_eq!(facts.mono_bytes, 20_000);
         assert_eq!(facts.hi_res_bytes, 0);
         assert_eq!(facts.estimate, 0);
+    }
+
+    #[test]
+    fn only_expired_originals_are_purged() {
+        let library = tempfile::tempdir().unwrap();
+        let old = original_path(library.path(), 1).unwrap();
+        let directory = old.parent().unwrap();
+        let expired = directory.join("2-1000.pdf");
+        std::fs::write(&old, b"new").unwrap();
+        std::fs::write(&expired, b"old").unwrap();
+        purge_originals(library.path());
+        assert!(old.exists() && !expired.exists());
+    }
+
+    #[test]
+    fn a_refused_book_leaves_the_candidate_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        let mut report = Report::default();
+        report.books.insert(
+            "7".to_owned(),
+            BookAudit {
+                reason: "candidate".to_owned(),
+                ..BookAudit::default()
+            },
+        );
+        save_report(&path, &report).unwrap();
+        mark_refused(&path, 7);
+        assert_eq!(load_report(&path).unwrap().books["7"].reason, "refused");
+    }
+
+    async fn finished(state: &AppState, job: PdfCompress) -> crate::jobs::TaskView {
+        let num = state.queue().add(None, job, false);
+        loop {
+            let task = state
+                .queue()
+                .tasks()
+                .into_iter()
+                .find(|task| task.num == num);
+            if let Some(task) = task.filter(|task| task.stat.dead()) {
+                return task;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_replacement_keeps_the_ocr_text_and_can_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, cache) = (dir.path().join("library"), dir.path().join("ocr/results"));
+        let folder = library.join("A (1)");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let source = folder.join("100% Book.pdf");
+        std::fs::rename(scanned_page(dir.path()), &source).unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let metadata = dir.path().join("metadata.db");
+        rusqlite::Connection::open(&metadata)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, path TEXT, last_modified TEXT);
+                 CREATE TABLE data (book INTEGER, format TEXT, uncompressed_size INTEGER, name TEXT);
+                 CREATE TABLE metadata_dirtied (book INTEGER PRIMARY KEY);
+                 INSERT INTO books VALUES (1, 'T', 'A (1)', NULL);
+                 INSERT INTO data VALUES (1, 'PDF', 1, '100% Book');",
+            )
+            .unwrap();
+        let app_db = dir.path().join("app.db");
+        let cache_name = || {
+            let (size, mtime_ns) = identity(&source).unwrap();
+            crate::ocr_status::cache_file_name(&crate::ocr_status::CacheKey {
+                book_id: 1,
+                format: "PDF",
+                name: "100% Book",
+                size,
+                mtime_ns,
+            })
+        };
+        let old_name = cache_name();
+        crate::ocr_cache::write(
+            &cache,
+            &old_name,
+            br#"{"request":{},"result":{"kept":true}}"#,
+        )
+        .unwrap();
+        let job = || PdfCompress {
+            book: 1,
+            metadata_db: metadata.clone(),
+            library: library.clone(),
+            root: dir.path().join("records"),
+            app_db: app_db.clone(),
+            ocr_cache: cache.clone(),
+            report_path: dir.path().join("report.json"),
+            user_id: 1,
+            ip: String::new(),
+            replace: true,
+            lossy: false,
+        };
+        let state = AppState::new(app_db.clone(), 1);
+
+        let task = finished(&state, job()).await;
+        assert_eq!(task.error, None, "{}", task.message);
+        assert!(std::fs::metadata(&source).unwrap().len() < original.len() as u64);
+        let record = load_compression(&job().root, 1).unwrap();
+        assert_eq!(std::fs::read(record.kept.unwrap()).unwrap(), original);
+        assert!(crate::ocr_cache::exists(&cache, &cache_name()));
+        assert!(!crate::ocr_cache::exists(&cache, &old_name));
+
+        let restore = job();
+        tokio::task::spawn_blocking(move || restore_original(&restore))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert!(crate::ocr_cache::exists(&cache, &cache_name()));
+        assert!(!load_compression(&job().root, 1).unwrap().replaced);
     }
 }

@@ -32,7 +32,7 @@ setup() {
   ctx="$(mktemp -d)"
   cat >"$ctx/Dockerfile" <<'EOF'
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates git libssl-dev libsqlite3-dev cmake clang \
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates git libssl-dev libsqlite3-dev cmake clang ghostscript poppler-utils \
  && rm -rf /var/lib/apt/lists/*
 EOF
   docker build -q -t "$IMAGE" "$ctx" >/dev/null
@@ -94,7 +94,9 @@ case "${1:-}" in
     [ "$fast" = 1 ] && args=(--fast "${args[@]}")
     [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }
     # Lib tests start `pdf_render`, which `cargo test --lib` does not build.
-    forge_cmd build --bin pdf_render
+    profile=()
+    [[ " ${args[*]} " == *" --release "* ]] && profile=(--release)
+    forge_cmd build "${profile[@]}" --bin pdf_render
     forge_cmd test "${args[@]}" ;;
   "") sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
   *) [ -x "$STATE/home/bin/forge" ] || { echo "Forge is not installed: run scripts/fast-rust.sh setup" >&2; exit 1; }
