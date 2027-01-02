@@ -31,6 +31,7 @@ const sort = order === "topik" || order === "terlama" ? order : "tanggal";
 const num = (n: number) => n.toLocaleString("id-ID");
 const label = (m: string) =>
   new Date(m + "-01T12:00:00Z").toLocaleDateString("id-ID", { year: "numeric", month: "long" });
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const months = (x: List) => Object.keys(x.months).filter((m) => x.months[m] > 0);
 const span = (x: List) => [months(x).at(-1), months(x)[0]].map((m) => label(m!)).join(" – ");
 const dir = list ? `${root}/${list.slug}` : "";
@@ -209,31 +210,34 @@ const related = msg
               Linimasa · terbanyak {label(history.busiest.month)} ({num(history.busiest.count)} pesan)
             </summary>
             <p>
-              Pesan per bulan{q && ` berisi “${q}”`}, Januari sampai Desember. Pilih batang untuk membuka bulan itu.
+              Jumlah pesan per bulan{q && ` berisi “${q}”`}. Pilih bulan untuk membukanya.
               Yang dihitung hanya pesan yang tersimpan di arsip.
             </p>
             <ol>
               {history.years.map((y) => (
                 <li>
-                  <span class="year">{y.year}</span>
-                  <span class="bars">
+                  <h2>{y.year} <span>{num(y.total)} pesan</span></h2>
+                  <ul class="bars">
                     {y.months.map((count, i) => {
                       const key = `${y.year}-${String(i + 1).padStart(2, "0")}`;
-                      const name = `${label(key)}: ${num(count)} pesan`;
-                      return count ? (
-                        <a
-                          href={monthHref(key)}
-                          aria-label={name}
-                          title={name}
-                          aria-current={key === month ? "true" : undefined}
-                          style={`--h:${(count / history.busiest!.count).toFixed(3)}`}
-                        />
-                      ) : (
-                        <span />
+                      const cell = (
+                        <>
+                          <span class="bar-track" style={`--h:${(count / history.busiest!.count).toFixed(3)}`} />
+                          <span class="count">{count ? num(count) : "–"}</span>
+                          <span class="month">{MONTHS[i]}</span>
+                        </>
+                      );
+                      return (
+                        <li>
+                          {count ? (
+                            <a href={monthHref(key)} aria-current={key === month ? "true" : undefined}>{cell}</a>
+                          ) : (
+                            <span class="none">{cell}</span>
+                          )}
+                        </li>
                       );
                     })}
-                  </span>
-                  <span class="total">{num(y.total)}</span>
+                  </ul>
                 </li>
               ))}
             </ol>
@@ -525,44 +529,61 @@ const related = msg
     list-style: none;
     padding: 0;
     margin: 0;
-    max-width: 40rem;
-    font-size: 0.8rem;
+    max-width: 48rem;
     font-variant-numeric: tabular-nums;
   }
-  .timeline li {
-    display: grid;
-    grid-template-columns: 2.5rem minmax(0, 1fr) 3.5rem;
-    gap: 0.4rem;
-    align-items: end;
-    border-block-end: 1px solid var(--rule);
+  .timeline h2 {
+    font-size: 1rem;
+    margin-block: 1rem 0.35rem;
+  }
+  .timeline h2 span {
+    font-weight: normal;
+    font-size: 0.85rem;
+    color: var(--muted);
   }
   .bars {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 2px;
-    height: 2.5rem;
+    gap: 0.5rem 2px;
+    font-size: 0.75rem;
+    text-align: center;
   }
-  /* The whole column is the target; only the bar inside it is drawn. */
-  .bars a {
+  .bars a,
+  .bars .none {
+    display: grid;
+    gap: 0.1rem;
+    text-decoration: none;
+  }
+  .bar-track {
     display: flex;
     align-items: flex-end;
+    height: 2.5rem;
+    border-block-end: 1px solid var(--rule);
   }
-  .bars a::before {
+  .bars a .bar-track::before {
     content: "";
     width: 100%;
     height: max(2px, calc(var(--h) * 100%));
     background: color-mix(in srgb, currentColor 55%, transparent);
   }
+  .month,
+  .none {
+    color: var(--muted);
+  }
   .bars a:hover,
   .bars a[aria-current] {
     background: color-mix(in srgb, currentColor 12%, transparent);
   }
-  .bars a[aria-current]::before {
+  .bars a[aria-current] {
+    font-weight: 700;
+  }
+  .bars a[aria-current] .bar-track::before {
     background: currentColor;
   }
-  .total {
-    text-align: end;
-    color: var(--muted);
+  @media (max-width: 680px) {
+    .bars {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
   }
   .empty {
     padding-block: 2rem;
