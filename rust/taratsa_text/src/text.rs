@@ -119,12 +119,9 @@ pub fn tokenize(markup: &str) -> Tokenized {
                 .map(|found| {
                     let raw = found.as_str();
                     token_count += 1;
-                    if raw.contains("dj") || raw.contains("tj") {
-                        dj_tj += 1;
-                    }
-                    if raw.contains("oe") {
-                        oe += 1;
-                    }
+                    let (has_dj_tj, has_oe) = orthography::markers(raw);
+                    dj_tj += usize::from(has_dj_tj);
+                    oe += usize::from(has_oe);
                     fold(raw)
                 })
                 .collect();
@@ -243,9 +240,13 @@ mod tests {
         assert_eq!(short.spelling, None);
         let modern = tokenize(&format!("<p>{}</p>", "kata ".repeat(300)));
         assert_eq!(modern.spelling, Some(Spelling::Modern));
-        let van = tokenize(&format!("<p>{} djalan tjerita</p>", "kata ".repeat(300)));
+        let van = tokenize(&format!(
+            "<p>{} djalan tjerita {}</p>",
+            "kata ".repeat(300),
+            "oentoek ".repeat(5)
+        ));
         assert_eq!(van.spelling, Some(Spelling::VanOphuijsen));
-        let soewandi = tokenize(&format!("<p>{} oentoek</p>", "kata ".repeat(400)));
+        let soewandi = tokenize(&format!("<p>{} djalan tjerita</p>", "kata ".repeat(300)));
         assert_eq!(soewandi.spelling, Some(Spelling::Soewandi));
     }
 }

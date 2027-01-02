@@ -220,8 +220,9 @@ mod tests {
         assert_eq!(decoded.spelling, Some(Spelling::VanOphuijsen));
 
         let old = tokenize(&format!(
-            "<p>{} djalan tjerita oentoek</p>",
-            "kata ".repeat(300)
+            "<p>{} djalan tjerita {}</p>",
+            "kata ".repeat(300),
+            "oentoek ".repeat(5)
         ));
         let decoded = decode(&encode(&old)).unwrap();
         assert_eq!(decoded.sentences, old.sentences);

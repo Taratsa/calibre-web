@@ -39,7 +39,7 @@ const sections = [
     <section aria-labelledby="cakupan">
       <h2 id="cakupan">Cakupan</h2>
       <p>
-        Koleksi berisi sekitar 27 ribu buku dan terus berubah. Analisis menggunakan teks OCR atau
+        Koleksi berisi puluhan ribu buku dan terus berubah. Analisis menggunakan teks OCR atau
         EPUB yang tersimpan dalam cache, bukan seluruh buku secara otomatis. Jumlah terkini dan
         kelengkapan masing-masing analisis ada di <a href="/data/">halaman Data</a>. Buku tanpa
         teks, bahasa yang belum ditandai, dan tahun terbit yang tidak andal menimbulkan celah yang
@@ -97,10 +97,18 @@ const sections = [
         merata-ratakan ukuran pengenalan tiap kelas, bukan persentase buku yang dibaca dengan benar.
       </p>
       <p>
-        Porsi positif mengikuti ringkasan kalimat contoh dari pengklasifikasi; jangan membacanya
-        sebagai porsi seluruh halaman yang positif. Label emosi berasal dari model dengan kumpulan
-        kategori berbeda untuk Indonesia dan Inggris. Porsi rata-rata emosi adalah keluaran model
-        pada sampel, bukan pengukuran perasaan pembaca atau masyarakat.
+        Porsi positif hanya membandingkan kalimat yang dinilai positif atau negatif; kalimat
+        netral tidak ikut dihitung. Angka 70% berarti 70% dari kalimat bermuatan di sampel, bukan
+        70% isi buku. Porsi ini tidak ditampilkan bila sampelnya kurang dari 30 kalimat.
+      </p>
+      <p>
+        Label emosi berasal dari model dengan kumpulan kategori berbeda untuk Indonesia (juga
+        dipakai untuk Melayu) dan Inggris; bahasa lain tidak diberi label. Hanya kalimat yang oleh
+        model nada dinilai lebih positif atau negatif daripada netral yang ikut, paling banyak 40
+        per buku dan sedikitnya 5. Hasil “netral” dibuang, dan tiga label teratas ditampilkan. Bila
+        satu emosi mencakup lebih dari separuh, buku itu tidak diberi label karena biasanya
+        mencerminkan kecenderungan model. Porsi rata-rata emosi adalah keluaran model pada sampel,
+        bukan pengukuran perasaan pembaca atau masyarakat.
       </p>
       <p>
         Denyut per dekade memakai median skor nada dan median porsi positif per buku. Jumlah buku
@@ -112,10 +120,16 @@ const sections = [
       <h2 id="entitas">Entitas</h2>
       <p>
         Model mengenali nama tokoh, organisasi, tempat, peristiwa, hukum dan peraturan, serta tahun.
-        Gazetteer membantu penamaan, koreksi ejaan, dan pengenalan nama yang terlewat sebagai bahan
-        referensi, bukan data pelatihan. Nama berbeda dihitung tanpa membedakan huruf besar-kecil
-        dan spasi tepi; ini belum menjamin dua nama adalah orang yang sama atau satu nama hanya
-        merujuk satu orang.
+        Model yang dipakai dilatih untuk bahasa Indonesia tetapi dijalankan pada buku semua bahasa,
+        sehingga hasil untuk buku berbahasa lain lebih lemah. Gazetteer membantu penamaan, koreksi
+        ejaan, dan pengenalan nama yang terlewat sebagai bahan referensi, bukan data pelatihan.
+        Nama berbeda dihitung tanpa membedakan huruf besar-kecil dan spasi tepi; ini belum menjamin
+        dua nama adalah orang yang sama atau satu nama hanya merujuk satu orang.
+      </p>
+      <p>
+        Tiap buku hanya menyimpan paling banyak 10 nama per kategori, masing-masing disebut
+        sedikitnya dua kali, dan halaman nama memerlukan sedikitnya dua buku. Karena itu jumlah
+        sebutan dan jumlah buku adalah batas bawah, bukan hitungan lengkap.
       </p>
       <p>
         Peristiwa, hukum, dan tahun adalah kategori paling kasar dan belum tervalidasi. OCR dapat
@@ -125,7 +139,8 @@ const sections = [
       </p>
       <p>
         “Berkaitan dengan” berarti nama ditemukan bersama pada sedikitnya dua buku dan memiliki
-        halaman nama, bukan hubungan historis langsung. Distribusi dekade menggunakan semua buku
+        halaman nama, bukan hubungan historis langsung. Tautan ini hanya mengarah ke 200 nama yang
+        paling luas cakupannya di tiap kategori dan menampilkan paling banyak delapan nama. Distribusi dekade menggunakan semua buku
         pada halaman nama, bukan hanya halaman pagination yang sedang terlihat. Ringkasan upaya
         pemrosesan memakai upaya terakhir per buku; kegagalan pemrosesan bukan ketiadaan entitas.
       </p>
@@ -133,9 +148,17 @@ const sections = [
     <section aria-labelledby="ejaan">
       <h2 id="ejaan">Ejaan</h2>
       <p>
-        Detektor heuristik dari DOIL membedakan ejaan Van Ophuijsen, Soewandi, dan modern melalui
-        pola ejaan. Pada karya uji DOIL, kecocokan tepatnya 98,0%; hasil itu bukan jaminan ketepatan
-        pada koleksi ini.
+        Detektor heuristik melihat kata berhuruf kecil, karena nama orang dan tempat sering
+        mempertahankan ejaan lama (Soeharto, Djakarta). Bila sedikitnya 0,4% kata mengandung{" "}
+        <code>dj</code> atau <code>tj</code>, teks dianggap berejaan lama: Van Ophuijsen jika
+        sedikitnya 1% kata juga memakai <code>oe</code>, selain itu Soewandi (1947), yang sudah
+        menulis <code>u</code>. Teks lainnya dianggap berejaan modern.
+      </p>
+      <p>
+        Ketepatan label ini belum diukur terhadap data yang diperiksa manusia. Sebelum model nada
+        membaca sampel, ejaan lama diubah ke ejaan modern dengan aturan yang diturunkan dari korpus
+        DOIL; pada karya uji DOIL, kecocokan kata hasil pengubahan itu 98,0%. Angka tersebut
+        menilai pengubah ejaan, bukan ketepatan label.
       </p>
       <p>
         Deteksi hanya diterapkan pada buku yang secara eksplisit berlabel bahasa Indonesia (

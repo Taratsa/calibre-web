@@ -1448,7 +1448,11 @@ mod tests {
 
     #[test]
     fn spelling_is_profile_only_for_explicit_indonesian_or_malay() {
-        let old = format!("<p>{} djalan tjerita oentoek</p>", "kata ".repeat(300));
+        let old = format!(
+            "<p>{} djalan tjerita {}</p>",
+            "kata ".repeat(300),
+            "oentoek ".repeat(5)
+        );
         let modern = format!("<p>{}</p>", "kata ".repeat(300));
         let short = "<p>djalan tjerita</p>";
         let mut builder = builder();
