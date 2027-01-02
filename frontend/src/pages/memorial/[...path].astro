@@ -110,13 +110,15 @@ const related = msg
 >
   <section class="mail">
     <nav class="trail" aria-label="Jejak halaman">
-      {list ? <a href="/memorial/">Memorial</a> : <span>Arsip milis</span>}
+      {list ? <a href="/memorial/">Memorial</a> : <span>Memorial</span>}
       {list && <span aria-hidden="true">/</span>}
       {list && <a href={msg ? href() : base}>{list.name}</a>}
     </nav>
     {!list ? (
       <>
         <h1>Memorial</h1>
+        <p>Ruang arsip untuk mengingat orang, peristiwa, dan komunitas.</p>
+        <h2 id="milis">Arsip milis</h2>
         <p>
           {num(lists.length)} milis Indonesia lama · {num(lists.reduce((n, x) => n + total(x), 0))} entri. Pilih
           milis, lalu cari menurut subjek, pengirim, atau bulan.
@@ -129,7 +131,7 @@ const related = msg
         </nav>
         {sections.map((section) => (
           <section aria-labelledby={section.key}>
-            <h2 id={section.key}>{section.name}</h2>
+            <h3 id={section.key}>{section.name}</h3>
             <ul class="lists">
               {section.items.map((x) => (
                 <li>
@@ -308,7 +310,8 @@ const related = msg
     --rule: color-mix(in srgb, currentColor 20%, transparent);
   }
   h1,
-  h2 {
+  h2,
+  h3 {
     font-family: Georgia, serif;
     line-height: 1.15;
     margin-block: 1rem 0.6rem;
@@ -324,6 +327,11 @@ const related = msg
   h2 {
     font-size: 1.4rem;
     margin-block-start: 2rem;
+    scroll-margin-block-start: 5rem;
+  }
+  h3 {
+    font-size: 1.15rem;
+    margin-block-start: 1.5rem;
     scroll-margin-block-start: 5rem;
   }
   p {

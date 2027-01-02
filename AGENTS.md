@@ -393,6 +393,12 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   Startup load failure logs and runs memory-only. `jobs::persist` waits up to 30 s for write lock, retries 3 times;
   failed writes MUST NOT disable history (`jobs::tests::a_failed_id_reservation_does_not_switch_history_off`).
 
+## Memorial (`/memorial/`)
+- Intended for remembrance archives in general (people, tragedies, e.g. `/memorial/pramoedya-ananta-toer/`,
+  `/memorial/1965/`), not only mailing lists. Mailing lists sit under the "Arsip milis" heading of the index; do not
+  design the index, titles or routes as if every memorial were a list. `pages/memorial/[...path].astro` serves the
+  lists; another memorial gets its own page file (static routes win over the catch-all).
+
 ## Static Files
 - Rebuild Astro for `frontend/public/` changes; Caddy `/static/*` → Astro `frontend/public/static/`, no backend
   static route. `rust/backend/assets/` (`ASSETS_DIR`): `translations/`, `sentiment_model/`, `generic_cover.jpg`;
