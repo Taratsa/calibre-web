@@ -8,7 +8,7 @@ const renderSearch = renderLimit(8);
 // One request per typing pause, from any visitor: keep them from crowding out page renders.
 const renderSuggest = renderLimit(4);
 // Archive pages filter up to 160,000 message headers, and crawlers walk all of them.
-const renderMemorial = renderLimit(4, { queue: 32, waitMs: 2000 });
+const renderMemorial = renderLimit(4, { queue: 32, waitMs: 5000 });
 
 const HTML_CACHE_CONTROL = 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400, stale-if-error=604800';
 // The gallery follows the scan and can be switched off, so unlike the catalogue it gets no stale window: a copy older
