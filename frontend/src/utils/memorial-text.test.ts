@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mailDate, mailSubject, quoteBlocks } from './memorial';
+import { mailDate, mailSubject, quoteBlocks, timeline } from './memorial';
 
 test('only the list own tag is removed from a subject', () => {
   const list = { slug: 'yamaha-scorpio', name: 'Yamaha Scorpio' };
@@ -22,4 +22,12 @@ test('quotations are grouped and no line is lost', () => {
   const blocks = quoteBlocks(body);
   expect(blocks.map((b) => b.quoted)).toEqual([false, true, false]);
   expect(blocks.map((b) => b.text).join('\n')).toBe(body);
+});
+
+test('the timeline keeps empty months and years, and picks the earliest busiest month', () => {
+  const { years, busiest } = timeline(['1990-10-01', '1990-10-02', '1992-01', '1992-01-05 10:00', '', '2000-13']);
+  expect(years.map((y) => [y.year, y.total])).toEqual([[1990, 2], [1991, 0], [1992, 2]]);
+  expect(years[0].months[9]).toBe(2);
+  expect(busiest).toEqual({ month: '1990-10', count: 2 });
+  expect(timeline([])).toEqual({ years: [], busiest: undefined });
 });

@@ -106,3 +106,30 @@ export function quoteBlocks(body: string): { quoted: boolean; text: string }[] {
   }
   return blocks;
 }
+
+export interface Timeline {
+  /** Every year from the first to the last, with twelve monthly counts each; years without messages are kept. */
+  years: { year: number; total: number; months: number[] }[];
+  /** The month with the most messages (the earliest on a tie), as `YYYY-MM`. */
+  busiest: { month: string; count: number } | undefined;
+}
+
+/** Counts messages per month from their dates (`YYYY-MM...`); other values are left out. */
+export function timeline(dates: Iterable<string>): Timeline {
+  const counts = new Map<string, number>();
+  for (const date of dates) {
+    const month = /^\d{4}-(0[1-9]|1[0-2])/.exec(date)?.[0];
+    if (month) counts.set(month, (counts.get(month) ?? 0) + 1);
+  }
+  const keys = [...counts.keys()].sort();
+  let busiest: Timeline['busiest'];
+  for (const month of keys) {
+    if (!busiest || counts.get(month)! > busiest.count) busiest = { month, count: counts.get(month)! };
+  }
+  const years: Timeline['years'] = [];
+  for (let year = Number(keys[0]?.slice(0, 4)); year <= Number(keys.at(-1)?.slice(0, 4)); year++) {
+    const months = Array.from({ length: 12 }, (_, i) => counts.get(`${year}-${String(i + 1).padStart(2, '0')}`) ?? 0);
+    years.push({ year, months, total: months.reduce((a, b) => a + b, 0) });
+  }
+  return { years, busiest };
+}

@@ -12,6 +12,7 @@ import {
   memorialRoot as root,
   memorialTotal as total,
   quoteBlocks,
+  timeline,
   type MemorialList as List,
 } from "~/utils/memorial";
 export const prerender = false;
@@ -39,10 +40,8 @@ const topic = (x: string) =>
     .replace(/^(?:(?:re|fwd?|aw):\s*|\[[^\]]+\]\s*)+/i, "")
     .trim()
     .toLowerCase();
-const filtered = rows.filter(
-  (r) =>
-    r[1].startsWith(month) && (!q || `${r[2]} ${r[3]}`.toLowerCase().includes(q.toLowerCase())),
-);
+const matching = q ? rows.filter((r) => `${r[2]} ${r[3]}`.toLowerCase().includes(q.toLowerCase())) : rows;
+const filtered = month ? matching.filter((r) => r[1].startsWith(month)) : [...matching];
 if (sort === "topik") filtered.sort((a, b) => topic(a[2]).localeCompare(topic(b[2])));
 else if (sort === "terlama") filtered.reverse();
 const pos = id ? filtered.findIndex((x) => x[0] === id) : -1;
@@ -71,6 +70,14 @@ const [previousLabel, nextLabel] =
     : sort === "terlama"
       ? ["Lebih lama", "Lebih baru"]
       : ["Sebelumnya", "Berikutnya"];
+// The timeline ignores the month filter, so the other months stay visible and one click away.
+const history = list && !id ? timeline(matching.map((r) => r[1])) : undefined;
+const monthHref = (m: string) => {
+  const query = new URLSearchParams({ bulan: m });
+  if (q) query.set("q", q);
+  if (sort !== "tanggal") query.set("urut", sort);
+  return `${base}?${query}`;
+};
 const years = list ? [...new Set(months(list).map((m) => m.slice(0, 4)))] : [];
 const groups: [string, string, (slug: string) => boolean][] = [
   ["linux", "Linux dan pemrograman", (x) => x.startsWith("linux-") || ["tanya-jawab", "jug-indonesia", "indowli"].includes(x)],
@@ -195,6 +202,42 @@ const related = msg
               )}
             </p>
           </>
+        )}
+        {history?.busiest && (
+          <details class="timeline">
+            <summary>
+              Linimasa · terbanyak {label(history.busiest.month)} ({num(history.busiest.count)} pesan)
+            </summary>
+            <p>
+              Pesan per bulan{q && ` berisi “${q}”`}, Januari sampai Desember. Pilih batang untuk membuka bulan itu.
+              Yang dihitung hanya pesan yang tersimpan di arsip.
+            </p>
+            <ol>
+              {history.years.map((y) => (
+                <li>
+                  <span class="year">{y.year}</span>
+                  <span class="bars">
+                    {y.months.map((count, i) => {
+                      const key = `${y.year}-${String(i + 1).padStart(2, "0")}`;
+                      const name = `${label(key)}: ${num(count)} pesan`;
+                      return count ? (
+                        <a
+                          href={monthHref(key)}
+                          aria-label={name}
+                          title={name}
+                          aria-current={key === month ? "true" : undefined}
+                          style={`--h:${(count / history.busiest!.count).toFixed(3)}`}
+                        />
+                      ) : (
+                        <span />
+                      );
+                    })}
+                  </span>
+                  <span class="total">{num(y.total)}</span>
+                </li>
+              ))}
+            </ol>
+          </details>
         )}
         {msg ? (
           <article>
@@ -467,6 +510,59 @@ const related = msg
     gap: 0.75rem;
     padding-block-start: 1rem;
     border-block-start: 1px solid var(--rule);
+  }
+  .timeline {
+    margin-block-end: 1rem;
+    border-block: 1px solid var(--rule);
+    padding-block: 0.75rem;
+  }
+  .timeline p {
+    color: var(--muted);
+    margin-block: 0.5rem;
+    font-size: 0.9rem;
+  }
+  .timeline ol {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    max-width: 40rem;
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .timeline li {
+    display: grid;
+    grid-template-columns: 2.5rem minmax(0, 1fr) 3.5rem;
+    gap: 0.4rem;
+    align-items: end;
+    border-block-end: 1px solid var(--rule);
+  }
+  .bars {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 2px;
+    height: 2.5rem;
+  }
+  /* The whole column is the target; only the bar inside it is drawn. */
+  .bars a {
+    display: flex;
+    align-items: flex-end;
+  }
+  .bars a::before {
+    content: "";
+    width: 100%;
+    height: max(2px, calc(var(--h) * 100%));
+    background: color-mix(in srgb, currentColor 55%, transparent);
+  }
+  .bars a:hover,
+  .bars a[aria-current] {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  .bars a[aria-current]::before {
+    background: currentColor;
+  }
+  .total {
+    text-align: end;
+    color: var(--muted);
   }
   .empty {
     padding-block: 2rem;
