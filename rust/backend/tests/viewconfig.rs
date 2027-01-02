@@ -646,3 +646,45 @@ async fn dashboard_limits_private_data_and_issues_a_session_bound_worker_form() 
         2
     );
 }
+
+/// Bulk compression can delete originals: it must refuse without admin, CSRF, a selection or the confirmation.
+#[tokio::test]
+async fn bulk_pdf_compression_queues_only_confirmed_replacements() {
+    let f = fixture();
+    let url = "/admin/pdf-audit/bulk/compress";
+    let anonymous = request(&f, "POST", url, None, Some("ids=1".into())).await;
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+    assert!(anonymous.location().starts_with("/login"));
+
+    let (session, csrf) = sign_in(&f, "adminzxc").await;
+    let post = async |body: String| {
+        request(&f, "POST", url, Some(&session), Some(body))
+            .await
+            .location()
+            .to_owned()
+    };
+    assert_eq!(post("ids=1".into()).await, "/admin/pdf-audit?csrf=1");
+    assert!(
+        post(format!("csrf_token={csrf}"))
+            .await
+            .contains("error=Tick+at+least")
+    );
+    assert!(
+        post(format!("csrf_token={csrf}&ids=1&ids=2&replace=1"))
+            .await
+            .contains("error=Tick+the+box")
+    );
+    let many: String = (1..=101).map(|id| format!("&ids={id}")).collect();
+    assert!(
+        post(format!("csrf_token={csrf}{many}"))
+            .await
+            .contains("error=At+most")
+    );
+    assert_eq!(
+        post(format!(
+            "csrf_token={csrf}&ids=1&ids=2&replace=1&confirm=yes"
+        ))
+        .await,
+        "/admin/pdf-audit?compressing=1"
+    );
+}

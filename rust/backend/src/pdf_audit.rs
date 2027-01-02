@@ -72,6 +72,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/admin/pdf-audit/run", post(run))
         .route("/admin/pdf-audit/book/audit", post(book_audit))
         .route("/admin/pdf-audit/book/compress", post(book_compress))
+        .route("/admin/pdf-audit/bulk/compress", post(bulk_compress))
         .route("/admin/pdf-audit/compressed/{id}", get(compressed))
 }
 
@@ -1569,6 +1570,60 @@ impl Job for PdfCompress {
     }
 }
 
+/// The most books one bulk request takes: the candidate table lists this many.
+pub const BULK_MAX_BOOKS: usize = 100;
+
+const BULK_NAME: &str = "PDF Bulk Compression";
+
+/// Many [`PdfCompress`] runs as one task, one book at a time, so Ghostscript never runs several times at once. A book
+/// that fails (gain too small, changed checksum, missing file) is counted and the rest continue.
+pub struct PdfBulkCompress {
+    pub books: Vec<PdfCompress>,
+}
+
+impl Job for PdfBulkCompress {
+    fn name(&self) -> String {
+        BULK_NAME.to_owned()
+    }
+
+    fn cancellable(&self) -> bool {
+        true
+    }
+
+    fn run(self: Box<Self>, ctx: &Ctx) -> Result<(), String> {
+        let total = self.books.len();
+        let (mut done, mut failures) = (0usize, Vec::new());
+        for (index, job) in self.books.into_iter().enumerate() {
+            if ctx.cancelled() {
+                break;
+            }
+            let book = job.book;
+            let outcome = Box::new(job).run(ctx);
+            ctx.progress((index + 1) as f64 / total as f64);
+            match outcome {
+                Ok(()) => done += 1,
+                Err(_) if ctx.cancelled() => break,
+                Err(error) => {
+                    tracing::warn!(book, %error, "bulk PDF compression skipped a book");
+                    failures.push(format!("{book}: {error}"));
+                }
+            }
+        }
+        let shown: Vec<&str> = failures.iter().take(5).map(String::as_str).collect();
+        let message = format!(
+            "{done} of {total} books compressed, {} not changed{}{}",
+            failures.len(),
+            if shown.is_empty() { "" } else { ": " },
+            shown.join("; ")
+        );
+        ctx.message(message.clone());
+        if done == 0 && !failures.is_empty() {
+            return Err(message);
+        }
+        Ok(())
+    }
+}
+
 /// Both paths are unique siblings of the library PDF. A hard link keeps the original inode
 /// available for atomic rollback without copying it or reusing a previous job's backup.
 fn replace_library_pdf(
@@ -1870,7 +1925,10 @@ async fn book_compress(
         .queue()
         .tasks()
         .iter()
-        .any(|task| !task.stat.dead() && task.name == format!("PDF Compression: book {id}"));
+        .any(|task| {
+            !task.stat.dead()
+                && (task.name == BULK_NAME || task.name == format!("PDF Compression: book {id}"))
+        });
     if already {
         return redirect(&format!("/admin/pdf-audit?book={id}&compressing=1"), None);
     }
@@ -1888,6 +1946,71 @@ async fn book_compress(
     );
     state.queue().add(Some(&admin.name), job, false);
     redirect(&format!("/admin/pdf-audit?book={id}&compressing=1"), None)
+}
+
+/// Queue one task compressing every ticked book. Replacing deletes originals, so it needs `confirm=yes` as well.
+async fn bulk_compress(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let admin = match require_admin(
+        &state,
+        &headers,
+        "/admin/pdf-audit/bulk/compress",
+        FORBIDDEN,
+    )
+    .await
+    {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let form = parse_form(&String::from_utf8_lossy(&body));
+    if !csrf_ok(&state, &headers, &form, &admin.secret, now()).await {
+        return redirect("/admin/pdf-audit?csrf=1", None);
+    }
+    let flag = |name: &str, on: &str| form.iter().any(|(key, value)| key == name && value == on);
+    let (replace, lossy) = (flag("replace", "1"), flag("lossy", "1"));
+    let refuse = |message: &str| {
+        redirect(&format!("/admin/pdf-audit?error={}", encode(message)), None)
+    };
+    let mut ids: Vec<i64> = form
+        .iter()
+        .filter(|(key, _)| key == "ids")
+        .filter_map(|(_, value)| value.parse().ok())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return refuse("Tick at least one book");
+    }
+    if ids.len() > BULK_MAX_BOOKS {
+        return refuse("At most 100 books at a time");
+    }
+    if replace && !flag("confirm", "yes") {
+        return refuse("Tick the box confirming that the originals will be deleted");
+    }
+    if state.queue().tasks().iter().any(|task| {
+        !task.stat.dead()
+            && (task.name == BULK_NAME || task.name.starts_with("PDF Compression: book "))
+    }) {
+        return refuse("A compression is already queued or running; wait for it to finish");
+    }
+    let settings = match state.settings().await {
+        Ok(settings) => settings,
+        Err(_) => return redirect("/admin/pdf-audit?error=settings", None),
+    };
+    let ip = request_ip(&headers);
+    let books = ids
+        .iter()
+        .map(|&id| {
+            PdfCompress::from_state(&state, &settings, id, (admin.id, ip.clone()), replace, lossy)
+        })
+        .collect();
+    state
+        .queue()
+        .add(Some(&admin.name), PdfBulkCompress { books }, false);
+    redirect("/admin/pdf-audit?compressing=1", None)
 }
 
 /// The compressed copy of one book, as a download. `private, no-store`: the object is derived data the admin asked for.
@@ -1963,6 +2086,8 @@ fn megabytes(bytes: i64) -> String {
 fn gigabytes(bytes: i64) -> String {
     format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
 }
+
+const BULK_SCRIPT: &str = "<script>\n(() => {\n  const boxes = () => document.querySelectorAll('input[name=ids]');\n  document.addEventListener('change', e => {\n    if (e.target.id === 'select-all') boxes().forEach(c => { c.checked = e.target.checked; });\n    if (e.target.id === 'select-all' || e.target.name === 'ids') document.getElementById('bulk-count').textContent = [...boxes()].filter(c => c.checked).length;\n  });\n})();\n</script>\n";
 
 fn render_page(
     admin: &crate::admin::Admin,
@@ -2273,12 +2398,25 @@ fn render_page(
                 .books
                 .iter()
                 .filter(|(_, entry)| entry.reason == "candidate")
+                // Already replaced since it was measured: the entry still describes the deleted original.
+                .filter(|(id, entry)| {
+                    !compressions.iter().any(|record| {
+                        record.replaced
+                            && record.before == entry.size
+                            && record.book.to_string() == **id
+                    })
+                })
                 .collect();
             candidates.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.estimate));
             if !candidates.is_empty() {
                 out.push_str(&format!(
-                    "<h2>{}</h2><div class=\"plain-table-wrap\"><table><thead><tr><th>ID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+                    "<h2>{}</h2><form method=\"post\" action=\"/admin/pdf-audit/bulk/compress\">\
+                     <input type=\"hidden\" name=\"csrf_token\" value=\"{}\">\
+                     <div class=\"plain-table-wrap\"><table><thead><tr>\
+                     <th><input type=\"checkbox\" id=\"select-all\" aria-label=\"{}\"></th><th>ID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
                     label("Top candidates", "Kandidat teratas"),
+                    e(csrf),
+                    label("Select all", "Pilih semua"),
                     label("Title", "Judul"),
                     label("Size", "Ukuran"),
                     label("Projected", "Proyeksi"),
@@ -2288,16 +2426,34 @@ fn render_page(
                 ));
                 for (id, entry) in candidates.into_iter().take(100) {
                     out.push_str(&format!(
-                        "<tr><td><a href=\"/admin/book/{id}\">{id}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><a class=\"button\" href=\"/admin/pdf-audit?book={id}#compress\">{compress}</a></td></tr>",
-                        e(&entry.title),
+                        "<tr><td><input type=\"checkbox\" name=\"ids\" value=\"{id}\" aria-label=\"{title}\"></td><td><a href=\"/admin/book/{id}\">{id}</a></td><td>{title}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><a class=\"button\" href=\"/admin/pdf-audit?book={id}#compress\">{compress}</a></td></tr>",
                         megabytes(entry.size),
                         megabytes(entry.estimate),
                         megabytes(entry.hi_res_bytes),
                         entry.images,
                         compress = label("Compress…", "Kompres…"),
+                        title = e(&entry.title),
                     ));
                 }
                 out.push_str("</tbody></table></div>");
+                out.push_str(&format!(
+                    "<p><span id=\"bulk-count\">0</span> {}</p>\
+                     <p><label><input type=\"checkbox\" name=\"lossy\" value=\"1\"> {}</label></p>\
+                     <p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\"> {}</label></p>\
+                     <div class=\"plain-actions\"><button type=\"submit\" name=\"replace\" value=\"1\">{}</button>\
+                     <button type=\"submit\">{}</button></div></form>{BULK_SCRIPT}",
+                    label("books selected", "buku dipilih"),
+                    label(
+                        "Also shrink large page images (target: 3000 px on the long edge). Text edges may soften.",
+                        "Perkecil juga gambar halaman besar (target sisi panjang 3000 px). Tepi teks bisa kurang tajam."
+                    ),
+                    label(
+                        "For replacement: I understand the original PDFs are deleted and cannot be recovered from this server.",
+                        "Untuk penggantian: saya paham PDF asli dihapus dan tidak dapat dipulihkan dari server ini."
+                    ),
+                    label("Compress and replace selected", "Kompres dan ganti yang dipilih"),
+                    label("Make copies only", "Hanya buat salinan"),
+                ));
             }
             candidates_html = out.split_off(candidates_start);
         }
@@ -2313,7 +2469,7 @@ fn render_page(
             label("Finished", "Selesai"),
             label("Result", "Hasil"),
         ));
-        for record in compressions.iter().take(50) {
+        for record in compressions.iter().take(BULK_MAX_BOOKS) {
             let saving = if record.before > 0 {
                 (record.before - record.after) as f64 * 100.0 / record.before as f64
             } else {

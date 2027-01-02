@@ -1101,6 +1101,9 @@ a drop-in rustc codegen backend (no LLVM) plus a `forge` CLI wrapping Cargo and 
   Encrypted, >512 MiB, unreadable skipped. 1.05 = downsample-only quality budget; structural savings/re-encode loss not
   modelled. Inline/JPX/undecodable streams counted from encoded bytes; shared image uses best placement. Page shows top
   100; report holds audited PDFs
+- Bulk: "Top candidates" has checkboxes and `POST /admin/pdf-audit/bulk/compress` (admin + CSRF, <=100 books, replace also needs
+  `confirm=yes`); one `PDF Bulk Compression` task runs books one at a time, a failed book does not stop the rest. Refused while
+  any compression is queued or running.
 - Single book: "One book" form + per-row Audit/Compress. `POST /admin/pdf-audit/book/audit` re-audits **synchronously**
   (`audit_book`, merges into report); `POST /admin/pdf-audit/book/compress` queues `PDF Compression: book <id>`
   (`PdfCompress`, cancellable). Both need admin + CSRF; book must have PDF format and existing file
